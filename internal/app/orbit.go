@@ -863,8 +863,11 @@ func (a *app) accountRow(c *ui.Context, tab, label string, icon *ui.SVG, value s
 
 func (a *app) topRight(c *ui.Context) {
 	right := float32(18)
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		right += 138 // three native caption buttons, 46 DIPs each
+	case "linux":
+		right += float32(c.TitleBar().Right) // GTK CSD button bar on Wayland/X11
 	}
 	row := ui.Row(c.Key("top-right")).Absolute().Top(11).Right(right).Gap(6).AlignItems(ui.Center).ZIndex(30)
 	if b := row.Bounds(); b.W > 0 {
