@@ -128,6 +128,7 @@ var modeMeta = map[Mode]ModeInfo{
 	ModeYouTube: {ID: ModeYouTube, Name: "MyYouTube", Label: "YouTube", AccentColor: "#FF0033"},
 	ModeDouyin:  {ID: ModeDouyin, Name: "MyDouyin", Label: "抖音", AccentColor: "#FE2C55", IsVertical: true},
 	ModeTikTok:  {ID: ModeTikTok, Name: "MyTikTok", Label: "TikTok", AccentColor: "#25F4EE", IsVertical: true},
+	ModeKs:     {ID: ModeKs, Name: "MyKs", Label: "快手", AccentColor: "#FF6A00", IsVertical: true},
 }
 
 // hubSource maps a mode to the hub's source; they share their ids.
