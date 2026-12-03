@@ -128,12 +128,11 @@ func (a *app) hgDownload(hp *hgPlayer) {
 		return
 	}
 	pb := hp.pb
-	if pb.Protected {
-		a.toast = "加密的视频暂不支持下载"
-		return
-	}
 	// Pick the same stream hgLoadEpisodeStream would play, but skip HLS m3u8
 	// because a plain HTTP GET only fetches the playlist, not the segments.
+	// We don't bail on pb.Protected here — some "protected" streams are URL
+	// signed (CDN serves plain bytes after auth), so we try the download and
+	// let the user know it may fail to play if the content is truly encrypted.
 	_, candidates := hg.SelectStream(pb, hp.quality, true)
 	url := ""
 	for _, c := range candidates {
@@ -144,7 +143,11 @@ func (a *app) hgDownload(hp *hgPlayer) {
 		break
 	}
 	if url == "" {
-		a.toast = "这个视频是 HLS 直播流，暂不支持直接下载"
+		if pb.AudioURL != "" {
+			a.toast = "这个视频是分轨 DASH，需要合音视频轨才能保存"
+		} else {
+			a.toast = "这个视频是 HLS 直播流，暂不支持直接下载"
+		}
 		return
 	}
 	dir, err := downloadsDir()
@@ -156,7 +159,8 @@ func (a *app) hgDownload(hp *hgPlayer) {
 	title := hgFirstNonEmpty(hp.series.Title, epNum)
 	dst := filepath.Join(dir, fileName("红果短剧", dy.Video{Author: title, ID: hp.series.ID + "-" + epNum}))
 	id := "hg-save:" + dst
-	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载中…", Timeout: -1})
+	prefix := onOff(pb.Protected, "下载中（加密视频可能无法播放）…", "下载中…")
+	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: prefix, Timeout: -1})
 
 	go func() {
 		shown := ""
