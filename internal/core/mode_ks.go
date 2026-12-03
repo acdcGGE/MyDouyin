@@ -2,9 +2,12 @@ package core
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,28 +15,72 @@ import (
 	"douyin/internal/media"
 )
 
-const (
-	ModeKs = "ks"
-)
+// ModeKs is the TV-side adapter for Kuaishou (快手), backed by JustOneAPI.
+// Token lives in <profileDir>/kuaishou-token.json.
+const ModeKs Mode = "ks"
 
-func init() {
-	constructors[ModeKs] = newKsMode
-}
+func init() { constructors[ModeKs] = newKsMode }
 
-// ksMode is MyKuaishou: Kuaishou (快手) short videos, via JustOneAPI.
-// Needs a JustOneAPI token configured via ImportAuth.
 type ksMode struct {
 	base
-	e   *env
-	svc *ks.Client
+	e *env
 }
 
 func newKsMode(e *env) (adapter, error) {
 	return &ksMode{e: e}, nil
 }
 
+// tokenFile is where ImportAuth writes the JustOneAPI token.
+func (k *ksMode) tokenFile() string {
+	if k.e == nil || k.e.profileDir == "" {
+		return ""
+	}
+	return filepath.Join(k.e.profileDir, "kuaishou-token.json")
+}
+
+// loadToken reads JustOneAPI token from disk. Empty string means not set.
+func (k *ksMode) loadToken() string {
+	p := k.tokenFile()
+	if p == "" {
+		return ""
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	var body struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(b, &body); err != nil {
+		// tolerate a plain-text token file too
+		return strings.TrimSpace(string(b))
+	}
+	return strings.TrimSpace(body.Token)
+}
+
+// saveToken writes the JustOneAPI token to disk. Empty clears it.
+func (k *ksMode) saveToken(tok string) error {
+	p := k.tokenFile()
+	if p == "" {
+		return nil
+	}
+	if tok == "" {
+		_ = os.Remove(p)
+		return nil
+	}
+	return writeFileAtomic(p, []byte(fmt.Sprintf(`{"token": %q}`, tok)))
+}
+
+func (k *ksMode) client() (*ks.Client, error) {
+	tok := k.loadToken()
+	if tok == "" {
+		return nil, ErrNeedLogin("My快手 需要 JustOneAPI token：请在电脑端「设置 → 导入鉴权」中配置")
+	}
+	return ks.New(ks.Config{Token: tok}), nil
+}
+
 func (k *ksMode) Info(_ context.Context) ModeInfo {
-	tok := k.e.tokenFor(ModeKs)
+	tok := k.loadToken()
 	return ModeInfo{
 		Ready:     tok != "",
 		SignedIn:  tok != "",
@@ -41,77 +88,71 @@ func (k *ksMode) Info(_ context.Context) ModeInfo {
 	}
 }
 
+// ksChannels are the default grid + any hot topics (loaded lazily).
+var ksChannels = []ChannelTab{
+	{ID: "ks-trending", Title: "热榜话题", Kind: "grid"},
+}
+
 func (k *ksMode) Channels(ctx context.Context) ([]ChannelTab, error) {
-	tok := k.e.tokenFor(ModeKs)
-	if tok == "" {
-		return []ChannelTab{{ID: "ks-trending", Title: "热榜话题", Kind: "shelves"}}, nil
+	out := []ChannelTab{{ID: "ks-trending", Title: "热榜话题", Kind: "grid"}}
+	c, err := k.client()
+	if err != nil {
+		return out, nil // no token → still show default
 	}
-	c := ks.New(ks.Config{Token: tok})
 	words, err := c.HotList(ctx)
 	if err != nil {
-		return []ChannelTab{{ID: "ks-trending", Title: "热榜话题", Kind: "shelves"}}, nil
+		return out, nil
 	}
-	out := []ChannelTab{{ID: "ks-trending", Title: "热榜话题", Kind: "shelves"}}
 	for _, w := range words {
-		id := "ks-topic:" + w.Word
-		out = append(out, ChannelTab{ID: id, Title: w.Word, Kind: "grid"})
+		out = append(out, ChannelTab{ID: "ks-topic:" + w.Word, Title: w.Word, Kind: "grid"})
 	}
 	return out, nil
 }
 
 func (k *ksMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
-	tok := k.e.tokenFor(ModeKs)
-	if tok == "" {
-		return FeedPage{}, errNeedAuth("My快手 需要 JustOneAPI token")
+	c, err := k.client()
+	if err != nil {
+		return FeedPage{}, err
 	}
-	c := ks.New(ks.Config{Token: tok})
 	page := 1
 	if q.Cursor != "" {
-		if p, err := fmt.Sscanf(q.Cursor, "page:%d", &page); err != nil || p != 1 {
-			// leave default
-		}
+		fmt.Sscanf(q.Cursor, "page:%d", &page)
 	}
-	keyword := "搞笑" // default feed keyword
+	keyword := "搞笑"
 	if strings.HasPrefix(q.Channel, "ks-topic:") {
 		keyword = strings.TrimPrefix(q.Channel, "ks-topic:")
 	}
 	items, err := c.SearchVideos(ctx, keyword, page)
 	if err != nil {
-		return FeedPage{}, err
+		return FeedPage{}, ErrUpstream(err)
 	}
-	var out []FeedItem
+	var cards []MediaCard
 	for _, it := range items {
 		cov := it.CoverURL
 		if cov == "" && len(it.MainURLs) > 0 {
 			cov = it.MainURLs[0].URL
 		}
-		out = append(out, FeedItem{
-			ID:      it.PhotoId,
-			Title:   it.Caption,
-			Author:  it.UserName,
-			Cover:   cov,
-			SiteKey: ModeKs,
-			Extra: map[string]any{
-				"duration":  it.DurationMs,
-				"likes":     it.LikeCount,
-				"play_count": it.PlayCount,
-				"caption":   it.Caption,
-			},
+		cards = append(cards, MediaCard{
+			Source:    ModeKs,
+			ID:        it.PhotoId,
+			Title:     it.Caption,
+			Author:    it.UserName,
+			Cover:     cov,
+			Aspect:    Aspect3x4,
+			DurationSec: int(it.DurationMs / 1000),
 		})
 	}
-	next := fmt.Sprintf("page:%d", page+1)
-	return FeedPage{Items: out, NextCursor: next}, nil
+	return FeedPage{Items: cards, NextCursor: fmt.Sprintf("page:%d", page+1)}, nil
 }
 
 func (k *ksMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) {
-	tok := k.e.tokenFor(ModeKs)
-	if tok == "" {
-		return Detail{}, errNeedAuth("My快手 需要 JustOneAPI token")
-	}
-	c := ks.New(ks.Config{Token: tok})
-	d, err := c.VideoDetail(ctx, q.ID)
+	c, err := k.client()
 	if err != nil {
 		return Detail{}, err
+	}
+	d, err := c.VideoDetail(ctx, q.ID)
+	if err != nil {
+		return Detail{}, ErrUpstream(err)
 	}
 	cov := ""
 	if len(d.CoverThumb) > 0 {
@@ -119,116 +160,79 @@ func (k *ksMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) {
 	} else if len(d.MainMVURLs) > 0 {
 		cov = d.MainMVURLs[0].URL
 	}
-	playURL := d.BestPlayURL()
-	duration := time.Duration(d.DurationMs) * time.Millisecond
+	sec := int(d.DurationMs / 1000)
 	return Detail{
-		ID:        d.PhotoId,
-		Title:     d.Caption,
-		Author:    d.UserName,
-		AuthorAvatar: d.HeadURL,
-		Cover:     cov,
-		Duration:  duration,
-		SiteKey:   ModeKs,
-		Extra: map[string]any{
-			"play_url":      playURL,
-			"likes":         d.LikeCount,
-			"comments":      d.CommentCount,
-			"shares":        d.ShareCount,
-			"play_count":    d.PlayCount,
-			"video_id":      d.PhotoId,
+		Card: MediaCard{
+			Source:      ModeKs,
+			ID:          d.PhotoId,
+			Title:       d.Caption,
+			Author:      d.UserName,
+			AuthorID:    strconv.FormatInt(d.UserId, 10),
+			Cover:       cov,
+			Aspect:      Aspect3x4,
+			DurationSec: sec,
 		},
+		Description: d.Caption,
 	}, nil
 }
 
 func (k *ksMode) Search(ctx context.Context, q, cursor string) (SearchSection, error) {
-	tok := k.e.tokenFor(ModeKs)
-	if tok == "" {
-		return SearchSection{}, errNeedAuth("My快手 需要 JustOneAPI token")
+	c, err := k.client()
+	if err != nil {
+		return SearchSection{}, err
 	}
-	c := ks.New(ks.Config{Token: tok})
 	page := 1
 	if cursor != "" {
 		fmt.Sscanf(cursor, "page:%d", &page)
 	}
 	items, err := c.SearchVideos(ctx, q, page)
 	if err != nil {
-		return SearchSection{}, err
+		return SearchSection{}, ErrUpstream(err)
 	}
-	var results []SearchResult
+	var cards []MediaCard
 	for _, it := range items {
 		cov := it.CoverURL
 		if cov == "" && len(it.MainURLs) > 0 {
 			cov = it.MainURLs[0].URL
 		}
-		results = append(results, SearchResult{
-			ID:      it.PhotoId,
-			Title:   it.Caption,
-			Author:  it.UserName,
-			Cover:   cov,
-			SiteKey: ModeKs,
+		cards = append(cards, MediaCard{
+			Source: ModeKs, ID: it.PhotoId, Title: it.Caption,
+			Author: it.UserName, Cover: cov, Aspect: Aspect3x4,
 		})
 	}
-	return SearchSection{Items: results, NextCursor: fmt.Sprintf("page:%d", page+1)}, nil
+	return SearchSection{Items: cards, NextCursor: fmt.Sprintf("page:%d", page+1)}, nil
 }
 
 func (k *ksMode) Comments(ctx context.Context, id, cursor string) (CommentPage, error) {
-	tok := k.e.tokenFor(ModeKs)
-	if tok == "" {
-		return CommentPage{}, errNeedAuth("My快手 需要 JustOneAPI token")
-	}
-	c := ks.New(ks.Config{Token: tok})
-	p, err := c.VideoComments(ctx, id, cursor)
+	c, err := k.client()
 	if err != nil {
 		return CommentPage{}, err
 	}
-	var out []CommentItem
-	for _, c := range p.Comments {
-		out = append(out, CommentItem{
-			ID:       c.CommentId,
-			Author:   c.UserName,
-			Avatar:   c.UserHead,
-			Content:  c.Content,
-			Likes:    c.LikeCount,
-			Created:  time.Unix(c.CreateTime, 0),
-			Replies:  int32(c.ReplyCount),
+	p, err := c.VideoComments(ctx, id, cursor)
+	if err != nil {
+		return CommentPage{}, ErrUpstream(err)
+	}
+	var out []Comment
+	for _, cm := range p.Comments {
+		replies := int64(cm.ReplyCount)
+		out = append(out, Comment{
+			ID:        cm.CommentId,
+			Author:    cm.UserName,
+			Avatar:    cm.UserHead,
+			Text:      cm.Content,
+			TimeText:  time.Unix(cm.CreateTime, 0).Format("2006-01-02 15:04"),
+			LikeCount: cm.LikeCount,
+			ReplyCount: replies,
 		})
 	}
 	return CommentPage{Items: out, NextCursor: p.Cursor, HasMore: p.HasMore}, nil
 }
 
-// Play registers the video stream on scope. Kuaishou videos are plain MP4
-// direct links — no proxy, no decryption, no signed URLs needed.
-func (k *ksMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (PlaySession, error) {
-	playURL, _ := req.Extra["play_url"].(string)
-	if playURL == "" {
-		// fall back: load detail
-		tok := k.e.tokenFor(ModeKs)
-		if tok == "" {
-			return PlaySession{}, errNeedAuth("My快手 需要 JustOneAPI token")
-		}
-		c := ks.New(ks.Config{Token: tok})
-		d, err := c.VideoDetail(ctx, req.ID)
-		if err != nil {
-			return PlaySession{}, err
-		}
-		playURL = d.BestPlayURL()
-	}
-	if playURL == "" {
-		return PlaySession{}, errors.New("快手视频没有可用播放地址")
-	}
-	scope.RegisterSingle(media.SingleSource{
-		URL:    playURL,
-		Client: &http.Client{},
-	})
-	return PlaySession{}, nil
-}
-
 func (k *ksMode) Hot(ctx context.Context) ([]string, error) {
-	tok := k.e.tokenFor(ModeKs)
-	if tok == "" {
+	c, err := k.client()
+	if err != nil {
 		return nil, nil
 	}
-	c := ks.New(ks.Config{Token: tok})
 	words, err := c.HotList(ctx)
 	if err != nil {
 		return nil, nil
@@ -240,23 +244,64 @@ func (k *ksMode) Hot(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
+// Play resolves the KS video and registers its MP4 direct link on scope.
+// Kuaishou gives plain MP4 URLs — no proxy, no decryption, no signed headers.
+func (k *ksMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (PlaySession, error) {
+	c, err := k.client()
+	if err != nil {
+		return PlaySession{}, err
+	}
+	d, err := c.VideoDetail(ctx, req.ID)
+	if err != nil {
+		return PlaySession{}, ErrUpstream(err)
+	}
+	url := d.BestPlayURL()
+	if url == "" {
+		return PlaySession{}, &Error{
+			Status: http.StatusUnprocessableEntity,
+			Code:   "no_stream", Message: "快手视频没有可用的播放地址",
+			Action: ActionNone,
+		}
+	}
+	streamURL, err := scope.Stream(ctx, url, media.StreamOptions{}, true)
+	if err != nil {
+		return PlaySession{}, ErrUpstream(err)
+	}
+	return PlaySession{
+		Source:     ModeKs,
+		ID:         d.PhotoId,
+		Title:      d.Caption,
+		Author:     d.UserName,
+		StreamURL:  streamURL,
+		StreamType: "progressive",
+		DurationSec: int(d.DurationMs / 1000),
+		IsVertical: true,
+		AspectRatio: 3.0 / 4.0,
+		Actions: PlayActions{CanLike: false, CanCollect: false, CanFollow: false},
+	}, nil
+}
+
 func (k *ksMode) ImportAuth(_ context.Context, raw []byte) (AuthState, error) {
 	var body struct {
 		Token string `json:"token"`
 	}
-	if err := jsonUnmarshal(raw, &body); err != nil || body.Token == "" {
-		return AuthState{}, errors.New("需要 JustOneAPI token（JSON: {\"token\": \"...\"}）")
+	if err := json.Unmarshal(raw, &body); err != nil || body.Token == "" {
+		return AuthState{}, errBadRequest("需要 JustOneAPI token，JSON 形如 {\"token\": \"...\"}")
 	}
-	k.e.saveToken(ModeKs, body.Token)
-	return AuthState{SignedIn: true, NeedsLogin: false}, nil
+	if err := k.saveToken(body.Token); err != nil {
+		return AuthState{}, errBadRequest("token 保存失败：" + err.Error())
+	}
+	return AuthState{SignedIn: true, CanImport: true}, nil
 }
 
 func (k *ksMode) Logout(_ context.Context) error {
-	k.e.saveToken(ModeKs, "")
-	return nil
+	return k.saveToken("")
 }
 
 func (k *ksMode) Auth(_ context.Context) AuthState {
-	tok := k.e.tokenFor(ModeKs)
-	return AuthState{SignedIn: tok != "", NeedsLogin: true}
+	tok := k.loadToken()
+	return AuthState{
+		SignedIn:  tok != "",
+		CanImport: true,
+	}
 }

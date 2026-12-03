@@ -239,7 +239,7 @@ func (a *app) ksCard(c *ui.Context, it ks.VideoSearchItem) {
 	if cover == "" && len(it.MainURLs) > 0 {
 		cover = it.MainURLs[0].URL
 	}
-	b := ui.ButtonBase(c.Key("ks-card:" + it.PhotoId)).Column().Width(240).Radius(12).Gap(8).
+	b := ui.ButtonBase(c.Key("ks-card:" + it.PhotoId)).Column().Width(240).Radius(12).Clip().Gap(8).
 		Padding(0).AlignItems(ui.Stretch).FocusRing(false).Label(it.Caption)
 	switch {
 	case b.Hovered():
@@ -250,8 +250,9 @@ func (a *app) ksCard(c *ui.Context, it ks.VideoSearchItem) {
 	b.Children(func() {
 		if cover != "" {
 			// mygo ui.Image accepts a pre-decoded Bitmap; we download lazily.
-			// Show a colored placeholder for now.
-			ui.Box(c).Height(160).Background(pal.accent.Alpha(0.2)).RadiusTopLeft(12).RadiusTopRight(12)
+			// Show a colored placeholder for now; Clip on the parent card
+			// takes care of the top corners so this box just fills the top.
+			ui.Box(c).Height(160).Background(pal.accent.Alpha(0.2))
 		} else {
 			ui.Box(c).Height(160).Background(pal.hairline)
 		}
