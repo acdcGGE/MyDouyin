@@ -1,10 +1,7 @@
 // Package mp4cenc decrypts CENC-AES-CTR encrypted fMP4 files.
 //
 // Ported from hongguo-downloader's decryptMp4Buffer / decryptSample /
-// rebuildMoov (src/native/hongguo.js). Handles single-file encrypted fMP4
-// by per-sample AES-128-CTR decryption plus moov box rebuild that strips
-// encryption metadata (senc / saio / saiz / sgp[db] / encv → avc1|hvc1,
-// enca → mp4a).
+// rebuildMoov (src/native/hongguo.js).
 package mp4cenc
 
 import (
@@ -12,10 +9,8 @@ import (
 	"crypto/aes"
 	"encoding/binary"
 	"fmt"
-	"io"
 )
 
-// Box is an MP4 box parsed from a byte buffer.
 type Box struct {
 	Typ      string
 	Off      int
@@ -24,8 +19,6 @@ type Box struct {
 	Children []*Box
 }
 
-// aes128EcbEncrypt encrypts data with AES-128-ECB using key16.
-// No padding — caller must supply data whose length is a multiple of 16.
 func aes128EcbEncrypt(key16, data []byte) []byte {
 	block, err := aes.NewCipher(key16)
 	if err != nil {
@@ -39,7 +32,7 @@ func aes128EcbEncrypt(key16, data []byte) []byte {
 }
 
 // DecryptSample performs CENC-AES-CTR decryption of one sample.
-// nonce is 8 bytes (the first 8 bytes of the sample's per-sample IV).
+// nonce is 8 bytes (first 8 bytes of per-sample IV).
 func DecryptSample(key, nonce, cipher []byte) []byte {
 	if len(cipher) == 0 {
 		return []byte{}
@@ -63,7 +56,7 @@ func parseBoxes(data []byte, start, end int) []*Box {
 	var boxes []*Box
 	off := start
 	for off+8 <= end {
-		size := binary.BigEndian.Uint32(data[off : off+4])
+		size := int(binary.BigEndian.Uint32(data[off : off+4]))
 		typ := string(data[off+4 : off+8])
 		hdr := 8
 		if size == 1 {
@@ -89,9 +82,6 @@ func parseBoxes(data []byte, start, end int) []*Box {
 	return boxes
 }
 
-// rebuildMoov rebuilds the moov box: removes encryption sub-boxes and
-// rewrites stsd entries so encv→avc1/hvc1 and enca→mp4a. Also patches
-// stco offsets by a delta equal to (oldMoovSize - newMoovSize).
 func rebuildMoov(data []byte, moovOff, moovSize int, top []*Box) []byte {
 	var moovBox *Box
 	for _, b := range top {
@@ -157,7 +147,7 @@ func rebuildMoov(data []byte, moovOff, moovSize int, top []*Box) []byte {
 			esize := int(binary.BigEndian.Uint32(data[p:]))
 			etyp := string(data[p+4 : p+8])
 			if etyp == "encv" || etyp == "enca" {
-				hdrSize := 78 // encv
+				hdrSize := 78
 				if etyp == "enca" {
 					hdrSize = 28
 				}
@@ -194,7 +184,7 @@ func rebuildMoov(data []byte, moovOff, moovSize int, top []*Box) []byte {
 					}
 					valid := newType == "avc1" || newType == "avc3" || newType == "hvc1" || newType == "hev1"
 					if !valid || ((newType[0] == 'a') != hasAVC) || ((newType[0] == 'h') != hasHEVC) {
-						return nil // signal failure
+						return nil
 					}
 				}
 				entry := make([]byte, 8+hdrSize)
@@ -231,13 +221,10 @@ func rebuildMoov(data []byte, moovOff, moovSize int, top []*Box) []byte {
 			}
 			return data[box.Off : box.Off+box.Size]
 		}
-		body := bytes.Join(func() [][]byte {
-			var out [][]byte
-			for _, c := range box.Children {
-				out = append(out, serialize(c))
-			}
-			return out
-		}(), nil)
+		body := []byte{}
+		for _, c := range box.Children {
+			body = append(body, serialize(c)...)
+		}
 		hdrb := make([]byte, box.Hdr)
 		copy(hdrb, data[box.Off:box.Off+box.Hdr])
 		if box.Hdr == 8 {
@@ -257,7 +244,7 @@ func rebuildMoov(data []byte, moovOff, moovSize int, top []*Box) []byte {
 			nc := binary.BigEndian.Uint32(data[b.Off+12:])
 			for i := uint32(0); i < nc; i++ {
 				v := binary.BigEndian.Uint32(data[b.Off+16+int(i)*4:])
-				if v >= uint32(moovOff+moovSize) {
+				if int(v) >= moovOff+moovSize {
 					binary.BigEndian.PutUint32(data[b.Off+16+int(i)*4:], v-uint32(delta))
 				}
 			}
@@ -267,11 +254,12 @@ func rebuildMoov(data []byte, moovOff, moovSize int, top []*Box) []byte {
 }
 
 // DecryptMP4 decrypts a CENC-AES-CTR encrypted fMP4 in memory.
-// Returns the decrypted MP4 bytes, or an error.
-func DecryptMP4(data []byte, key []byte) ([]byte, error) {
+func DecryptMP4(in []byte, key []byte) ([]byte, error) {
 	if len(key) != 16 {
-		return nil, fmt.Errorf("decryptMp4Buffer: key must be 16 bytes, got %d", len(key))
+		return nil, fmt.Errorf("key must be 16 bytes, got %d", len(key))
 	}
+	data := make([]byte, len(in))
+	copy(data, in)
 	total := len(data)
 	top := parseBoxes(data, 0, total)
 	var moov *Box
@@ -282,7 +270,7 @@ func DecryptMP4(data []byte, key []byte) ([]byte, error) {
 		}
 	}
 	if moov == nil {
-		return nil, fmt.Errorf("decryptMp4Buffer: no moov box found")
+		return nil, fmt.Errorf("no moov box found")
 	}
 
 	getBox := func(boxes []*Box, typ string) *Box {
@@ -347,14 +335,11 @@ func DecryptMP4(data []byte, key []byte) ([]byte, error) {
 		}
 
 		ns := binary.BigEndian.Uint32(data[stsc.Off+12:])
-		type stscRow struct{ firstChunk, samplesPerChunk, sampleDescIndex uint32 }
-		stscTab := make([]stscRow, ns)
+		stscTab := make([][3]uint32, ns)
 		for i := uint32(0); i < ns; i++ {
-			stscTab[i] = stscRow{
-				binary.BigEndian.Uint32(data[stsc.Off+16+int(i)*12:]),
-				binary.BigEndian.Uint32(data[stsc.Off+20+int(i)*12:]),
-				binary.BigEndian.Uint32(data[stsc.Off+24+int(i)*12:]),
-			}
+			stscTab[i][0] = binary.BigEndian.Uint32(data[stsc.Off+16+int(i)*12:])
+			stscTab[i][1] = binary.BigEndian.Uint32(data[stsc.Off+20+int(i)*12:])
+			stscTab[i][2] = binary.BigEndian.Uint32(data[stsc.Off+24+int(i)*12:])
 		}
 
 		var ivs [][]byte
@@ -369,11 +354,11 @@ func DecryptMP4(data []byte, key []byte) ([]byte, error) {
 
 		chunkSpc := make(map[int]int)
 		for i := 0; i < len(stscTab); i++ {
-			fc := int(stscTab[i].firstChunk)
-			spc := int(stscTab[i].samplesPerChunk)
-			nxt := nc + 1
+			fc := int(stscTab[i][0])
+			spc := int(stscTab[i][1])
+			nxt := int(nc) + 1
 			if i+1 < len(stscTab) {
-				nxt = int(stscTab[i+1].firstChunk)
+				nxt = int(stscTab[i+1][0])
 			}
 			for ci := fc - 1; ci < nxt-1; ci++ {
 				chunkSpc[ci] = spc
@@ -419,35 +404,33 @@ func DecryptMP4(data []byte, key []byte) ([]byte, error) {
 
 	newMoov := rebuildMoov(data, moov.Off, moov.Size, top)
 	if newMoov == nil {
-		return nil, fmt.Errorf("decryptMp4Buffer: rebuildMoov failed")
+		return nil, fmt.Errorf("rebuildMoov failed")
 	}
 
 	var out [][]byte
 	off := 0
 	for off+8 <= total {
-		size := binary.BigEndian.Uint32(data[off:])
+		size := int(binary.BigEndian.Uint32(data[off:]))
 		typ := string(data[off+4 : off+8])
 		hdr := 8
 		if size == 1 {
 			if off+16 > total {
 				break
 			}
-			size = binary.BigEndian.Uint64(data[off+8:])
+			size = int(binary.BigEndian.Uint64(data[off+8:]))
 			hdr = 16
 		} else if size == 0 {
-			size = uint32(total - off)
+			size = total - off
 		}
-		if int(size) < hdr || off+int(size) > total {
+		if size < hdr || off+size > total {
 			break
 		}
 		if typ == "moov" {
 			out = append(out, newMoov)
 		} else {
-			out = append(out, data[off:off+int(size)])
+			out = append(out, data[off:off+size])
 		}
-		off += int(size)
+		off += size
 	}
-	result := bytes.Join(out, nil)
-	_ = io.Discard
-	return result, nil
+	return bytes.Join(out, nil), nil
 }
