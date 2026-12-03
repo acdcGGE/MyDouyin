@@ -92,7 +92,7 @@ collect_file() {
       mutable_files+=("$f")
       all_files+=("$f")
       ;;
-    *.dmg|*.exe|*.tar.gz|*.delta|*.zip)
+    *.dmg|*.exe|*.tar.gz|*.delta|*.zip|*.deb|*.rpm|*.apk)
       # R2 caches these for a year as immutable, which only a name that
       # changes every release can bear. The bare build, as MyDouyin.exe,
       # keeps its name: on R2 it would stay the version first cached, and
@@ -138,6 +138,9 @@ content_type_for() {
     *.tar.gz) echo "application/gzip" ;;
     *.dmg) echo "application/x-apple-diskimage" ;;
     *.exe) echo "application/vnd.microsoft.portable-executable" ;;
+    *.deb) echo "application/vnd.debian.binary-package" ;;
+    *.rpm) echo "application/x-rpm" ;;
+    *.apk) echo "application/vnd.android.package-archive" ;;
     *) echo "application/octet-stream" ;;
   esac
 }

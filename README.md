@@ -229,6 +229,23 @@ xattr -dr com.apple.quarantine /Applications/MyDouyin.app
 2. 直接运行即可播放各模式视频并显示 HEIC 封面，**无需安装 FFmpeg、yt-dlp 或微软商店 HEIF 扩展**。红果短剧只提供 HEVC(H.265) 视频，没装 HEVC 解码器的电脑在播放时点「一键安装」即可装上微软官方免费的 HEVC 视频扩展。若使用 Windows N / KN 精简版，请先在「设置 › 应用 › 可选功能」中安装 Media Feature Pack。
 3. 首次运行若触发 Windows SmartScreen 拦截，点击「更多信息 › 仍要运行」；如需校验文件完整性，可比对附带的 `SHA256SUMS`。
 
+### Linux（x86_64，实验性）安装步骤
+
+1. 从 Cloudflare 加速源 `https://dl.imclawd.tech/mydouyin/` 或 [GitHub Releases](https://github.com/margbug01/MyDouyin/releases/latest) 下载对应包：Debian / Ubuntu 用 `mydouyin_<版本>_amd64.deb`，Fedora / openSUSE 用 `mydouyin-<版本>-1.x86_64.rpm`，其他发行版用 `mydouyin-<版本>-linux-amd64.tar.gz`；也可以一行安装：
+
+```sh
+curl -fsSL https://dl.imclawd.tech/mydouyin/install.sh | sh
+```
+
+2. 需要系统装好 GTK3、WebKitGTK 4.1 和 GStreamer 插件（各发行版的安装命令见下文「Linux（社区实验性适配）从源码编译与运行」）。视频走 GStreamer，有 VA-API / NVDEC 硬解时自动启用；只支持 H.264 硬解的老显卡可以用 `MYDOUYIN_PREFER_H264=1` 启动。
+3. 目前只在 CachyOS + Wayland + AMD 780M 上实测过，其他发行版遇到问题欢迎提 issue。
+
+### Android TV（实验性）安装步骤
+
+1. 从 Cloudflare 加速源或 [GitHub Releases](https://github.com/margbug01/MyDouyin/releases/latest) 下载 APK：不确定就装 `mydouyin-tv-<版本>-universal.apk`（体积大一些，ARM 的电视和盒子都能装）；确定电视跑的是 64 位系统可以装更小的 `arm64-v8a`，32 位系统装 `armeabi-v7a`（不少电视芯片是 64 位、系统却是 32 位，装错会提示无法安装）。x86 的盒子暂不支持。
+2. 用 U 盘或局域网传到电视上安装（需要在电视设置里允许安装未知来源的应用），或电脑上执行 `adb install mydouyin-tv-<版本>-universal.apk`。
+3. 想让电视用电脑上的订阅、登录和观看记录：在电脑版「设置 → 客厅电视」打开「客厅伴侣服务」，再在电视侧边栏的「桌面伴侣」里输入电脑上显示的配对码（5 分钟内有效）。
+
 ### 常用快捷键一览
 
 | 操作 | 快捷键 |
@@ -265,6 +282,36 @@ go test ./...
 - **macOS 构建跨平台发布包（默认同时输出 `darwin/arm64`、`darwin/amd64` 与 `windows/amd64`）**：运行 `./scripts/build-release.sh`。脚本从干净 Git 快照构建，`build.noindex/release-*` 默认仅保留最新 1 份，上传后可执行 `./scripts/build-release.sh --prune-only --keep 0` 释放磁盘空间。
 - **一键双发到 Cloudflare R2 更新源与 GitHub Releases**：运行 `./scripts/publish-release.sh`（复用本机 `wrangler` 与 `gh`，自动先传大文件再传 `no-cache` 清单；如需只发 R2 可加 `--r2-only`）。
 - **Windows 本地构建（PowerShell 7）**：运行 `./scripts/build-windows.ps1`，默认同样自动清理旧产物并仅保留最新 1 份。
+
+### Linux（社区实验性适配）从源码编译与运行
+
+> [!NOTE]
+> 当前 `linux` 分支提供原生 Linux 实验性适配：界面由 MyGo（OpenGL）绘制，视频播放走系统 **GStreamer**（自动启用 VA-API / NVDEC 硬件解码），抖音 / TikTok 等内嵌登录与签名页走系统 **WebKitGTK**（无需 Wine / Proton，也不需要 CGo 编译依赖）。
+
+1. **安装构建与运行时依赖**（需要 **Go 1.27.3+**）：
+
+```sh
+# Arch Linux / CachyOS
+sudo pacman -S --needed go gtk3 webkit2gtk-4.1 gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav
+
+# Debian / Ubuntu（需自行确保 Go >= 1.27.3）
+sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
+```
+
+2. **编译并运行**：
+
+```sh
+go build -o ./mydouyin-linux .
+./mydouyin-linux
+```
+
+3. **硬件解码与老旧机型说明**：
+   - 启动时会自动探测本机 GStreamer 注册的 VA-API / NVDEC 硬件解码器（`vah265dec` / `vaav1dec` / `nvh265dec` / `nvav1dec`）。
+   - 在不支持 HEVC / AV1 硬解的老机型（如仅支持 H.264 硬解的老 Intel 核显）上会自动优先请求 H.264 流；也可以通过环境变量手动强制：
+
+```sh
+MYDOUYIN_PREFER_H264=1 ./mydouyin-linux
+```
 
 ## 常见问题（FAQ）
 

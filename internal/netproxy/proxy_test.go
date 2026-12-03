@@ -55,3 +55,28 @@ func TestProxySystemAndResolver(t *testing.T) {
 		t.Fatalf("explicit proxy not taken: %v", got)
 	}
 }
+
+// Android reports its system proxy at run time: it wins over what the OS
+// commands read, an explicit setting wins over it, and "" clears it.
+func TestRuntimeSystemProxy(t *testing.T) {
+	t.Cleanup(func() { SetRuntimeSystemProxy("") })
+	if err := SetRuntimeSystemProxy("ftp://x"); err == nil {
+		t.Fatal("an ftp proxy was accepted")
+	}
+	if err := SetRuntimeSystemProxy("http://192.168.1.2:7890"); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://www.youtube.com/", nil)
+	var r Resolver
+	if u, _ := r.Proxy(req); u == nil || u.Host != "192.168.1.2:7890" {
+		t.Fatalf("runtime proxy = %v", u)
+	}
+	r.Set("socks5://10.0.0.1:1080")
+	if u, _ := r.Proxy(req); u == nil || u.Host != "10.0.0.1:1080" {
+		t.Fatalf("explicit proxy = %v", u)
+	}
+	SetRuntimeSystemProxy("")
+	if u := System("https"); u != nil && u.Host == "192.168.1.2:7890" {
+		t.Fatal("clearing left the runtime proxy")
+	}
+}

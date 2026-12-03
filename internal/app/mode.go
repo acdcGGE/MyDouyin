@@ -632,7 +632,7 @@ func (a *app) switchMode(next appMode) {
 }
 
 func brandBarLeftFor(goos string) float32 {
-	if goos == "windows" {
+	if goos == "windows" || goos == "linux" {
 		return 20
 	}
 	return contentLeft + 8

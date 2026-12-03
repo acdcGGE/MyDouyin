@@ -1428,3 +1428,12 @@ func rewriteM3U8(body string, base *url.URL, proxyAddr, token string) string {
 	}
 	return out.String()
 }
+
+// LoopbackAddr starts the loopback proxy if it is not running and returns
+// the host:port it listens on, which the TV core reports as mediaBaseUrl.
+func LoopbackAddr() (string, error) {
+	if err := localProxy.ensureStarted(); err != nil {
+		return "", err
+	}
+	return localProxy.addr, nil
+}

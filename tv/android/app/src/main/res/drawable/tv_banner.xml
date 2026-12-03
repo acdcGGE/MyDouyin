@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 320x180dp launcher banner: seven mode accents over pure black. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp" android:height="180dp"
+    android:viewportWidth="320" android:viewportHeight="180">
+    <path android:fillColor="#000000" android:pathData="M0,0h320v180h-320z" />
+    <path android:fillColor="#7C5CFF" android:pathData="M24,138h36v6h-36z" />
+    <path android:fillColor="#FB7299" android:pathData="M64,138h36v6h-36z" />
+    <path android:fillColor="#FF4D3D" android:pathData="M104,138h36v6h-36z" />
+    <path android:fillColor="#0A84FF" android:pathData="M144,138h36v6h-36z" />
+    <path android:fillColor="#FF0033" android:pathData="M184,138h36v6h-36z" />
+    <path android:fillColor="#FE2C55" android:pathData="M224,138h36v6h-36z" />
+    <path android:fillColor="#25F4EE" android:pathData="M264,138h32v6h-32z" />
+    <!-- play glyph -->
+    <path android:fillColor="#FFFFFF" android:pathData="M40,48 L40,108 L88,78 Z" />
+    <!-- wordmark bars (stylised "MyDouyin TV") -->
+    <path android:fillColor="#FFFFFF" android:pathData="M108,56h180v14h-180z" />
+    <path android:fillColor="#9CA3AF" android:pathData="M108,82h120v10h-120z" />
+</vector>

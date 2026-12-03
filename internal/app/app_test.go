@@ -1087,6 +1087,54 @@ func TestDMs(t *testing.T) {
 	}
 }
 
+// A video shared in a chat, and the one a notification is about, open on a
+// page of their own when clicked (#68). Live: the video is read from Douyin.
+func TestSharedVideosOpen(t *testing.T) {
+	const id = "7097473243912621351"
+	a := withRoots(&app{c: live(t), pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
+	tt := newTester(a)
+	posted := func(how string) {
+		t.Helper()
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: nothing came back", how)
+		}
+	}
+	opened := func(how string) {
+		t.Helper()
+		if p := a.cur(); len(a.pages) != 2 || len(p.list) != 1 || p.list[0].v.ID != id {
+			t.Fatalf("%s: %d pages, toast %q", how, len(a.pages), a.toast)
+		}
+		a.pages = a.pages[:1]
+	}
+	// Opening the chat reads the work, which shows its author on the card and
+	// plays at once when clicked.
+	a.dms = &dms{open: -1, chats: []dy.Chat{{ID: "a", Peer: dy.User{Name: "甲"}, Msgs: []dy.Message{{Text: "[视频] 猫", Share: dy.Share{ID: id}}}}}}
+	tt.Frame()
+	if err := tt.Click("甲"); err != nil {
+		t.Fatal(err)
+	}
+	posted("chat")
+	tt.Frame()
+	if w := a.dms.works[id]; w.Author == "" || !tt.HasText(w.Author) {
+		t.Fatalf("card shows %q, work %+v", tt.Texts(), w.ID)
+	}
+	if err := tt.Click("[视频] 猫"); err != nil {
+		t.Fatal(err)
+	}
+	opened("chat")
+	a.dms = nil
+	a.notes = &notes{done: true, items: []dy.Notice{{User: dy.User{Name: "某人"}, Action: "评论了你的作品", Text: "好看", VideoID: id}}}
+	tt.Frame()
+	if err := tt.Click("查看视频"); err != nil {
+		t.Fatal(err)
+	}
+	posted("notice")
+	opened("notice")
+}
+
 // The comments' 相关推荐 tab lists the related videos; one clicked plays in
 // a page of them, at its place, the list loaded with it.
 func TestRelatedTab(t *testing.T) {

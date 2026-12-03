@@ -18,7 +18,11 @@ func TestChatDecode(t *testing.T) {
 		bytes(2, msg(1, 1, `{"tips":"请遵守{{0}}","template":[{"key":"0","name":"《公约》"}]}`, 1000)).
 		bytes(2, msg(7, 2, `{"text":"你好"}`, 2000)).
 		bytes(2, msg(7, 1, `{"text":"在的"}`, 3000)).
-		bytes(2, msg(70, 2, `{"actions":{}}`, 4000))
+		bytes(2, msg(70, 2, `{"actions":{}}`, 4000)).
+		bytes(2, msg(8, 2, `{"aweType":800,"itemId":"7097473243912621351","content_title":"猫 ","cover_url":{"url_list":["https://p/c.jpg"]}}`, 5000)).
+		bytes(2, msg(8, 1, `{"aweType":800,"itemId":"7097473243912621352","content_title":""}`, 6000)).
+		bytes(2, msg(105, 1, `{"aweType":10500,"itemId":"7097473243912621353","comment":"说得好","comment_user_name":"某人"}`, 7000)).
+		bytes(2, msg(77, 2, `{"aweType":0,"itemId":"7097473243912621354","content_title":"文案"}`, 8000))
 	ch, err := chat(conv, "me")
 	if err != nil {
 		t.Fatal(err)
@@ -28,6 +32,10 @@ func TestChatDecode(t *testing.T) {
 		{Text: "你好", Time: time.UnixMilli(2000)},
 		{Mine: true, Text: "在的", Time: time.UnixMilli(3000)},
 		{Text: "[分享或卡片，请在抖音里查看]", Time: time.UnixMilli(4000)},
+		{Text: "[视频] 猫", Share: Share{ID: "7097473243912621351", Title: "猫", Cover: "https://p/c.jpg"}, Time: time.UnixMilli(5000)},
+		{Mine: true, Text: "[视频]", Share: Share{ID: "7097473243912621352"}, Time: time.UnixMilli(6000)},
+		{Mine: true, Text: "[评论] 说得好", Share: Share{ID: "7097473243912621353", Comment: "说得好", Commenter: "某人"}, Time: time.UnixMilli(7000)},
+		{Text: "[图文] 文案", Share: Share{ID: "7097473243912621354", Album: true, Title: "文案"}, Time: time.UnixMilli(8000)},
 	}
 	if ch.ID != "0:1:1:2" || ch.Peer.ID != "them" || len(ch.Msgs) != len(want) {
 		t.Fatalf("got %+v", ch)
@@ -36,6 +44,12 @@ func TestChatDecode(t *testing.T) {
 		if m != want[i] {
 			t.Errorf("message %d: %+v, want %+v", i, m, want[i])
 		}
+	}
+	// A chat with oneself, which a video shared to oneself makes, has the
+	// user as its peer.
+	self := pb(nil).bytes(1, pb(nil).str(1, "0:1:1:1").bytes(6, pb(nil).bytes(1, person(1, "me")).bytes(1, person(1, "me"))))
+	if ch, err := chat(self, "me"); err != nil || ch.Peer.ID != "me" {
+		t.Errorf("self chat: peer %q (%v)", ch.Peer.ID, err)
 	}
 	if _, err := fields([]byte{0x0a, 0x05, 'a'}); err == nil {
 		t.Error("a field longer than its message decoded")

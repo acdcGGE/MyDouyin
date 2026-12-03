@@ -347,6 +347,7 @@ type app struct {
 	autoNext       bool          // 连播: the next video once one ends, rather than again
 	skipLive       bool          // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
 	loudnessNorm   bool          // 音量均衡: level every stream's loudness
+	comp           companionSvc  // 客厅伴侣服务 (companion.go)
 	dmOff          bool          // bullet comments hidden
 	dmStyle        danmakuStyle  // bullet-comment speed, font size, stroke, opacity
 	dmMergeOff     bool          // repeats each shown, rather than folded into one as 来了×12
@@ -547,12 +548,54 @@ type notes struct {
 	msg      string
 }
 
-// dms is the inbox, and the chat open in it, -1 for the list.
+// dms is the inbox, and the chat open in it, -1 for the list. works are
+// the works its chats share, by ID, read as a chat opens: what the cards
+// show of them that the messages leave out, and what a click plays at once;
+// one asked for and not yet read has no ID.
 type dms struct {
 	chats   []dy.Chat
 	open    int
 	loading bool
 	msg     string
+	works   map[string]dy.Video
+}
+
+// openChat shows chat i of the inbox and reads the works it shares, the
+// latest first, as the latest are what shows.
+func (a *app) openChat(d *dms, i int) {
+	d.open = i
+	if d.works == nil {
+		d.works = map[string]dy.Video{}
+	}
+	var ids []string
+	msgs := d.chats[i].Msgs
+	for j := len(msgs) - 1; j >= 0; j-- {
+		if id := msgs[j].Share.ID; id != "" {
+			if _, asked := d.works[id]; !asked {
+				d.works[id] = dy.Video{}
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	go func() {
+		for _, id := range ids {
+			if v, err := a.c.Video(id); err == nil {
+				a.post(func() { d.works[id] = v })
+			}
+		}
+	}()
+}
+
+// playShare opens what a message shares: at once once read, else when it is.
+func (a *app) playShare(d *dms, s dy.Share) {
+	if v := d.works[s.ID]; v.ID != "" {
+		a.open(&page{title: "视频", done: true, list: []*slot{{v: v}}})
+		return
+	}
+	a.openVideoByID(s.ID, a.c.Video)
 }
 
 // openDMs shows the direct messages, in the place of the comments and the
@@ -3556,6 +3599,7 @@ func Run() error {
 	c.SetWeb(&a.web)
 	a.loadSettings(settingsFile())
 	a.openHubLog()
+	a.setCompanion(a.comp.on)
 	os.RemoveAll(a.dir) // leftovers of a crashed run
 	if os.Getenv("DY_LIVE_WRITE") != "" {
 		mygo.App.SetActivationPolicy(mygo.ActivationPolicyProhibited)
@@ -3612,6 +3656,7 @@ func Run() error {
 			a.ytClose()
 			a.rrClose()
 			a.tvClose()
+			a.stopCompanion()
 			a.keepWatched()
 			if a.hub != nil {
 				_ = a.hub.Flush()

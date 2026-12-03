@@ -1255,8 +1255,9 @@ func (c *Client) CommentSearchPrompt(videoID string) (SearchPrompt, error) {
 }
 
 // Feed returns the next page of the recommend feed: about 6 videos when
-// logged in, 2 on the first call. Ads and photo posts, which have no play
-// address, are dropped.
+// logged in, 2 on the first call. Ads are dropped. It carries no 图文
+// posts, whatever video_type_select says: Douyin's own page gets none either
+// (#69).
 func (c *Client) Feed() ([]Video, error) {
 	n := c.refresh.Add(1)
 	var r awemeList
