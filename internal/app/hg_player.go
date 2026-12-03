@@ -1660,6 +1660,11 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 		if hp.feed && a.hgFeedBar(c) {
 			hovered = true
 		}
+		if hp.pl.vp != nil {
+			if iconButton(c.Key("hg-stage-download"), iconDownload, 15, white, "下载当前集").Clicked() {
+				a.hgDownload(hp)
+			}
+		}
 		if hp.series.ID != "" {
 			favLabel := onOff(fav, "已追剧", "追剧")
 			fb := ui.ButtonBase(c.Key("hg-stage-fav")).Height(28).PaddingX(10).Gap(5).Radius(14).

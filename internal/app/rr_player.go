@@ -1759,6 +1759,9 @@ func (a *app) rrWatchToolbarAndDesc(c *ui.Context, rp *rrPlayer, winH float32) {
 			if watchStat(c, "rr-act-fav", iconStar, "追剧收藏", favWord, rp.detail.Favorite, rp.favBusy).Clicked() {
 				a.rrToggleFavorite(rp)
 			}
+			if watchQuiet(c, "rr-act-download", iconDownload, "下载").Clicked() {
+				a.rrDownload(rp)
+			}
 			if rp.detail.LikeCount > 0 {
 				ui.Row(c).Gap(5).PaddingX(8).AlignItems(ui.Center).Children(func() {
 					ui.Icon(c, iconHeart).Size(16, 16).TextColor(pal.faint)

@@ -582,6 +582,9 @@ func (a *app) biliDrawerActionBar(c *ui.Context, bp *biliPlayer) {
 			a.biliTripleVideo(bp)
 		}
 
+		if watchQuiet(c, "bili-act-download", iconDownload, "下载").Clicked() {
+			a.biliDownload(bp)
+		}
 		if watchQuiet(c, "bili-act-later", iconLater, "稍后再看").Clicked() {
 			a.biliAddWatchLater(bp.video.BVID)
 		}

@@ -1918,10 +1918,11 @@ const (
 	tvBarSpeed
 	tvBarCast
 	tvBarSkip
+	tvBarDownload
 	tvBarExt
 )
 
-const tvBarBase = 20 + 32 + 110 + 32 + 32 + 32 + 5*4 + 8
+const tvBarBase = 20 + 32 + 110 + 32 + 32 + 32 + 49 + 5*4 + 8
 
 func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, alpha float32, active bool) {
 	if alpha <= 0.01 && !active {
@@ -1933,14 +1934,15 @@ func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, 
 	winW, _ := c.Size()
 	fit := a.fitFor(c, tp.pl.vp, w, tvBarBase, sidePanel(&tp.drawerOpen, sideW(winW)))
 	show := fitBar(w-fit.width(), tvBarBase, []float32{
-		tvBarDrawer: 61,
-		tvBarNav:    onOff(multi, float32(70), 0),
-		tvBarStream: onOff(streams, float32(82), 0),
-		tvBarSub:    onOff(subs, float32(64), 0),
-		tvBarSpeed:  onOff(!tp.live, float32(49), 0),
-		tvBarCast:   onOff(tp.cast != nil, float32(62), 49),
-		tvBarSkip:   onOff(!tp.live, float32(74), 0),
-		tvBarExt:    110,
+		tvBarDrawer:   61,
+		tvBarNav:      onOff(multi, float32(70), 0),
+		tvBarStream:   onOff(streams, float32(82), 0),
+		tvBarSub:      onOff(subs, float32(64), 0),
+		tvBarSpeed:    onOff(!tp.live, float32(49), 0),
+		tvBarCast:     onOff(tp.cast != nil, float32(62), 49),
+		tvBarSkip:     onOff(!tp.live, float32(74), 0),
+		tvBarDownload: onOff(!tp.live, float32(49), 0),
+		tvBarExt:      110,
 	})
 	col := ui.Column(c.Key("tv-controls")).Absolute().Left(0).Right(0).Bottom(0).
 		Opacity(alpha).Translate(0, (1-alpha)*8).Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.65), 180)
@@ -2002,6 +2004,26 @@ func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, 
 			}
 			if !tp.live && show[tvBarSkip] {
 				a.tvSkipMenu(c, tp, at, dur)
+			}
+			if !tp.live && show[tvBarDownload] {
+				if iconButton(c.Key("tv-download"), iconDownload, 16, white, "下载").Clicked() {
+					a.tvDownload(tp)
+				}
+			}
+			if show[tvBarExt] && chip(c.Key("tv-ext"), a.tvHandoffLabel(), true).Clicked() {
+				a.tvHandoff(tp, false)
+			}
+			if show[tvBarCast] {
+				a.tvCastMenu(c, tp)
+			}
+			if streams && show[tvBarStream] {
+				a.tvStreamMenu(c, tp)
+			}
+			if subs && show[tvBarSub] {
+				a.tvSubMenu(c, tp)
+			}
+			if !tp.live && show[tvBarSpeed] {
+				a.tvSpeedMenu(c, tp)
 			}
 			a.tvVolumeButton(c, tp)
 			a.fitButton(c, "tv-fit", fit)
