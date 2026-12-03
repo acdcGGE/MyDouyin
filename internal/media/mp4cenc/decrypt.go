@@ -94,7 +94,8 @@ func rebuildMoov(data []byte, moovOff, moovSize int, top []*Box) []byte {
 		panic("no moov box")
 	}
 
-	clone := func(box *Box) *Box {
+	var clone func(box *Box) *Box
+	clone = func(box *Box) *Box {
 		c := &Box{Typ: box.Typ, Off: box.Off, Size: box.Size, Hdr: box.Hdr}
 		if box.Children != nil {
 			children := make([]*Box, len(box.Children))
@@ -281,7 +282,8 @@ func DecryptMP4(in []byte, key []byte) ([]byte, error) {
 		}
 		return nil
 	}
-	walkBoxes := func(boxes []*Box, fn func(b *Box)) {
+	var walkBoxes func(boxes []*Box, fn func(b *Box))
+	walkBoxes = func(boxes []*Box, fn func(b *Box)) {
 		for _, b := range boxes {
 			fn(b)
 			if b.Children != nil {
