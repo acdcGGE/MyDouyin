@@ -1809,17 +1809,25 @@ func (a *app) tvStageTop(c *ui.Context, tp *tvPlayer, alpha float32, active bool
 
 func (a *app) tvStageStatus(c *ui.Context, tp *tvPlayer) {
 	errMsg := tp.errMsg
-	needsCodec := false
+	var codecInfo hg.ErrorInfo
 	if errMsg == "" && tp.pl.vp != nil && tp.pl.vp.Err() != nil && !errors.Is(tp.pl.vp.Err(), io.EOF) {
 		errMsg = "播放失败：" + tp.pl.vp.Err().Error()
-		if needsCodec = codecMissing(tp.pl.vp.Err()); needsCodec {
-			errMsg = a.hevcFixMessage("Windows 缺少这个视频的解码器，多半是 HEVC(H.265)。点「一键安装」装上微软官方免费的 HEVC 视频扩展，装好会自动重新播放",
-				hg.ClassifyError(tp.pl.vp.Err()).Code)
+		if codecInfo = hg.ClassifyError(tp.pl.vp.Err()); codecInfo.CanInstallCodec {
+			msg := "Windows 缺少这个视频的解码器，多半是 HEVC(H.265)。点「一键安装」装上微软官方免费的 HEVC 视频扩展，装好会自动重新播放"
+			if codecInfo.CodecUnlicensed {
+				msg = codecInfo.Message
+			}
+			errMsg = a.hevcFixMessage(msg, codecInfo.Code)
 		}
 	}
 	if errMsg == "" && tp.detailErr != "" {
 		errMsg = tp.detailErr
 	}
+	shown := errMsg
+	if shown != "" && tp.pl.vp != nil && tp.pl.vp.Err() != nil { // the cause, which the HEVC offer's words replace
+		shown = tp.pl.vp.Err().Error()
+	}
+	tp.pl.logShown("tvbox", tp.vod.Title, shown)
 	if errMsg != "" {
 		ui.Column(c.Key("tv-player-err")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(24).Gap(14).
 			Background(ui.RGBA(0, 0, 0, 0.7)).ZIndex(14).Children(func() {
@@ -1864,8 +1872,8 @@ func (a *app) tvStageStatus(c *ui.Context, tp *tvPlayer) {
 						}
 					}
 				}
-				if needsCodec {
-					a.hevcFixButtons(c, "tv", func() { a.tvRetry(tp) })
+				if codecInfo.CanInstallCodec {
+					a.hevcFixButtons(c, "tv", codecInfo, func() { a.tvRetry(tp) })
 				}
 				if tp.streamURL() != "" && tvPrimaryButton(c, "tv-err-ext", a.tvHandoffLabel(), 32) {
 					a.tvHandoff(tp, false)
@@ -1918,11 +1926,10 @@ const (
 	tvBarSpeed
 	tvBarCast
 	tvBarSkip
-	tvBarDownload
 	tvBarExt
 )
 
-const tvBarBase = 20 + 32 + 110 + 32 + 32 + 32 + 49 + 5*4 + 8
+const tvBarBase = 20 + 32 + 110 + 32 + 32 + 32 + 5*4 + 8
 
 func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, alpha float32, active bool) {
 	if alpha <= 0.01 && !active {
@@ -1934,15 +1941,14 @@ func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, 
 	winW, _ := c.Size()
 	fit := a.fitFor(c, tp.pl.vp, w, tvBarBase, sidePanel(&tp.drawerOpen, sideW(winW)))
 	show := fitBar(w-fit.width(), tvBarBase, []float32{
-		tvBarDrawer:   61,
-		tvBarNav:      onOff(multi, float32(70), 0),
-		tvBarStream:   onOff(streams, float32(82), 0),
-		tvBarSub:      onOff(subs, float32(64), 0),
-		tvBarSpeed:    onOff(!tp.live, float32(49), 0),
-		tvBarCast:     onOff(tp.cast != nil, float32(62), 49),
-		tvBarSkip:     onOff(!tp.live, float32(74), 0),
-		tvBarDownload: onOff(!tp.live, float32(49), 0),
-		tvBarExt:      110,
+		tvBarDrawer: 61,
+		tvBarNav:    onOff(multi, float32(70), 0),
+		tvBarStream: onOff(streams, float32(82), 0),
+		tvBarSub:    onOff(subs, float32(64), 0),
+		tvBarSpeed:  onOff(!tp.live, float32(49), 0),
+		tvBarCast:   onOff(tp.cast != nil, float32(62), 49),
+		tvBarSkip:   onOff(!tp.live, float32(74), 0),
+		tvBarExt:    110,
 	})
 	col := ui.Column(c.Key("tv-controls")).Absolute().Left(0).Right(0).Bottom(0).
 		Opacity(alpha).Translate(0, (1-alpha)*8).Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.65), 180)
@@ -2004,26 +2010,6 @@ func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, 
 			}
 			if !tp.live && show[tvBarSkip] {
 				a.tvSkipMenu(c, tp, at, dur)
-			}
-			if !tp.live && show[tvBarDownload] {
-				if iconButton(c.Key("tv-download"), iconDownload, 16, white, "下载").Clicked() {
-					a.tvDownload(tp)
-				}
-			}
-			if show[tvBarExt] && chip(c.Key("tv-ext"), a.tvHandoffLabel(), true).Clicked() {
-				a.tvHandoff(tp, false)
-			}
-			if show[tvBarCast] {
-				a.tvCastMenu(c, tp)
-			}
-			if streams && show[tvBarStream] {
-				a.tvStreamMenu(c, tp)
-			}
-			if subs && show[tvBarSub] {
-				a.tvSubMenu(c, tp)
-			}
-			if !tp.live && show[tvBarSpeed] {
-				a.tvSpeedMenu(c, tp)
 			}
 			a.tvVolumeButton(c, tp)
 			a.fitButton(c, "tv-fit", fit)
@@ -2393,7 +2379,7 @@ func (a *app) tvCastMenu(c *ui.Context, tp *tvPlayer) {
 		}
 		if srv := a.comp.srv; srv != nil && srv.Online() > 0 && choice(c.Key("tv-handoff"), "发送到客厅 MyDouyin TV", false).Clicked() {
 			tp.castOpen = false
-			a.tvSendToLivingRoom(tp)
+			a.tvSendToLivingRoom(tp, srv.Handoff)
 		}
 		if tp.cast != nil && choice(c, "断开投屏", false).Clicked() {
 			tp.castOpen = false

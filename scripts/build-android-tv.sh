@@ -88,7 +88,14 @@ if [[ -n $RELEASE_DIR ]]; then
 	for abi in arm64-v8a armeabi-v7a universal; do
 		apk="$out/app-$abi-release.apk"
 		[[ -f $apk ]] || { echo "missing $apk" >&2; exit 1; }
-		cp "$apk" "$RELEASE_DIR/android-tv/mydouyin-tv-$version-$abi.apk"
+		name="mydouyin-tv-$version-$abi.apk"
+		cp "$apk" "$RELEASE_DIR/android-tv/$name"
+		# TV owners check the APK against SHA256SUMS before sideloading it (#93).
+		if [[ -f $RELEASE_DIR/SHA256SUMS ]]; then
+			grep -v "  $name\$" "$RELEASE_DIR/SHA256SUMS" > "$RELEASE_DIR/SHA256SUMS.tmp" || true
+			echo "$(shasum -a 256 "$apk" | cut -d' ' -f1)  $name" >> "$RELEASE_DIR/SHA256SUMS.tmp"
+			mv "$RELEASE_DIR/SHA256SUMS.tmp" "$RELEASE_DIR/SHA256SUMS"
+		fi
 	done
 	echo "==> copied into ${RELEASE_DIR#"$ROOT"/}/android-tv"
 fi

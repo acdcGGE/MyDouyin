@@ -19,6 +19,7 @@ type splitAudio struct {
 	split *hlsSplit
 	base  string // the route's audio.ts
 	p     *audio.Player
+	mp4   *mp4Sound
 
 	// The picture's and the sound's last positions, and when they moved
 	// to them.
@@ -35,6 +36,13 @@ const (
 	splitMaxNudge = 0.08                   // the most the sound plays off speed to catch up
 )
 
+func (s *splitAudio) state() splitState {
+	if s.mp4 != nil {
+		return splitOn
+	}
+	return s.split.current()
+}
+
 // syncLocked, from Live.Sync, starts the sound once the proxy split the
 // stream, and keeps it with the picture.
 func (s *splitAudio) syncLocked(l *Live) {
@@ -47,7 +55,9 @@ func (s *splitAudio) syncLocked(l *Live) {
 	}
 	now := time.Now()
 	v := l.vp.Position()
-	s.split.setPlayhead(v)
+	if s.split != nil {
+		s.split.setPlayhead(v)
+	}
 	if v != s.lastV {
 		s.lastV, s.lastVAt = v, now
 	}
@@ -59,6 +69,9 @@ func (s *splitAudio) syncLocked(l *Live) {
 	}
 	d := v - s.p.Position()
 	if !s.p.Playing() {
+		if s.mp4 != nil && s.mp4.ended.Load() && v >= s.p.Duration()-splitResync {
+			return // the sound finished before the video looped
+		}
 		// Resumed where it paused, it goes on; after a seek, from there.
 		if d > splitResync || d < -splitResync {
 			s.seek(v, now)

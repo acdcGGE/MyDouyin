@@ -569,24 +569,27 @@ func (c *Client) do(ctx context.Context, method, rawURL string, params url.Value
 	return c.send(ctx, method, target, body, ctype, headers, defUA, limit)
 }
 
-// send performs one API request. An https request to a non-loopback host that
-// fails with a TLS or connection-reset error is retried once over http, and a
-// host that only works that way goes straight to http for 30 minutes.
+// send retries anonymous HTTPS source requests over HTTP on TLS or connection
+// reset errors, remembering successful fallbacks for 30 minutes.
 func (c *Client) send(ctx context.Context, method, target string, body []byte, ctype string, headers map[string]string, defUA string, limit int64) ([]byte, string, error) {
 	u, err := url.Parse(target)
 	if err != nil {
 		return nil, "", fmt.Errorf("tvbox: bad url: %w", err)
 	}
+	if u.User != nil || hasHeader(headers, "Authorization") ||
+		hasHeader(headers, "Cookie") || hasHeader(headers, "Proxy-Authorization") {
+		return c.sendNoDowngrade(ctx, method, target, body, ctype, headers, defUA, limit)
+	}
 	if u.Scheme == "https" && c.prefersHTTP(u.Host) {
 		downgrade(u)
 	}
-	data, final, err := c.roundTrip(ctx, method, u.String(), body, ctype, headers, defUA, limit)
+	data, final, err := roundTrip(ctx, c.api, method, u.String(), body, ctype, headers, defUA, limit)
 	if err == nil || u.Scheme != "https" || isLoopbackHost(u.Hostname()) || ctx.Err() != nil || !tlsOrReset(err) {
 		return data, final, err
 	}
 	host := u.Host
 	downgrade(u)
-	data2, final2, err2 := c.roundTrip(ctx, method, u.String(), body, ctype, headers, defUA, limit)
+	data2, final2, err2 := roundTrip(ctx, c.api, method, u.String(), body, ctype, headers, defUA, limit)
 	if err2 != nil {
 		return nil, "", err
 	}
@@ -597,6 +600,25 @@ func (c *Client) send(ctx context.Context, method, target string, body []byte, c
 	c.httpPreferred[host] = time.Now().Add(httpFallbackTTL)
 	c.mu.Unlock()
 	return data2, final2, nil
+}
+
+// sendNoDowngrade keeps remote library credentials (including OpenList's login
+// body) on the configured scheme, even when a source on the host prefers HTTP.
+func (c *Client) sendNoDowngrade(ctx context.Context, method, target string, body []byte, ctype string, headers map[string]string, defUA string, limit int64) ([]byte, string, error) {
+	api := *c.api
+	api.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return errors.New("tvbox: refusing to redirect an HTTPS request to an insecure URL")
+		}
+		if c.api.CheckRedirect != nil {
+			return c.api.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 { // net/http's default redirect limit
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return roundTrip(ctx, &api, method, target, body, ctype, headers, defUA, limit)
 }
 
 func (c *Client) prefersHTTP(host string) bool {
@@ -650,7 +672,7 @@ func tlsOrReset(err error) bool {
 		strings.Contains(msg, "tls: ") || strings.Contains(msg, "x509: ")
 }
 
-func (c *Client) roundTrip(ctx context.Context, method, target string, body []byte, ctype string, headers map[string]string, defUA string, limit int64) ([]byte, string, error) {
+func roundTrip(ctx context.Context, api *http.Client, method, target string, body []byte, ctype string, headers map[string]string, defUA string, limit int64) ([]byte, string, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -674,7 +696,7 @@ func (c *Client) roundTrip(ctx context.Context, method, target string, body []by
 		}
 		req.Header.Set(k, v)
 	}
-	resp, err := c.api.Do(req)
+	resp, err := api.Do(req)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1947,7 +1969,7 @@ func mergeHeaders(base, over map[string]string) map[string]string {
 
 func hasHeader(h map[string]string, name string) bool {
 	for k := range h {
-		if strings.EqualFold(k, name) {
+		if strings.EqualFold(strings.TrimSpace(k), name) {
 			return true
 		}
 	}

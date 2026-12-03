@@ -129,6 +129,7 @@ type Client struct {
 	savedCookies      []byte
 	webMu             sync.RWMutex
 	web               dy.Web
+	pageMu            sync.RWMutex // held to write by a trip to the LIVE page (liveFeed), to read by API calls through web
 	webUA             atomic.Value // string captured from WebView navigator.userAgent
 	region            atomic.Value // string, e.g. "US"
 	lang              atomic.Value // string, e.g. "en"
@@ -408,6 +409,8 @@ func (c *Client) csrfToken(method string) string {
 }
 
 func (c *Client) callViaWeb(w dy.Web, method, relURL, body string) ([]byte, error) {
+	c.pageMu.RLock()
+	defer c.pageMu.RUnlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	if method == http.MethodPost {
@@ -779,6 +782,8 @@ func (c *Client) extractPageItems() ([]dy.Video, error) {
 	if w == nil {
 		return nil, errors.New("tiktok: no web page")
 	}
+	c.pageMu.RLock()
+	defer c.pageMu.RUnlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	const js = `
@@ -1056,6 +1061,8 @@ func (c *Client) profileFromPage(handle string) (dy.User, error) {
 	if w == nil {
 		return dy.User{}, errors.New("tiktok: no web page")
 	}
+	c.pageMu.RLock()
+	defer c.pageMu.RUnlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	path, _ := json.Marshal("/@" + url.PathEscape(handle))

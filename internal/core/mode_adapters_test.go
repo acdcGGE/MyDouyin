@@ -284,7 +284,7 @@ func (f *fakeHG) ResolvePlayback(_ context.Context, ep string) (hg.Playback, err
 func (f *fakeHG) ListDanmaku(_ context.Context, _, _ string, startMs int64, _ string) (hg.DanmakuPage, error) {
 	return hg.DanmakuPage{Items: []hg.Danmaku{{ID: "a", At: time.Duration(startMs)*time.Millisecond + 2*time.Second, Text: "上头"}}}, nil
 }
-func (f *fakeHG) Search(context.Context, string, string, []string) (hg.Page[hg.Series], error) {
+func (f *fakeHG) Search(context.Context, string, string, hg.SearchFilter) (hg.Page[hg.Series], error) {
 	return hg.Page[hg.Series]{Items: []hg.Series{f.series()}}, nil
 }
 func (f *fakeHG) Image(context.Context, string) ([]byte, error) { return fakeHEIC, nil }

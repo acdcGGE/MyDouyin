@@ -46,7 +46,9 @@ type Client struct {
 
 	mu              sync.RWMutex
 	oauthMu         sync.Mutex
+	sessionSaveMu   sync.Mutex
 	session         persistedSession
+	sessionGen      uint64 // incremented under mu on session replacement
 	visitorData     string
 	clientVersion   string
 	playerJSURL     string
@@ -1233,7 +1235,7 @@ func (c *Client) AddToWatchLater(ctx context.Context, videoID string) error {
 
 func (c *Client) Logout() error {
 	c.mu.Lock()
-	c.session = persistedSession{}
+	c.replaceSessionLocked(persistedSession{})
 	c.mu.Unlock()
 	return c.saveSession()
 }
@@ -1292,27 +1294,44 @@ func parseAccountFromDoc(doc map[string]any) Account {
 }
 
 func (c *Client) Account(ctx context.Context) (Account, error) {
-	if !c.HasSession() {
+	tok, gen := c.oauthSession()
+	if !hasOAuthSession(tok) {
 		return Account{}, ErrNeedLogin
 	}
+	return c.accountForSession(ctx, gen)
+}
+
+func (c *Client) accountForSession(ctx context.Context, gen uint64) (Account, error) {
+	// Both profile endpoints and their 401 retries belong to the initiating login.
+	accessToken := func(ctx context.Context, forceRefresh bool) (string, error) {
+		tok, currentGen := c.oauthSession()
+		if currentGen != gen {
+			return "", ErrNeedLogin
+		}
+		return c.accessTokenForSession(ctx, forceRefresh, tok, gen)
+	}
 	var acc Account
-	if c.hasOAuth() {
-		if doc, err := c.postTVInnerTube(ctx, "account/accounts_list", map[string]any{}); err == nil {
+	if doc, err := c.postTVWithToken(ctx, "account/accounts_list", map[string]any{}, accessToken); err == nil {
+		acc = parseAccountFromDoc(doc)
+	}
+	if acc.Name == "" {
+		if doc, err := c.postTVWithToken(ctx, "account/account_menu", map[string]any{"deviceTheme": "DEVICE_THEME_SUPPORTED"}, accessToken); err == nil {
 			acc = parseAccountFromDoc(doc)
 		}
 	}
-	if acc.Name == "" {
-		if doc, err := c.postAuthInnerTube(ctx, "account/account_menu", map[string]any{"deviceTheme": "DEVICE_THEME_SUPPORTED"}); err == nil {
-			acc = parseAccountFromDoc(doc)
-		}
+	c.mu.Lock()
+	if c.sessionGen != gen {
+		c.mu.Unlock()
+		return Account{}, ErrNeedLogin
 	}
 	if acc.Name == "" {
-		if cached := c.CurrentAccount(); cached.Name != "" {
+		cached := c.session.Account
+		c.mu.Unlock()
+		if cached.Name != "" {
 			return cached, nil
 		}
 		return Account{}, ErrNeedLogin
 	}
-	c.mu.Lock()
 	c.session.Account = acc
 	c.mu.Unlock()
 	_ = c.saveSession()

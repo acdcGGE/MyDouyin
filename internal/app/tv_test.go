@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -153,6 +154,11 @@ func (f *fakeTVService) LoadConfig(_ context.Context, subURL, depot string) (*tv
 			return nil, err
 		}
 		return &tvbox.LoadedConfig{SourceURL: subURL, Sites: doc.Sites}, nil
+	}
+	if depot != "" {
+		cfg := *f.cfg
+		cfg.ActiveDepot = depot
+		return &cfg, nil
 	}
 	return f.cfg, nil
 }
@@ -1384,6 +1390,47 @@ func TestTVSiteProbeAndFilterAds(t *testing.T) {
 	}
 }
 
+// Picking another 仓库 of a multi-repo subscription, from the site menu or
+// from 片源管理, loads that repo; it used to crash MyTV (#87).
+func TestTVSwitchDepot(t *testing.T) {
+	svc := newFakeTVService()
+	svc.cfg.Depots = []tvbox.Depot{{Name: "仓库甲", URL: "http://repo/a"}, {Name: "仓库乙", URL: "http://repo/b"}, {Name: "仓库丙", URL: "http://repo/c"}}
+	svc.cfg.ActiveDepot = "http://repo/a"
+	a, tt, _ := newTVTestApp(t, svc)
+	a.switchMode(modeTVBox)
+	a.tvAddSubscription("多仓库", "http://repo/index.json")
+	tv := a.tv
+	waitTV(t, a, tt, "home loaded", func() bool { return tv.homeLoaded })
+
+	switchTo := func(name, url string) {
+		t.Helper()
+		if err := tt.Click(name); err != nil {
+			t.Fatal(err)
+		}
+		waitTV(t, a, tt, name+" loaded", func() bool {
+			return tv.loaded != nil && tv.loaded.ActiveDepot == url && tv.homeLoaded
+		})
+		if st := tvbox.NewStore(a.tvDir()).LoadState(); st.ActiveDepotURL != url {
+			t.Fatalf("saved depot = %q, want %q", st.ActiveDepotURL, url)
+		}
+	}
+
+	site, _ := tv.activeSite()
+	if err := tt.Click("切换站点：" + site.Name); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	switchTo("仓库乙", "http://repo/b")
+
+	a.tvOpenSubDialog()
+	tt.Frame()
+	switchTo("仓库甲", "http://repo/a")
+
+	if loaded, _, _, _ := svc.snapshot(); strings.Join(loaded, " ") != "http://repo/index.json| http://repo/index.json|http://repo/b http://repo/index.json|http://repo/a" {
+		t.Fatalf("LoadConfig calls = %v", loaded)
+	}
+}
+
 // Pasting 名称|接口地址 lines in 订阅管理 saves them as a config file that loads
 // like any subscription and survives a restart.
 func TestTVInlineTextConfigImport(t *testing.T) {
@@ -1525,8 +1572,8 @@ func TestTVRealCineFlowEndToEnd(t *testing.T) {
 		if !strings.HasPrefix(line, "http://") {
 			continue
 		}
-		if _, rawU, ok := strings.Cut(line, "u="); ok {
-			if dec, err := base64.RawURLEncoding.DecodeString(rawU); err == nil {
+		if seg, err := url.Parse(line); err == nil {
+			if dec, err := base64.RawURLEncoding.DecodeString(seg.Query().Get("u")); err == nil {
 				keptSegs = append(keptSegs, filepath.Base(string(dec)))
 			}
 		}
@@ -2713,7 +2760,7 @@ func TestTVOffersHEVCInstall(t *testing.T) {
 		t.Fatalf("no install offer: %q", tt.Texts())
 	}
 	installed := false
-	a.installHEVCExt = func(context.Context, func(int)) (bool, error) {
+	a.installHEVCExt = func(context.Context, bool, func(int)) (bool, error) {
 		installed = true
 		return false, nil
 	}

@@ -415,16 +415,21 @@ fun ShortFeedScreen(vm: AppViewModel, state: RemoteState.ShortFeed) {
             Box(Modifier.fillMaxSize().background(Color(0x66000000)))
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
-        // 9:16 sits centred with equal sides; anything wider keeps a 320dp context panel on the right.
+        // 9:16 sits centred between two side columns. Anything wider fills the screen and its panels
+        // float over its edges (#86): a column kept beside it left the video small even when cleared.
         val aspect = pb.videoAspect.coerceIn(0.4f, 2.4f)
         val portrait = aspect <= 1f
-        val stageW = if (portrait) minOf(maxHeight * aspect, maxWidth - SIDE_PANEL * 2) else minOf(maxHeight * aspect, maxWidth - SIDE_PANEL - TvDims.overscanH)
+        val stageW = if (portrait) minOf(maxHeight * aspect, maxWidth - SIDE_PANEL * 2) else minOf(maxHeight * aspect, maxWidth)
         val stageH = stageW / aspect
-        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.let { if (portrait) it.weight(1f) else it.width(TvDims.overscanH) }.fillMaxHeight(), contentAlignment = Alignment.CenterEnd) {
-                if (state.phase == ShortPhase.ACTION_DOCK && session != null) ActionDock(vm, session, cleanScreen) { cleanScreen = !cleanScreen }
-            }
-            Box(Modifier.width(stageW).height(stageH)) {
+        val docked = state.phase == ShortPhase.ACTION_DOCK && session != null
+        val drawer = state.phase == ShortPhase.SIDE_DRAWER && session != null
+        // The info panel shows on a key, an episode change or a pause, and leaves after 4s of play.
+        val chrome = rememberChromeVisible(vm, pinned = docked || drawer)
+        val panelShown = drawer || (chrome && !cleanScreen)
+        val dock: @Composable () -> Unit = { if (docked) ActionDock(vm, session, cleanScreen) { cleanScreen = !cleanScreen } }
+        val panel: @Composable () -> Unit = { if (drawer) SideDrawer(vm, session) else InfoPanel(vm, session) }
+        val stage: @Composable (Modifier) -> Unit = { modifier ->
+            Box(modifier) {
                 PlayerSurface(pb, Modifier.fillMaxSize())
                 DanmakuLayer(pb, vm.settings, session?.isLive == true, Modifier.align(Alignment.TopCenter).padding(top = TvDims.overscanV))
                 SubtitleLayer(pb, vm.settings, Modifier.align(Alignment.BottomCenter).padding(bottom = 56.dp, start = 12.dp, end = 12.dp))
@@ -442,10 +447,32 @@ fun ShortFeedScreen(vm: AppViewModel, state: RemoteState.ShortFeed) {
                 }
                 pb.error?.let { Text(it, color = TvColors.danger, modifier = Modifier.align(Alignment.Center)) }
             }
-            Box(Modifier.weight(1f).fillMaxHeight().padding(end = TvDims.overscanH, start = 24.dp, top = TvDims.overscanV, bottom = TvDims.overscanV)) {
-                when {
-                    state.phase == ShortPhase.SIDE_DRAWER && session != null -> SideDrawer(vm, session)
-                    !cleanScreen -> InfoPanel(vm, session)
+        }
+        if (portrait) {
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterEnd) { dock() }
+                stage(Modifier.width(stageW).height(stageH))
+                Box(Modifier.weight(1f).fillMaxHeight().padding(end = TvDims.overscanH, start = 24.dp, top = TvDims.overscanV, bottom = TvDims.overscanV)) {
+                    FadingPanel(panelShown, Modifier.fillMaxSize()) { panel() }
+                }
+            }
+        } else {
+            Box(Modifier.fillMaxSize()) {
+                stage(Modifier.align(Alignment.Center).width(stageW).height(stageH))
+                if (docked) {
+                    Box(
+                        Modifier.align(Alignment.CenterStart).fillMaxHeight()
+                            .background(Brush.horizontalGradient(listOf(Color(0xE6000000), Color.Transparent)))
+                            .padding(start = TvDims.overscanH, end = 48.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) { dock() }
+                }
+                FadingPanel(panelShown, Modifier.align(Alignment.CenterEnd).fillMaxHeight()) {
+                    Box(
+                        Modifier.fillMaxHeight().width(SIDE_PANEL + TvDims.overscanH + 48.dp)
+                            .background(Brush.horizontalGradient(listOf(Color.Transparent, Color(0xE6000000))))
+                            .padding(start = 48.dp, end = TvDims.overscanH, top = TvDims.overscanV, bottom = TvDims.overscanV),
+                    ) { panel() }
                 }
             }
         }
@@ -457,6 +484,12 @@ fun ShortFeedScreen(vm: AppViewModel, state: RemoteState.ShortFeed) {
             runCatching { root.requestFocus() }
         }
     }
+}
+
+/** Outside any Row or Column, so it takes the plain AnimatedVisibility, not a scoped one. */
+@Composable
+private fun FadingPanel(shown: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+    AnimatedVisibility(shown, modifier, enter = fadeIn(), exit = fadeOut()) { content() }
 }
 
 @Composable

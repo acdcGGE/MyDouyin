@@ -279,7 +279,7 @@ Yes. MyDouyin includes a native **MyHongguo** mode that runs directly on macOS (
 
 Not FFmpeg, yt-dlp, or the HEIF extension. Windows builds decode video natively through Windows Media Foundation with no bundled FFmpeg, stream YouTube via the built-in pure-Go SABR client with no Node/Deno/yt-dlp, and decode Hongguo's signed HEIC covers with an embedded pure-Go `h265/heic` decoder cached locally as JPEG.
 
-Hongguo's videos are all HEVC (H.265), which needs Microsoft's HEVC Video Extension. If it is missing, click **一键安装** in the player. MyDouyin downloads the free "HEVC Video Extensions from Device Manufacturer" straight from Microsoft's download servers, verifies it, installs it, and resumes the episode, usually within seconds. This skips the Microsoft Store, so it works with Windows Update disabled, on stripped-down editions, and where the Store is blocked; MyDouyin falls back to the Store only when Microsoft's servers are unreachable. Do not sideload the paid package from third-party sites, because it fails the license check (error 0xc00db3b3).
+Hongguo's videos are all HEVC (H.265), which needs Microsoft's HEVC Video Extension. If it is missing, click **一键安装** in the player. MyDouyin downloads the free "HEVC Video Extensions from Device Manufacturer" straight from Microsoft's download servers, verifies it, installs it, and resumes the episode, usually within seconds. This skips the Microsoft Store, so it works with Windows Update disabled, on stripped-down editions, and where the Store is blocked; MyDouyin falls back to the Store only when Microsoft's servers are unreachable. Do not sideload the paid package from third-party sites, because it fails the license check (error 0xc00db3b3); if you already did, click **一键修复** in the player to remove it and install the free one instead.
 
 Only Windows N and KN editions need the built-in OS Media Feature Pack.
 
@@ -314,6 +314,10 @@ Drag **MyDouyin.app** into `/Applications`, click **Open Anyway** under **System
 ### Where are login sessions, tracking lists, and settings stored?
 
 All personal data stays in standard local OS configuration directories (`~/Library/Application Support/Douyin`, `~/Library/Application Support/TikTok`, and `~/Library/Application Support/mydouyin` on macOS, or `%APPDATA%` on Windows), including `bilibili-session.json`, `youtube-session.json`, `renren-session.json` (`0600` permissions), and cross-mode history in `hub.json`. MyTV keeps its sources, favorites, and watch history in `tvbox-state.json`, `tvbox-favorites.json`, and `tvbox-history.json` under `Douyin/tvbox/`, and the Android source engine installs to `Douyin/tvbox/engine` by default. Manual upgrades and in-app delta updates preserve all sessions, tracking lists, and preferences.
+
+## Reporting issues and contributing
+
+Open issues with the [bug report or feature request form](https://github.com/margbug01/MyDouyin/issues/new/choose), one problem per issue. Before you open a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md). If you use an AI agent to analyze or change this repository, install [pstack](https://github.com/backnotprop/pstack) and load poteto-mode first.
 
 ## Acknowledgements
 

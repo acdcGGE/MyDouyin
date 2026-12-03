@@ -33,6 +33,11 @@ func (c *Client) sessionPath() string {
 	return filepath.Join(c.cfg.ProfileDir, sessionFilename)
 }
 
+func (c *Client) replaceSessionLocked(s persistedSession) {
+	c.sessionGen++
+	c.session = s
+}
+
 func (c *Client) loadSavedSession() {
 	path := c.sessionPath()
 	if path == "" {
@@ -48,7 +53,7 @@ func (c *Client) loadSavedSession() {
 	}
 	if hasOAuthSession(s.OAuth) {
 		c.mu.Lock()
-		c.session = s
+		c.replaceSessionLocked(s)
 		c.mu.Unlock()
 	}
 }
@@ -58,6 +63,9 @@ func (c *Client) saveSession() error {
 	if path == "" {
 		return nil
 	}
+	// Take the snapshot in disk-write order, including when logout removes the file.
+	c.sessionSaveMu.Lock()
+	defer c.sessionSaveMu.Unlock()
 	c.mu.RLock()
 	s := c.session
 	c.mu.RUnlock()

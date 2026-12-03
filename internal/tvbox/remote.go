@@ -313,7 +313,7 @@ func (c *Client) alistPost(ctx context.Context, lib RemoteLibrary, endpoint, tok
 	if token != "" {
 		headers = map[string]string{"Authorization": token}
 	}
-	data, _, err := c.send(ctx, http.MethodPost, lib.BaseURL+endpoint, payload, "application/json", headers, DefaultUserAgent, maxAPIBytes)
+	data, _, err := c.sendNoDowngrade(ctx, http.MethodPost, lib.BaseURL+endpoint, payload, "application/json", headers, DefaultUserAgent, maxAPIBytes)
 	var status *statusError
 	if errors.As(err, &status) && (status.Code == http.StatusUnauthorized || status.Code == http.StatusForbidden) {
 		return fmt.Errorf("%w (HTTP %d)", ErrRemoteAuth, status.Code)
@@ -370,7 +370,7 @@ func (c *Client) davList(ctx context.Context, lib RemoteLibrary, dir string) ([]
 		target += "/"
 	}
 	headers := mergeHeaders(davAuth(lib), map[string]string{"Depth": "1"})
-	data, _, err := c.send(ctx, "PROPFIND", target, []byte(propfindBody), "application/xml; charset=utf-8", headers, DefaultUserAgent, maxAPIBytes)
+	data, _, err := c.sendNoDowngrade(ctx, "PROPFIND", target, []byte(propfindBody), "application/xml; charset=utf-8", headers, DefaultUserAgent, maxAPIBytes)
 	if err != nil {
 		return nil, err
 	}

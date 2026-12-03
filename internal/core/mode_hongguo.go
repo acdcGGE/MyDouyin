@@ -362,7 +362,7 @@ func (h *hongguoMode) Comments(ctx context.Context, id, cursor string) (CommentP
 }
 
 func (h *hongguoMode) Search(ctx context.Context, q, cursor string) (SearchSection, error) {
-	p, err := h.svc.Search(ctx, q, cursor, nil)
+	p, err := h.svc.Search(ctx, q, cursor, hg.SearchAll)
 	if err != nil {
 		return SearchSection{}, hgError(err)
 	}

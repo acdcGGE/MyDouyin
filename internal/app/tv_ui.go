@@ -439,11 +439,13 @@ func (a *app) tvSiteMenu(c *ui.Context) {
 	ui.Column(c.Key("tv-site-menu")).Absolute().Top(50).Left(max(t.siteMenuX, 12)).Width(300).MaxHeight(winH-80).
 		Padding(6).Gap(4).Radius(14).Background(pal.popover).Border(1, pal.popoverBd).
 		Shadow(0, 14, 34, -6, pal.cardShadow).ZIndex(75).Children(func() {
-		if len(t.loaded.Depots) > 1 {
+		// tvSelectDepot drops t.loaded; the pills after the clicked one still
+		// draw from this snapshot.
+		if cfg := t.loaded; len(cfg.Depots) > 1 {
 			ui.Text(c, "仓库").FontSize(11.5).FontWeight(600).TextColor(pal.faint).Margin(6, 10, 2, 10)
 			ui.Row(c).Wrap().Gap(6).Padding(2, 8, 6, 8).Children(func() {
-				for i, d := range t.loaded.Depots {
-					if a.rrPill(c, fmt.Sprintf("tv-depot-m:%d", i), tvFirst(d.Name, fmt.Sprintf("仓库 %d", i+1)), d.URL == t.loaded.ActiveDepot) {
+				for i, d := range cfg.Depots {
+					if a.rrPill(c, fmt.Sprintf("tv-depot-m:%d", i), tvFirst(d.Name, fmt.Sprintf("仓库 %d", i+1)), d.URL == cfg.ActiveDepot) {
 						t.siteMenuOpen = false
 						a.tvSelectDepot(d.URL)
 					}
@@ -2035,12 +2037,12 @@ func (a *app) tvSubsPanel(c *ui.Context, t *tvApp) {
 							}
 						})
 					}
-					if len(t.loaded.Depots) > 1 {
+					if cfg := t.loaded; len(cfg.Depots) > 1 { // snapshot: tvSelectDepot drops t.loaded
 						ui.Column(c).Gap(6).Children(func() {
 							ui.Text(c, "多仓库").FontSize(11.5).FontWeight(600).TextColor(pal.faint)
 							ui.Row(c).Wrap().Gap(6).Children(func() {
-								for i, d := range t.loaded.Depots {
-									if a.rrPill(c, fmt.Sprintf("tv-depot:%d", i), tvFirst(d.Name, fmt.Sprintf("仓库 %d", i+1)), d.URL == t.loaded.ActiveDepot) {
+								for i, d := range cfg.Depots {
+									if a.rrPill(c, fmt.Sprintf("tv-depot:%d", i), tvFirst(d.Name, fmt.Sprintf("仓库 %d", i+1)), d.URL == cfg.ActiveDepot) {
 										a.tvSelectDepot(d.URL)
 									}
 								}

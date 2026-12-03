@@ -840,9 +840,25 @@ func (a *app) settingsBody(c *ui.Context) {
 		if v := mygo.App.Version(); v != "" {
 			version = "版本 " + v
 		}
+		// 诊断信息 is what a report needs, beside the version it starts with.
+		diag := func() {
+			row("诊断信息", "反馈问题时附上：版本、系统、显卡、最近的日志和闪退记录", func() {
+				if ui.Button(c.Key("diag-folder"), "打开文件夹").Clicked() {
+					if err := mygo.Shell.OpenPath(logDir()); err != nil {
+						a.toast = "打不开日志文件夹：" + err.Error()
+					}
+				}
+				if ui.Button(c.Key("diag-copy"), "复制").Clicked() {
+					a.copyDiagnostics()
+				}
+			})
+		}
 		u := &a.upd
 		if u.check == nil {
-			group("", func() { row(version, "这个版本不是正式打包的，不能自动更新", nil) })
+			group("", func() {
+				row(version, "这个版本不是正式打包的，不能自动更新", nil)
+				diag()
+			})
 			return
 		}
 		status := ""
@@ -879,6 +895,7 @@ func (a *app) settingsBody(c *ui.Context) {
 				}
 			})
 			row("自动检查更新", "启动时及每 6 小时", func() { ui.Switch(c.Key("autoUpdate"), &u.auto).Label("自动检查更新") })
+			diag()
 		})
 	}
 }

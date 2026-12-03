@@ -19,7 +19,6 @@ import (
 	"io"
 	"math"
 	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -104,7 +103,7 @@ func PreloadStream(ctx context.Context, source string, opts StreamOptions) *Warm
 	}
 	go func() {
 		defer close(w.done)
-		pu, rel, rerr := localProxy.registerOptions(wctx, norm, StreamOptions{Headers: hdrCopy, DecryptKey: keyCopy, Client: opts.Client}, true)
+		pu, rel, rerr := localProxy.registerOptions(wctx, norm, StreamOptions{Headers: hdrCopy, DecryptKey: keyCopy, Client: opts.Client, SplitMP4Audio: opts.SplitMP4Audio}, true)
 		w.mu.Lock()
 		if w.closed {
 			w.mu.Unlock()
@@ -168,14 +167,7 @@ func (w *WarmVideo) OpenContext(ctx context.Context, _ bool) (*Live, error) {
 	w.release = nil
 	w.mu.Unlock()
 
-	vp, err := openVideoURL(pu)
-	if err != nil {
-		if rel != nil {
-			rel()
-		}
-		return nil, err
-	}
-	return newLive(vp, rel, true, w.loudness), nil
+	return openProxiedVideo(ctx, pu, rel, true, w.loudness)
 }
 
 // Live wraps a mygo/ui/video player (Media Foundation + D3D11 GPU textures)
@@ -194,10 +186,12 @@ type Live struct {
 	seeking     bool
 	seekTarget  time.Duration
 	seekSince   time.Time
+	diagRoute   *proxyRoute // cleared after logging an asynchronous Media Engine failure
 
 	// split plays the sound of a stream the proxy split (SplitAudio); nil
 	// while Media Foundation plays it with the picture.
 	split *splitAudio
+	loop  bool
 
 	// Loudness levelling (loudness_windows.go): the leveler drives the
 	// engine's volume, from LoudnessMeta or, without it, from the peaks
@@ -268,10 +262,6 @@ func openStreamOptions(ctx context.Context, source string, opts StreamOptions, v
 			return nil, err
 		}
 	}
-	var (
-		vp      *ui.VideoPlayer
-		release func()
-	)
 	if isLocal {
 		if len(opts.DecryptKey) != 0 {
 			return nil, errors.New("media: encrypted local files are not supported")
@@ -279,28 +269,18 @@ func openStreamOptions(ctx context.Context, source string, opts StreamOptions, v
 		if _, err := validateHTTPHeaders(opts.Headers); err != nil {
 			return nil, err
 		}
-		vp, err = openVideoFile(norm)
+		vp, err := openVideoFile(norm)
 		if err != nil {
 			return nil, err
 		}
-	} else {
-		proxyURL, rel, err := localProxy.registerOptions(ctx, norm, opts, vod)
-		if err != nil {
-			return nil, err
-		}
-		vp, err = openVideoURL(proxyURL)
-		if err != nil {
-			rel()
-			return nil, err
-		}
-		release = rel
-		if s := localProxy.splitOf(proxyURL); s != nil {
-			l := newLive(vp, release, vod, opts)
-			l.split = &splitAudio{split: s, base: proxyURL[:strings.LastIndexByte(proxyURL, '/')+1] + "audio.ts"}
-			return l, nil
-		}
+		return newLive(vp, nil, vod, opts), nil
 	}
-	return newLive(vp, release, vod, opts), nil
+	opts.mfRawMP2 = !vod
+	proxyURL, rel, err := localProxy.registerOptions(ctx, norm, opts, vod)
+	if err != nil {
+		return nil, err
+	}
+	return openProxiedVideo(ctx, proxyURL, rel, vod, opts)
 }
 
 // Player returns the underlying mygo/ui/video player so ui.Video presents the
@@ -319,6 +299,13 @@ func (l *Live) Sync() {
 	if l.closed || l.vp == nil {
 		return
 	}
+	if l.diagRoute != nil {
+		if err := l.vp.Err(); err != nil {
+			l.diagRoute.logMFPlaybackFailure(err.Error())
+			l.diagRoute = nil
+		}
+	}
+	l.restoreMP4AudioLocked()
 	if l.normEnabled {
 		l.levelLocked()
 	}
@@ -341,7 +328,7 @@ func (l *Live) Sync() {
 		}
 	}
 	if l.split != nil {
-		switch l.split.split.current() {
+		switch l.split.state() {
 		case splitOn:
 			l.split.syncLocked(l)
 		case splitOff:
@@ -465,6 +452,10 @@ func (l *Live) Seek(at time.Duration) {
 		at = min(at, max(0, dur-time.Millisecond))
 	}
 	VideoDiagf("player seek %v ready=%v", at, l.vp.Ready())
+	if l.split != nil && l.split.mp4 != nil {
+		l.split.p.Pause()
+		l.split.seek(at, time.Now())
+	}
 	if !l.vp.Ready() && l.vp.Duration() == 0 {
 		l.pendingSeek = at
 		l.hasPending = true
@@ -507,6 +498,7 @@ func (l *Live) SetLoop(loop bool) {
 	if l.closed || l.vp == nil {
 		return
 	}
+	l.loop = loop
 	l.vp.SetLoop(loop)
 }
 
@@ -628,13 +620,10 @@ func (l *Live) Close() error {
 	l.vp = nil
 	rel := l.release
 	l.release = nil
+	l.diagRoute = nil
 	split := l.split
 	l.split = nil
 	l.mu.Unlock()
-	if split != nil {
-		split.close()
-	}
-
 	// Cancel the loopback proxy route first so a read the engine is blocked
 	// on fails at once, then shut the engine down here, on the caller's
 	// thread: the UI thread for a player it showed. mygo's VideoPlayer has no
@@ -643,6 +632,9 @@ func (l *Live) Close() error {
 	// under that Pause.
 	if rel != nil {
 		rel()
+	}
+	if split != nil {
+		split.close()
 	}
 	if vp != nil {
 		vp.Close()

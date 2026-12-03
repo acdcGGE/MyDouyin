@@ -153,8 +153,7 @@ func (a *app) hgFeedOpen(s hg.Series) {
 		drawer, tab, commentTab = old.drawerOpen, old.drawerTab, old.commentTab
 	}
 	a.hgReleasePlayer()
-	h.closeStackPrefetch()
-	h.stack = nil
+	h.discardStack()
 	a.hgOpenPlayer(s, nil, 0)
 	hp := h.player
 	hp.feed = true

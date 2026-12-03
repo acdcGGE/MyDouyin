@@ -124,7 +124,8 @@ type cencPlan struct {
 	block     cipher.Block
 	totalSize int64
 
-	cached []cachedBlock
+	cached   []cachedBlock
+	hevcDiag strings.Builder // sample descriptions, filled while parsing moov
 
 	// Immutable for progressive MP4s; guarded by fragMu when fragmented is true.
 	fragmented bool
@@ -515,7 +516,7 @@ func parseBoxHeader(buf []byte, offset, parentEnd uint64) (mp4Box, error) {
 		copy(uuid[:], buf[hdrSize:hdrSize+16])
 		hdrSize += 16
 	}
-	if size < hdrSize || offset+size > parentEnd {
+	if size < hdrSize || offset > parentEnd || size > parentEnd-offset {
 		return mp4Box{}, fmt.Errorf("box %q bounds invalid (offset=%d size=%d parentEnd=%d)", string(typ[:]), offset, size, parentEnd)
 	}
 	return mp4Box{
@@ -937,7 +938,7 @@ func (p *cencPlan) parseStsd(moovBuf []byte, moovOffset uint64, stsd mp4Box) ([]
 			case c.typ == fourCC("hvcC"):
 				orig := c.payload(moovBuf, moovOffset)
 				cfg := bytes.Clone(orig)
-				lowerHEVCLevel(cfg, int(binary.BigEndian.Uint16(ePayload[24:])), int(binary.BigEndian.Uint16(ePayload[26:])))
+				p.hevcDiag.WriteString(lowerEntryHEVCLevel(cfg, ePayload, origFmt))
 				if !bytes.Equal(cfg, orig) {
 					p.patches = append(p.patches, bytePatch{offset: c.payloadOffset(), data: cfg})
 				}

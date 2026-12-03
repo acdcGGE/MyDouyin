@@ -175,7 +175,14 @@ type Message struct {
 	Mine, Tip bool
 	Text      string
 	Share     Share // what it shares, its ID "" for none
+	Sticker   *Sticker
 	Time      time.Time
+}
+
+// Sticker is a standalone DM emoji with the preview addresses supplied by Douyin.
+type Sticker struct {
+	URLs          []string
+	Width, Height int
 }
 
 // Share is a work a message shares, or a comment on one, as the message
@@ -257,7 +264,7 @@ func last(ch Chat) time.Time {
 // chat decodes a conversation of the inbox: its info (1), whose
 // participants (6.1) hold uids (1) and sec_uids (5), and its messages (2):
 // the sender's uid (7), the content (8), the time in ms (10) and the type
-// (6): 1 Douyin's tips, 7 text, 8 a shared video, 77 a shared 图文 post,
+// (6): 1 Douyin's tips, 5 stickers, 7 text, 8 a shared video, 77 a shared 图文 post,
 // 105 a shared comment with its video, others shares and cards.
 func chat(b []byte, mySecUID string) (Chat, error) {
 	var ch Chat
@@ -338,6 +345,17 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 			Cover      addr                         `json:"cover_url"`
 			Comment    string                       // a shared comment's, on the work
 			Commenter  string                       `json:"comment_user_name"`
+			AweType    int                          `json:"aweType"`
+			Name       string                       `json:"display_name"`
+			Width      int                          `json:"width"`
+			Height     int                          `json:"height"`
+			URL        struct {
+				addr
+				URI string `json:"uri"`
+			} `json:"url"`
+			Animate struct {
+				Static addr `json:"static_url"`
+			} `json:"animate_url"`
 		}
 		json.Unmarshal(content, &body)
 		for _, t := range body.Template {
@@ -346,6 +364,24 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		switch {
 		case kind == 1 || body.Tips != "":
 			m.Tip, m.Text = true, body.Tips
+		case kind == 5 || kind == 51 || body.AweType >= 500 && body.AweType <= 508 || body.AweType == 510:
+			m.Text = strings.TrimSpace("[表情] " + body.Name)
+			var urls []string
+			if body.AweType == 507 {
+				urls = append(urls, body.URL.URI) // the interactive emoji's still image
+			}
+			urls = append(urls, body.URL.URLs...)
+			urls = append(urls, body.Animate.Static.URLs...)
+			if body.AweType != 507 {
+				urls = append(urls, body.URL.URI)
+			}
+			m.Sticker = &Sticker{Width: max(body.Width, body.URL.W), Height: max(body.Height, body.URL.H)}
+			for _, raw := range urls {
+				u, err := url.Parse(raw)
+				if err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http") {
+					m.Sticker.URLs = append(m.Sticker.URLs, raw)
+				}
+			}
 		case body.Text != "":
 			m.Text = body.Text
 		case body.ItemID != "":

@@ -630,7 +630,9 @@ func playVOD(ctx context.Context, scope *PlayScope, s *PlaySession, v dy.Video, 
 }
 
 // playLive exposes the room's HLS: the stream quality names, else the
-// H.264 one the room advertises, else any; each tried until one answers.
+// H.264 one the room advertises, else any; then its FLV, which the proxy
+// serves as HLS (a TikTok room may have only FLV); each tried until one
+// answers.
 func playLive(ctx context.Context, scope *PlayScope, s *PlaySession, v dy.Video, quality string, opts media.StreamOptions) error {
 	l := v.Live
 	var cands []string
@@ -646,6 +648,9 @@ func playLive(ctx context.Context, scope *PlayScope, s *PlaySession, v dy.Video,
 	for _, st := range l.Streams {
 		if quality != "" && st.Name == quality {
 			add(st.URL, st.BackupURL)
+			if st.URL == "" {
+				add(st.FLV, st.BackupFLV)
+			}
 		}
 	}
 	add(l.H264HLS)
@@ -658,6 +663,9 @@ func playLive(ctx context.Context, scope *PlayScope, s *PlaySession, v dy.Video,
 	for _, st := range l.Streams {
 		add(st.URL, st.BackupURL)
 	}
+	for _, st := range l.Streams {
+		add(st.FLV, st.BackupFLV)
+	}
 	if len(cands) == 0 {
 		return ErrUnsupported("这个直播间没有可播放的流")
 	}
@@ -667,7 +675,7 @@ func playLive(ctx context.Context, scope *PlayScope, s *PlaySession, v dy.Video,
 		if lu, err = scope.Stream(ctx, u, opts, false); err == nil {
 			s.StreamURL, s.StreamType = lu, streamType(lu)
 			for _, st := range l.Streams {
-				s.Qualities = append(s.Qualities, Quality{ID: st.Name, Label: st.Name, Active: st.URL == u || st.BackupURL == u})
+				s.Qualities = append(s.Qualities, Quality{ID: st.Name, Label: st.Name, Active: u == st.URL || u == st.BackupURL || u == st.FLV || u == st.BackupFLV})
 			}
 			return nil
 		}

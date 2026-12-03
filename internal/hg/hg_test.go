@@ -24,6 +24,53 @@ import (
 	"github.com/egoist/mygo/ui/video"
 )
 
+func TestSearchSendsCategoryAndCursor(t *testing.T) {
+	requests := make(chan [2]string, 5)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "device_register"):
+			fmt.Fprint(w, `{"device_id":7100000000000001,"install_id":7200000000000001,"device_id_str":"7100000000000001","install_id_str":"7200000000000001"}`)
+		case r.URL.Path == "/reading/bookapi/search/tab/v":
+			q := r.URL.Query()
+			requests <- [2]string{q.Get("selected_items"), q.Get("offset")}
+			fmt.Fprint(w, `{"code":0,"search_tabs":[{"tab_type":11,"has_more":true,"next_offset":12,"data":[{"video_data":[{"series_id":"7100000000000001","video_detail":{"series_title":"测试短剧"}}]}]}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	sc, err := sdk.NewClient(sdk.Options{
+		Transport: newDirectTransport(), ProfileStore: newProfileStore(""),
+		APIOrigin: srv.URL, RegisterOrigin: srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{clientRuntime: clientRuntime{sdk: sc}}
+	for _, tc := range []struct {
+		filter SearchFilter
+		wire   string
+	}{
+		{SearchAll, ""},
+		{SearchShortPlay, "content_type_short_play"},
+		{SearchComic, "content_type_dynamic_comic"},
+		{SearchAIComic, "content_type_ai_dynamic_comic"},
+		{SearchFilm, "content_type_long_video"},
+	} {
+		page, err := c.Search(t.Context(), "测试", "6", tc.filter)
+		if err != nil {
+			t.Fatalf("search %s: %v", tc.filter, err)
+		}
+		if got := <-requests; got != [2]string{tc.wire, "6"} {
+			t.Fatalf("search %s sent %q", tc.filter, got)
+		}
+		if len(page.Items) != 1 || page.Items[0].Title != "测试短剧" || !page.HasMore || page.Cursor != "12" {
+			t.Fatalf("search %s returned %+v", tc.filter, page)
+		}
+	}
+}
+
 func TestNewNoNetworkAndProfilePaths(t *testing.T) {
 	dir := t.TempDir()
 
@@ -489,6 +536,14 @@ func TestClassifyError(t *testing.T) {
 		{
 			name:        "mf missing hevc codec",
 			err:         errors.New("video: Media Foundation could not play the video (error 4, 0xc00d5212)"),
+			wantKind:    ErrKindCodecUnsupported,
+			wantRetry:   true,
+			wantInstall: true,
+		},
+		{
+			// The paid extension sideloaded without a purchase (#84).
+			name:        "mf hevc extension unlicensed",
+			err:         errors.New("video: Media Foundation could not play the video (error 4, 0xc00db3b3)"),
 			wantKind:    ErrKindCodecUnsupported,
 			wantRetry:   true,
 			wantInstall: true,

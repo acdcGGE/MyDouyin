@@ -121,6 +121,13 @@ func TestReboundPlayerKeys(t *testing.T) {
 	}
 }
 
+func TestRecommendDefaultPreservesCustomP(t *testing.T) {
+	b := resolveKeys(map[string]string{"playPause": "P"})
+	if b[actPlayPause].name != "P" || len(b[actRecommend].combos) != 0 {
+		t.Fatalf("custom P = %q, recommend = %q", b[actPlayPause].name, b[actRecommend].name)
+	}
+}
+
 // MyTV's player takes rebound keys: 播放/暂停, 网页全屏 and 加速.
 func TestReboundKeysMyTV(t *testing.T) {
 	svc := newFakeTVService()
@@ -283,5 +290,48 @@ func TestWASDSteps(t *testing.T) {
 	tt.Frame()
 	if p.idx != 0 || a.query != "ws" {
 		t.Fatalf("typing ws in the search box: at video %d, query %q; want 0 and ws", p.idx, a.query)
+	}
+}
+
+func TestSeekKeysIndicator(t *testing.T) {
+	a, tt, s := newPlayingShortVideo(t)
+
+	// Short tap → seeks +5s and shows 快进 +5秒 indicator.
+	s.seeking, s.seekTarget = false, 0
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	if !s.seeking || s.seekTarget != 5*time.Second {
+		t.Fatalf("→ tapped: seeking %v to %v; want 5s", s.seeking, s.seekTarget)
+	}
+	if !tt.HasText("快进") || !tt.HasText("+5秒") {
+		t.Fatalf("→ tapped: expected 快进 +5秒 indicator, texts %q", tt.Texts())
+	}
+
+	// Short tap ← seeks -5s and shows 快退 -5秒 indicator.
+	beforeGen := s.dmGen
+	s.seeking, s.seekTarget = false, time.Second
+	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	if s.dmGen <= beforeGen || s.seekTarget != 0 {
+		t.Fatalf("← tapped: dmGen %d (want > %d), seekTarget %v (want 0)", s.dmGen, beforeGen, s.seekTarget)
+	}
+	tt.Frame()
+	if !tt.HasText("快退") || !tt.HasText("-5秒") {
+		t.Fatalf("← tapped: expected 快退 -5秒 indicator, texts %q", tt.Texts())
+	}
+
+	// Holding → for 2x boost and releasing should not trigger 快进 +5秒 indicator.
+	a.indicator = indicator{}
+	s.seeking, s.seekTarget = false, 0
+	tt.KeyDown(ui.KeyRight)
+	tt.Frame()
+	tt.KeyRepeat(0, ui.KeyRight)
+	tt.Frame()
+	tt.KeyUp(ui.KeyRight)
+	tt.Frame()
+	if s.seeking || a.indicator.label != "" {
+		t.Fatalf("→ held release: seeking %v, indicator %+v; want no seek/indicator", s.seeking, a.indicator)
 	}
 }

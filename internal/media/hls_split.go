@@ -290,21 +290,6 @@ func (s *hlsSplit) leadOf(i int) time.Duration {
 	return s.lead[i]
 }
 
-// splitOf returns the split of the route proxyURL names, nil for none.
-func (p *streamProxy) splitOf(proxyURL string) *hlsSplit {
-	u, err := url.Parse(proxyURL)
-	if err != nil {
-		return nil
-	}
-	token, _, _ := strings.Cut(strings.TrimPrefix(u.Path, "/s/"), "/")
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	if r := p.routes[token]; r != nil {
-		return r.split
-	}
-	return nil
-}
-
 // bareTS is the MPEG-TS in a segment as fetched: gunzipped, and without
 // the image some sites disguise it behind; nil when it is no TS.
 func bareTS(data []byte) []byte {
@@ -330,9 +315,7 @@ func (route *proxyRoute) fetchTS(ctx context.Context, target string) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	for k, v := range route.headers {
-		req.Header.Set(k, v)
-	}
+	route.applyHeaders(req.Header, req.URL)
 	resp, err := fetch(route.client, req)
 	if err != nil {
 		return nil, err

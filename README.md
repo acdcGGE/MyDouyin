@@ -244,6 +244,13 @@ curl -fsSL https://dl.imclawd.tech/mydouyin/install.sh | sh
 
 1. 从 Cloudflare 加速源或 [GitHub Releases](https://github.com/margbug01/MyDouyin/releases/latest) 下载 APK：不确定就装 `mydouyin-tv-<版本>-universal.apk`（体积大一些，ARM 的电视和盒子都能装）；确定电视跑的是 64 位系统可以装更小的 `arm64-v8a`，32 位系统装 `armeabi-v7a`（不少电视芯片是 64 位、系统却是 32 位，装错会提示无法安装）。x86 的盒子暂不支持。
 2. 用 U 盘或局域网传到电视上安装（需要在电视设置里允许安装未知来源的应用），或电脑上执行 `adb install mydouyin-tv-<版本>-universal.apk`。
+2. 用 U 盘或局域网传到电视上安装（需要在电视设置里允许安装未知来源的应用），或电脑上执行 `adb install mydouyin-tv-<版本>-universal.apk`。
+   - **TCL / 雷鸟国行电视**（2023 年后的 Android 11 固件）：系统安装器自带一层校验，所有 `adb install` / `pm install` 一律报 `INSTALL_FAILED_VERIFICATION_FAILURE`，日志里会出现 `OverseasAppConfig: Verifying begin`。这一层拦的是安装方式，跟包名、签名、APK 内容都没关系，所以改包名、重签都没用。MyDouyin 电视版是普通应用（不当桌面），从电视界面装是放行的：APK 拷到 U 盘插上电视，用「电视卫士 → 应用安装」（或电视上已装好的文件管理器、当贝市场等）打开安装。如果停用过电视卫士（`com.tcl.guard`），先 `adb shell pm enable com.tcl.guard` 恢复。只能走 adb 的话，社区实测可以临时停用系统安装器再装，**装完必须立刻恢复**：
+     ```bash
+     adb shell pm disable-user --user 0 com.android.packageinstaller
+     adb install -r mydouyin-tv-<版本>-armeabi-v7a.apk
+     adb shell pm enable --user 0 com.android.packageinstaller
+     ```
 3. 想让电视用电脑上的订阅、登录和观看记录：在电脑版「设置 → 客厅电视」打开「客厅伴侣服务」，再在电视侧边栏的「桌面伴侣」里输入电脑上显示的配对码（5 分钟内有效）。
 
 ### 常用快捷键一览
@@ -331,9 +338,38 @@ MyDouyin 内置了完整的 **MyHongguo 红果短剧模式**，原生运行在 m
 
 不需要 FFmpeg、yt-dlp 和 HEIC 扩展。Windows 版视频直接由系统自带的 Media Foundation 硬件解码，不附带 FFmpeg，YouTube 采用内置纯 Go SABR 解析也无需 Node/Deno/yt-dlp；红果短剧的签名 HEIC 封面由内置纯 Go `h265/heic` 解码器直接解码并转为本地 JPEG 缓存。
 
-红果短剧的视频全部是 HEVC(H.265)，需要微软的 HEVC 视频扩展。没装的话，播放时点「一键安装」，会直接从微软的下载服务器取免费的「HEVC Video Extensions from Device Manufacturer」，校验后装上，装好自动接着播，一般几秒钟。这一步不经过微软商店，关了 Windows 更新、精简版系统或商店被禁用的电脑也能装；只有连不上微软服务器时才退回商店安装。请不要从第三方网站下载付费版的安装包，它们过不了授权校验（错误 0xc00db3b3）。
+红果短剧的视频全部是 HEVC(H.265)，需要微软的 HEVC 视频扩展。没装的话，播放时点「一键安装」，会直接从微软的下载服务器取免费的「HEVC Video Extensions from Device Manufacturer」，校验后装上，装好自动接着播，一般几秒钟。这一步不经过微软商店，关了 Windows 更新、精简版系统或商店被禁用的电脑也能装；只有连不上微软服务器时才退回商店安装。请不要从第三方网站下载付费版的安装包，它们过不了授权校验（错误 0xc00db3b3）；已经装了的，播放时点「一键修复」，会卸掉它换装免费版。
 
 仅 Windows N / KN 精简版需要先安装系统可选功能 Media Feature Pack。
+
+### Windows 红果装好 HEVC 扩展后仍报 `0xc00d36b4`，怎样取诊断？
+
+播放一集直到报错，打开「设置 → 更新」，点「诊断信息」一行的「复制」，粘贴到 issue 即可。里面有应用版本、系统、显卡和驱动版本，以及这次失败的 `MF playback failure:` 一行。
+
+需要更细的播放过程记录时，完全退出 MyDouyin，在 `MyDouyin.exe` 所在目录打开 PowerShell，运行：
+
+```powershell
+$env:MYDOUYIN_VIDEO_DIAG = '1'
+.\MyDouyin.exe
+```
+
+播放一集直到报错，再运行下面的命令。按时间确认是刚才的失败，把这一行、应用版本和显卡型号发到 issue 即可。
+
+```powershell
+Select-String -Path "$env:TEMP\mydouyin-video-diag.log" -Pattern 'MF playback failure:' | Select-Object -Last 1 -ExpandProperty Line
+```
+
+`size` 是 MP4 视频条目里的宽高，`general_level_idc=186->153 rewrite=true` 表示代理把声明的 Level 从 6.2 降到了 5.1。`rewrite=false` 表示检查过但没有改写，`unobserved` 表示这条播放路径没有相应的观测值。
+
+如需区分解码器输入是 `MFVideoFormat_HEVC` 还是 `MFVideoFormat_HEVC_ES`，需要在出错的 Windows 上跟踪协商。应用将地址交给 `IMFMediaEngine`，它的错误通知只给出错误类别和 HRESULT。安装了 Windows SDK 的机器可在 MyDouyin 已打开、尚未点播时，在另一 PowerShell 窗口运行以下命令。复现一次后退出 MyDouyin。
+
+```powershell
+$mftrace = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mftrace.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+& $mftrace.FullName -a MyDouyin.exe -o "$env:TEMP\mydouyin-mftrace.txt"
+Select-String -Path "$env:TEMP\mydouyin-mftrace.txt" -Pattern 'SetInputType|c00d36b4' -Context 1,1
+```
+
+在视频解码器的 `SetInputType` 调用中查看 `MF_MT_SUBTYPE` 和返回码。HEVC 的 GUID 以 `43564548` 开头，HEVC_ES 以 `53564548` 开头。协商可能会尝试多个类型，也可能在设置输入前失败。反馈时只需摘录 subtype、返回码和调用顺序，完整跟踪可能含播放地址。[微软 MFTrace 使用说明](https://learn.microsoft.com/windows/win32/medfound/using-mftrace)
 
 ### Mac 长时间刷视频会把缓存写满硬盘吗？
 
@@ -366,6 +402,10 @@ MyDouyin 尚未进行 Apple 官方公证，macOS Gatekeeper 会默认拦截首�
 ### 七种模式的登录凭证、追剧记录和个人设置保存在哪里？
 
 所有个人数据只保存在本机标准应用配置目录中（macOS 位于 `~/Library/Application Support/Douyin`、`~/Library/Application Support/TikTok` 与 `~/Library/Application Support/mydouyin`，Windows 位于 `%APPDATA%` 对应目录）。其中 B 站登录会话存于 `bilibili-session.json`，YouTube OAuth 会话存于 `youtube-session.json`，人人视频会话存于 `renren-session.json`（`0600` 权限），跨平台历史存于 `hub.json`。MyTV 的片源、收藏与观看记录存于 `Douyin/tvbox/` 目录下的 `tvbox-state.json`、`tvbox-favorites.json` 与 `tvbox-history.json`，安卓源引擎默认装在 `Douyin/tvbox/engine`。覆盖安装或应用内热更新均会保留登录态、偏好设置与追剧进度。
+
+## 反馈问题与贡献代码
+
+提 issue 请用[问题反馈或功能建议表单](https://github.com/margbug01/MyDouyin/issues/new/choose)，一个 issue 只写一件事。提 PR 前请读 [CONTRIBUTING.md](CONTRIBUTING.md)：用 AI Agent 分析或修改本仓库时，需要先安装 [pstack](https://github.com/backnotprop/pstack) 并加载 poteto-mode。
 
 ## 致谢
 
