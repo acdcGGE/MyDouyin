@@ -1661,7 +1661,17 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 			hovered = true
 		}
 		if hp.pl.vp != nil {
-			if iconButton(c.Key("hg-stage-download"), iconDownload, 15, white, "下载当前集").Clicked() {
+			db := ui.ButtonBase(c.Key("hg-stage-download")).Height(28).PaddingX(10).Gap(5).Radius(14).
+				AlignItems(ui.Center).FocusRing(false).Label("下载")
+			if db.Hovered() {
+				hovered = true
+			}
+			db.Background(onOff(db.Hovered(), ui.RGBA(255, 255, 255, 0.22), ui.RGBA(255, 255, 255, 0.12)))
+			db.Children(func() {
+				ui.Icon(c, iconDownload).Size(13, 13).TextColor(white)
+				ui.Text(c, "下载").FontSize(12).FontWeight(600).TextColor(white).SingleLine()
+			})
+			if db.Clicked() {
 				a.hgDownload(hp)
 			}
 		}
