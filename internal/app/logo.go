@@ -115,3 +115,18 @@ var tvboxLogo = func() *ui.Bitmap {
 	}
 	return b
 }()
+
+// ks_logo.png is the MyKs rounded-square badge at 128 pixels.
+//
+//go:embed ks_logo.png
+var ksLogoPNG []byte
+
+// ksLogo is the MyKs (快手) mode icon, shown in the top-left brand switcher
+// and brand menu.
+var ksLogo = func() *ui.Bitmap {
+	b, err := ui.DecodeBitmap(ksLogoPNG)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}()

@@ -477,6 +477,8 @@ type app struct {
 	ytWeb         ytWeb
 	rr            *rrApp
 	tv            *tvApp
+	ks            *ksApp
+	ksToken       string
 
 	// MyTikTok's state (platform.go, tt_web.go).
 	tt                   *tiktok.Client

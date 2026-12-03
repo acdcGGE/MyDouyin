@@ -29,6 +29,7 @@ const (
 	modeYouTube
 	modeRenren
 	modeTVBox
+	modeKs
 )
 
 func (m appMode) String() string {
@@ -45,6 +46,8 @@ func (m appMode) String() string {
 		return "renren"
 	case modeTVBox:
 		return "tvbox"
+	case modeKs:
+		return "kuaishou"
 	}
 	return "douyin"
 }
@@ -63,6 +66,8 @@ func parseAppMode(s string) appMode {
 		return modeRenren
 	case "tvbox", "tv", "mytv":
 		return modeTVBox
+	case "kuaishou", "ks", "快手":
+		return modeKs
 	}
 	return modeDouyin
 }
@@ -87,6 +92,8 @@ func (a *app) windowTitle() string {
 		return "MyRenren"
 	case modeTVBox:
 		return "MyTV"
+	case modeKs:
+		return "MyKs"
 	}
 	return "MyDouyin"
 }
@@ -105,6 +112,8 @@ func (a *app) brandLogo() *ui.Bitmap {
 		return renrenLogo
 	case modeTVBox:
 		return tvboxLogo
+	case modeKs:
+		return ksLogo
 	}
 	return logo
 }
@@ -586,6 +595,8 @@ func (a *app) switchMode(next appMode) {
 		a.rrSuspend()
 	case a.mode == modeTVBox:
 		a.tvSuspend()
+	case a.mode == modeKs:
+		a.ksSuspend()
 	}
 
 	if (a.mode == modeTikTok) != (next == modeTikTok) {
@@ -616,6 +627,8 @@ func (a *app) switchMode(next appMode) {
 	case modeTVBox:
 		a.ensureTV()
 		a.tvEnsureActiveLoaded()
+	case modeKs:
+		a.ensureKS()
 	case modeTikTok:
 		if a.win != nil && (!a.signedIn || a.me.ID == "") {
 			a.startTikTokLogin()
@@ -751,6 +764,13 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			title:    "MyTV",
 			subtitle: "TVBox 订阅 · T4 / CMS · 直播",
 			hint:     onOff(runtime.GOOS == "darwin", "⌘7", "Ctrl+7"),
+		},
+		{
+			mode:     modeKs,
+			icon:     ksLogo,
+			title:    "MyKs",
+			subtitle: "快手短视频 · 热榜 · JustOneAPI",
+			hint:     onOff(runtime.GOOS == "darwin", "⌘8", "Ctrl+8"),
 		},
 	}
 
