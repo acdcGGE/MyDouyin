@@ -240,16 +240,26 @@ func rebuildMoov(data []byte, moovOff, moovSize int, top []*Box) []byte {
 
 	first := serialize(tree)
 	delta := moovSize - len(first)
-	for _, b := range walkChildren(tree) {
-		if b.Typ == "stco" {
+	// Patch the stco chunk offsets before the final serialization: the moov
+	// shrank by delta bytes, so every chunk that sat past the old moov's end
+	// must move back by delta. Serializing first and patching after (the old
+	// order) returned a moov still carrying the pre-patch offsets, leaving the
+	// player reading mid-mdat — decrypted samples but a black picture.
+	if delta != 0 {
+		for _, b := range walkChildren(tree) {
+			if b.Typ != "stco" {
+				continue
+			}
 			nc := binary.BigEndian.Uint32(data[b.Off+12:])
 			for i := uint32(0); i < nc; i++ {
-				v := binary.BigEndian.Uint32(data[b.Off+16+int(i)*4:])
-				if int(v) >= moovOff+moovSize {
-					binary.BigEndian.PutUint32(data[b.Off+16+int(i)*4:], v-uint32(delta))
+				at := b.Off + 16 + int(i)*4
+				v := int(binary.BigEndian.Uint32(data[at:]))
+				if v >= moovOff+moovSize {
+					binary.BigEndian.PutUint32(data[at:], uint32(v-delta))
 				}
 			}
 		}
+		first = serialize(tree)
 	}
 	return first
 }
