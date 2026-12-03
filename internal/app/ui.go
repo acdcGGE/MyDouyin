@@ -1357,7 +1357,16 @@ func (a *app) playbackStatus(c *ui.Context, s *slot) {
 	case errors.Is(err, dy.ErrLiveEnded):
 		msg = "主播已下播"
 	case errors.Is(err, media.ErrNoSystemPlayer):
-		msg = "系统缺少媒体功能，Windows N 版需安装 Media Feature Pack"
+		switch runtime.GOOS {
+		case "windows":
+			msg = "系统缺少媒体功能，Windows N 版需安装 Media Feature Pack"
+		case "darwin":
+			msg = "视频播放框架不可用，请更新 macOS 后重试"
+		case "linux":
+			msg = "Linux 版播放后端尚未接入，请安装 GStreamer 后重试"
+		default:
+			msg = "该平台不支持视频播放"
+		}
 	}
 	ui.Column(c.Key("playback-status")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(12).PassThrough().Children(func() {
 		ui.Text(c, msg).FontSize(14).TextColor(white).PassThrough()
