@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -126,6 +127,43 @@ type acfunPlayer struct {
 	comments     acfunComments
 	danmaku      acfunDanmaku
 
+	// stats is the video's date and counters shown under its title.
+	stats  acfunStats
+	online string // a live room's viewers, as the list rendered them
+
+	// liked, collected and bananaed are the signed-in user's state; the busy
+	// flags keep one action from firing twice before it returns.
+	liked, collected, bananaed        bool
+	likeBusy, collectBusy, bananaBusy bool
+	// commentDraft and liveDraft feed the rail's composers; loop replays the
+	// video when it ends.
+	commentDraft string
+	commentBusy  bool
+	liveDraft    string
+	liveBusy     bool
+	loop         bool
+	// dmDraft is the bullet being written; innerVideoID and the channel are
+	// what new-danmaku/add wants beside the ac id.
+	dmDraft      string
+	dmBusy       bool
+	innerVideoID string
+	channelID    string
+	channelName  string
+	// seekBack/Fwd track a held rewind or forward button.
+	seekBackAt, seekFwdAt     time.Time
+	seekBackHeld, seekFwdHeld bool
+
+	// sources are the definitions the player may switch to, quality the one
+	// chosen ("" for the page's pick), and resume where a switch returns to.
+	sources []acfun.Source
+	quality string
+	resume  time.Duration
+	// qualityOpen and speedOpen are the control bar's menus; railClosed hides
+	// the recommendations or live danmaku beside the player.
+	qualityOpen bool
+	speedOpen   bool
+	railClosed  bool
+
 	// 剧场 playback goes through the bangumi play-info API.
 	bangumiID   string
 	itemVideoID string
@@ -140,12 +178,49 @@ type acfunPlayer struct {
 	liveDmErr    string
 	liveChat     []acfunLiveChat
 	liveChatList ui.ListState
+	side         acfunLiveSide
+}
+
+// acfunStats is the video's upload date plus the counters under its title.
+type acfunStats struct {
+	upload                                     string
+	views, danmakus, likes, favorites, bananas int64
 }
 
 // acfunLiveChat is one live-room comment shown in the danmaku rail.
 type acfunLiveChat struct {
 	User string
 	Text string
+}
+
+// acfunLiveSide is the live rail's profile, viewers, ranks and gifts.
+type acfunLiveSide struct {
+	name, avatar, fans string
+	category           string
+	following          bool
+	watching, likes    string
+	loaded, loading    bool
+	err                string
+	tab                int
+	likeBusy, giftBusy bool
+	viewers            []acfunLiveUser
+	contributors       []acfunLiveUser
+	guards             []acfunLiveUser
+	gifts              []acfunLiveGift
+	rankList           ui.ListState
+	giftList           ui.ListState
+}
+
+// acfunLiveUser is one entry of a live rank or the audience list.
+type acfunLiveUser struct {
+	ID, Name, Avatar, Note string
+}
+
+// acfunLiveGift is one gift the room offers.
+type acfunLiveGift struct {
+	ID        int64
+	Name, Pic string
+	Price     int
 }
 
 // acfunAuthor is the player's 上传者, carrying the follow state and page id.
@@ -659,6 +734,7 @@ func (a *app) acfunPlayTheater(d *acfunApp, s *acfunTheaterSeries, ep acfun.Thea
 		return
 	}
 	a.acfunClosePlayer(d)
+	d.railTab = 0
 	title := s.title
 	if ep.Name != "" {
 		title += " · " + ep.Name
@@ -683,10 +759,13 @@ func (a *app) acfunPlayLive(d *acfunApp, r acfun.LiveRoom) {
 	a.acfunClosePlayer(d)
 	d.player = &acfunPlayer{
 		video:        acfun.Video{ID: r.ID, Title: r.Title, Cover: r.Cover, Author: r.User},
+		author:       acfunAuthor{ID: r.AuthorID, Name: r.User},
 		live:         true,
 		liveAuthorID: r.AuthorID,
 		liveSince:    time.Now(),
 		danmaku:      acfunDanmaku{on: true, loaded: true},
+		online:       r.Online,
+		side:         acfunLiveSide{name: r.User, watching: r.Online},
 	}
 	a.acfunOpenStream(d)
 }
@@ -805,6 +884,399 @@ func (a *app) acfunLoadRelated(d *acfunApp, videoID string) {
 	}()
 }
 
+// acfunNeedLogin opens the login dialog when an action needs a session.
+func (a *app) acfunNeedLogin(d *acfunApp) bool {
+	if d != nil && d.signedIn {
+		return false
+	}
+	a.toast = "请先登录 AcFun"
+	if d != nil {
+		a.acfunOpenLogin(d)
+	}
+	return true
+}
+
+// acfunToggleLike likes or unlikes the video, moving its count with it.
+func (a *app) acfunToggleLike(d *acfunApp) {
+	dp := d.player
+	if dp == nil || dp.likeBusy || a.acfunNeedLogin(d) {
+		return
+	}
+	dp.likeBusy = true
+	like, videoID := !dp.liked, dp.video.ID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := d.svc.SetLike(ctx, videoID, like)
+		cancel()
+		a.post(func() {
+			if a.ac != d || d.player != dp {
+				return
+			}
+			dp.likeBusy = false
+			if err != nil {
+				a.toast = "点赞失败：" + err.Error()
+				return
+			}
+			dp.liked = like
+			if like {
+				dp.stats.likes++
+			} else if dp.stats.likes > 0 {
+				dp.stats.likes--
+			}
+			a.toast = onOff(like, "点赞成功", "已取消点赞")
+		})
+	}()
+}
+
+// acfunToggleFavorite adds the video to or removes it from the favorites.
+func (a *app) acfunToggleFavorite(d *acfunApp) {
+	dp := d.player
+	if dp == nil || dp.collectBusy || a.acfunNeedLogin(d) {
+		return
+	}
+	dp.collectBusy = true
+	favorite, videoID := !dp.collected, dp.video.ID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := d.svc.SetFavorite(ctx, videoID, favorite)
+		cancel()
+		a.post(func() {
+			if a.ac != d || d.player != dp {
+				return
+			}
+			dp.collectBusy = false
+			if err != nil {
+				a.toast = "收藏失败：" + err.Error()
+				return
+			}
+			dp.collected = favorite
+			if favorite {
+				dp.stats.favorites++
+			} else if dp.stats.favorites > 0 {
+				dp.stats.favorites--
+			}
+			a.toast = onOff(favorite, "收藏成功", "已取消收藏")
+		})
+	}()
+}
+
+// acfunThrowBanana feeds one banana to the video.
+func (a *app) acfunThrowBanana(d *acfunApp) {
+	dp := d.player
+	if dp == nil || dp.bananaBusy || a.acfunNeedLogin(d) {
+		return
+	}
+	dp.bananaBusy = true
+	videoID := dp.video.ID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		n, err := d.svc.ThrowBanana(ctx, videoID, 1)
+		cancel()
+		a.post(func() {
+			if a.ac != d || d.player != dp {
+				return
+			}
+			dp.bananaBusy = false
+			if err != nil {
+				a.toast = "投蕉失败：" + err.Error()
+				return
+			}
+			dp.bananaed = true
+			dp.stats.bananas += int64(n)
+			a.toast = fmt.Sprintf("投蕉成功，喂了 %d 根香蕉", n)
+		})
+	}()
+}
+
+// acfunShare copies the video's address to the clipboard.
+func (a *app) acfunShare(d *acfunApp) {
+	dp := d.player
+	if dp == nil || dp.video.ID == "" {
+		return
+	}
+	link := acfun.BaseURL + "/v/ac" + dp.video.ID
+	mygo.Clipboard.WriteText(link)
+	a.toast = "视频链接已复制"
+}
+
+// acfunSubmitComment posts the rail's draft under the video or episode.
+func (a *app) acfunSubmitComment(d *acfunApp) {
+	dp := d.player
+	if dp == nil || dp.commentBusy || a.acfunNeedLogin(d) {
+		return
+	}
+	text := strings.TrimSpace(dp.commentDraft)
+	if text == "" {
+		return
+	}
+	dp.commentBusy = true
+	videoID := dp.video.ID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := d.svc.SendComment(ctx, videoID, text)
+		cancel()
+		a.post(func() {
+			if a.ac != d || d.player != dp {
+				return
+			}
+			dp.commentBusy = false
+			if err != nil {
+				a.toast = "评论失败：" + err.Error()
+				return
+			}
+			dp.commentDraft = ""
+			a.toast = "评论成功"
+			a.acfunLoadComments(d, 1)
+		})
+	}()
+}
+
+// acfunLoadLiveSide fills the live rail's profile, audience, ranks and gifts.
+func (a *app) acfunLoadLiveSide(d *acfunApp, dp *acfunPlayer, ac *acfundanmu.AcFunLive, uid int64) {
+	if dp.side.loaded || dp.side.loading {
+		return
+	}
+	dp.side.loading = true
+	baseName, baseWatching := dp.side.name, dp.side.watching
+	go func() {
+		side := acfunLiveSide{name: baseName, watching: baseWatching}
+		if info := ac.GetLiveInfo(); info != nil {
+			if info.WatchingCount != "" {
+				side.watching = info.WatchingCount
+			}
+			side.likes = info.LikeCount
+		}
+		if u, err := ac.GetUserInfo(uid); err == nil && u != nil {
+			side.name, side.avatar, side.fans = u.Nickname, u.Avatar, u.FansCount
+			side.following = u.IsFollowing
+		}
+		pctx, pcancel := context.WithTimeout(context.Background(), 25*time.Second)
+		if p, err := d.svc.LiveProfile(pctx, strconv.FormatInt(uid, 10)); err == nil && p.Name != "" {
+			side.name, side.avatar, side.fans = p.Name, p.Avatar, p.Fans
+			side.following = p.Following
+		}
+		if cat, err := d.svc.LiveCategory(pctx, strconv.FormatInt(uid, 10)); err == nil {
+			side.category = cat
+		}
+		pcancel()
+		// Show the host card as soon as its profile lands; the ranks and
+		// gifts below would otherwise hold it back.
+		profile := acfunLiveSide{
+			name: side.name, avatar: side.avatar, fans: side.fans,
+			category: side.category, following: side.following,
+		}
+		a.post(func() {
+			if d.player != dp {
+				return
+			}
+			dp.side.name, dp.side.avatar, dp.side.fans = profile.name, profile.avatar, profile.fans
+			dp.side.category, dp.side.following = profile.category, profile.following
+			if dp.author.ID != "" {
+				if profile.name != "" {
+					dp.author.Name = profile.name
+				}
+				dp.author.Avatar, dp.author.Following = profile.avatar, profile.following
+			}
+		})
+		if liveID := ac.GetLiveID(); liveID != "" {
+			if ws, err := ac.GetWatchingList(liveID); err == nil {
+				for _, w := range ws {
+					side.viewers = append(side.viewers, acfunLiveUser{
+						ID: strconv.FormatInt(w.UserID, 10), Name: w.Nickname,
+						Avatar: w.Avatar, Note: w.DisplaySendAmount,
+					})
+				}
+			}
+			if gs, err := ac.GetGiftList(liveID); err == nil {
+				for id, g := range gs {
+					pic := g.SmallPngPic
+					if pic == "" {
+						pic = g.PngPic
+					}
+					side.gifts = append(side.gifts, acfunLiveGift{ID: id, Name: g.GiftName, Pic: pic, Price: g.Price})
+				}
+				sort.Slice(side.gifts, func(i, j int) bool { return side.gifts[i].Price < side.gifts[j].Price })
+			}
+		}
+		if bs, err := ac.GetBillboard(uid); err == nil {
+			for _, b := range bs {
+				side.contributors = append(side.contributors, acfunLiveUser{
+					ID: strconv.FormatInt(b.UserID, 10), Name: b.Nickname,
+					Avatar: b.Avatar, Note: b.DisplaySendAmount,
+				})
+			}
+		}
+		if ml, err := ac.GetMedalRankList(uid); err == nil && ml != nil {
+			for _, m := range ml.RankList {
+				side.guards = append(side.guards, acfunLiveUser{
+					ID: strconv.FormatInt(m.UserID, 10), Name: m.Nickname,
+					Avatar: m.Avatar, Note: fmt.Sprintf("Lv.%d", m.Level),
+				})
+			}
+		}
+		a.post(func() {
+			if d.player != dp {
+				return
+			}
+			side.tab = dp.side.tab
+			dp.side = side
+			dp.side.loading = false
+			dp.side.loaded = true
+			if dp.author.ID != "" {
+				if side.name != "" {
+					dp.author.Name = side.name
+				}
+				dp.author.Avatar = side.avatar
+				dp.author.Following = side.following
+			}
+		})
+	}()
+}
+
+// acfunLikeLive sends a like to the room.
+func (a *app) acfunLikeLive(d *acfunApp) {
+	dp := d.player
+	if dp == nil || !dp.live || dp.side.likeBusy || a.acfunNeedLogin(d) {
+		return
+	}
+	dp.side.likeBusy = true
+	authorID := dp.liveAuthorID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		err := d.svc.LikeLive(ctx, authorID, 1)
+		cancel()
+		a.post(func() {
+			if a.ac != d || d.player != dp {
+				return
+			}
+			dp.side.likeBusy = false
+			if err != nil {
+				a.toast = "点赞失败：" + err.Error()
+				return
+			}
+			a.toast = "点赞成功"
+		})
+	}()
+}
+
+// acfunSendGiftTo sends one gift to the room.
+func (a *app) acfunSendGiftTo(d *acfunApp, gift acfunLiveGift) {
+	dp := d.player
+	if dp == nil || !dp.live || gift.ID <= 0 || dp.side.giftBusy || a.acfunNeedLogin(d) {
+		return
+	}
+	dp.side.giftBusy = true
+	authorID, name := dp.liveAuthorID, gift.Name
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		err := d.svc.SendGift(ctx, authorID, gift.ID, 1)
+		cancel()
+		a.post(func() {
+			if a.ac != d || d.player != dp {
+				return
+			}
+			dp.side.giftBusy = false
+			if err != nil {
+				a.toast = "送礼失败：" + err.Error()
+				return
+			}
+			a.toast = "已送出 " + name
+		})
+	}()
+}
+
+// acfunShareLive copies the room's address.
+func (a *app) acfunShareLive(d *acfunApp) {
+	dp := d.player
+	if dp == nil || dp.liveAuthorID == "" {
+		return
+	}
+	mygo.Clipboard.WriteText("https://live.acfun.cn/live/" + dp.liveAuthorID)
+	a.toast = "直播间链接已复制"
+}
+
+// acfunToggleLiveFollow follows the room's host.
+func (a *app) acfunToggleLiveFollow(d *acfunApp) {
+	dp := d.player
+	if dp == nil || !dp.live {
+		return
+	}
+	a.acfunToggleFollow(d, acfunAuthor{ID: dp.liveAuthorID, Name: dp.side.name, Following: dp.side.following})
+}
+
+// acfunSubmitLiveComment posts the rail's draft into the live room.
+func (a *app) acfunSubmitLiveComment(d *acfunApp) {
+	dp := d.player
+	if dp == nil || dp.liveBusy || a.acfunNeedLogin(d) {
+		return
+	}
+	text := strings.TrimSpace(dp.liveDraft)
+	if text == "" {
+		return
+	}
+	dp.liveBusy = true
+	authorID := dp.liveAuthorID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		err := d.svc.SendLiveComment(ctx, authorID, text)
+		cancel()
+		a.post(func() {
+			if a.ac != d || d.player != dp {
+				return
+			}
+			dp.liveBusy = false
+			if err != nil {
+				a.toast = "发送失败：" + err.Error()
+				return
+			}
+			dp.liveDraft = ""
+			dp.liveChat = append(dp.liveChat, acfunLiveChat{User: "我", Text: text})
+			if len(dp.liveChat) > 300 {
+				dp.liveChat = dp.liveChat[len(dp.liveChat)-300:]
+			}
+			a.toast = "已发送"
+		})
+	}()
+}
+
+// acfunSendDanmaku posts the player's bullet draft at the current position.
+func (a *app) acfunSendDanmaku(d *acfunApp) {
+	dp := d.player
+	if dp == nil || dp.live || dp.dmBusy || a.acfunNeedLogin(d) {
+		return
+	}
+	text := strings.TrimSpace(dp.dmDraft)
+	if text == "" {
+		return
+	}
+	dp.dmBusy = true
+	post := acfun.DanmakuPost{
+		ACID:        dp.video.ID,
+		VideoID:     dp.innerVideoID,
+		ChannelID:   dp.channelID,
+		ChannelName: dp.channelName,
+		Body:        text,
+		PositionMS:  int64(dp.position() / time.Millisecond),
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := d.svc.SendDanmaku(ctx, post)
+		cancel()
+		a.post(func() {
+			if a.ac != d || d.player != dp {
+				return
+			}
+			dp.dmBusy = false
+			if err != nil {
+				a.toast = "弹幕发送失败：" + err.Error()
+				return
+			}
+			dp.dmDraft = ""
+			a.toast = "弹幕已发送"
+		})
+	}()
+}
+
 // acfunToggleDanmaku switches the bullet comments in the player on or off.
 func (a *app) acfunToggleDanmaku(d *acfunApp) {
 	dp := d.player
@@ -918,6 +1390,9 @@ func (a *app) acfunToggleFollow(d *acfunApp, author acfunAuthor) {
 			}
 			if dp := d.player; dp != nil && dp.author.ID == author.ID {
 				dp.author.Following = follow
+				if dp.live && dp.liveAuthorID == author.ID {
+					dp.side.following = follow
+				}
 			}
 			if u := d.user; u != nil && u.id == author.ID {
 				u.following = follow
@@ -1039,6 +1514,7 @@ func (a *app) acfunOpenStream(d *acfunApp) {
 	}}
 	id := dp.video.ID
 	bangumiID, itemVideoID, mkey := dp.bangumiID, dp.itemVideoID, dp.mkey
+	wantQuality := dp.quality
 	go func() {
 		pctx, pcancel := context.WithTimeout(ctx, 25*time.Second)
 		var play acfun.Play
@@ -1062,9 +1538,19 @@ func (a *app) acfunOpenStream(d *acfunApp) {
 			})
 			return
 		}
+		link := acfunPickSource(play, wantQuality)
 		a.post(func() {
 			if d.player != dp || dp.gen != gen {
 				return
+			}
+			dp.sources = play.Sources
+			if dp.quality == "" {
+				dp.quality = play.Quality
+				for _, s := range play.Sources {
+					if dp.quality == "" && s.URL == link {
+						dp.quality = s.Label
+					}
+				}
 			}
 			if t := strings.TrimSpace(play.Title); t != "" {
 				dp.video.Title = t
@@ -1080,6 +1566,16 @@ func (a *app) acfunOpenStream(d *acfunApp) {
 				}
 			}
 			dp.commentCount = play.CommentCount
+			dp.innerVideoID, dp.channelID, dp.channelName = play.VideoID, play.ChannelID, play.ChannelName
+			dp.liked, dp.collected, dp.bananaed = play.Liked, play.Collected, play.Bananaed
+			dp.stats = acfunStats{
+				upload:    play.UploadTime,
+				views:     play.Views,
+				danmakus:  play.Danmakus,
+				likes:     play.Likes,
+				favorites: play.Favorites,
+				bananas:   play.Bananas,
+			}
 			if play.VideoID != "" {
 				dp.danmaku.videoID = play.VideoID
 				if dp.danmaku.on && !dp.danmaku.loaded && !dp.danmaku.loading {
@@ -1091,9 +1587,47 @@ func (a *app) acfunOpenStream(d *acfunApp) {
 		if openFn == nil {
 			openFn = openStreamPlayers
 		}
-		pl, err := openFn(ctx, play.URL, opts, native, !dp.live)
+		pl, err := openFn(ctx, link, opts, native, !dp.live)
 		a.post(func() { a.acfunFinishStream(d, dp, gen, cancel, pl, err) })
 	}()
+}
+
+// acfunPickSource is the address for label, or the page's default pick.
+func acfunPickSource(play acfun.Play, label string) string {
+	if label == "" {
+		return play.URL
+	}
+	for _, s := range play.Sources {
+		if s.Label == label && s.URL != "" {
+			return s.URL
+		}
+	}
+	return play.URL
+}
+
+// acfunSetQuality reopens the stream at label, staying where it played.
+func (a *app) acfunSetQuality(d *acfunApp, label string) {
+	dp := d.player
+	if dp == nil {
+		return
+	}
+	dp.qualityOpen = false
+	if label == "" || label == dp.quality {
+		return
+	}
+	dp.resume = dp.position()
+	dp.quality = label
+	a.acfunOpenStream(d)
+}
+
+// acfunApplySpeed keeps the video at the speed chosen for it, not live rooms.
+func (a *app) acfunApplySpeed(r float64) {
+	if a.ac == nil || a.ac.player == nil || a.ac.player.live || r <= 0 {
+		return
+	}
+	if cp, ok := a.ac.player.pl.vp.(hgClockPlayer); ok {
+		cp.SetSpeed(r)
+	}
 }
 
 // acfunStartLiveDanmaku connects to AcFun's live chat and feeds both the
@@ -1129,6 +1663,24 @@ func (a *app) acfunStartLiveDanmaku(d *acfunApp, dp *acfunPlayer) {
 					dp.liveDmErr = ""
 				}
 			})
+			a.acfunLoadLiveSide(d, dp, ac, uid)
+			ac.OnDisplayInfo(func(_ *acfundanmu.AcFunLive, di *acfundanmu.DisplayInfo) {
+				if di == nil {
+					return
+				}
+				watching, likes := di.WatchingCount, di.LikeCount
+				a.post(func() {
+					if d.player != dp {
+						return
+					}
+					if watching != "" {
+						dp.side.watching = watching
+					}
+					if likes != "" {
+						dp.side.likes = likes
+					}
+				})
+			})
 			ac.OnComment(func(_ *acfundanmu.AcFunLive, cm *acfundanmu.Comment) {
 				if cm == nil {
 					return
@@ -1154,6 +1706,14 @@ func (a *app) acfunStartLiveDanmaku(d *acfunApp, dp *acfunPlayer) {
 					})
 					if len(dp.danmaku.items) > 300 {
 						dp.danmaku.items = dp.danmaku.items[len(dp.danmaku.items)-300:]
+					}
+					if info := ac.GetLiveInfo(); info != nil {
+						if info.WatchingCount != "" {
+							dp.side.watching = info.WatchingCount
+						}
+						if info.LikeCount != "" {
+							dp.side.likes = info.LikeCount
+						}
 					}
 				})
 			})
@@ -1219,6 +1779,13 @@ func (a *app) acfunFinishStream(d *acfunApp, dp *acfunPlayer, gen int, cancel co
 	if cp, ok := pl.vp.(hgClockPlayer); ok {
 		cp.SetVolume(gain)
 		cp.SetMuted(a.muted)
+		if !dp.live {
+			cp.SetSpeed(a.rate())
+		}
+	}
+	if dp.resume > 0 && !dp.live {
+		a.acfunSeekPlayer(dp, dp.resume)
+		dp.resume = 0
 	}
 }
 
@@ -1247,6 +1814,9 @@ func (a *app) acfunClosePlayer(d *acfunApp) {
 	}
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
+	if a.theater || a.fullScreen() {
+		a.setFullScreen(false)
+	}
 }
 
 func (a *app) acfunSeek(d *acfunApp, t time.Duration) {
@@ -1287,6 +1857,31 @@ func (a *app) acfunTogglePlay(d *acfunApp) {
 		dp.pl.live.Pause()
 	}
 	dp.paused = true
+}
+
+// acfunSeekButton makes a rewind/forward button click-to-jump and
+// hold-to-scrub: after a short delay it keeps stepping while pressed.
+func (a *app) acfunSeekButton(d *acfunApp, dp *acfunPlayer, b ui.Element, dir int) {
+	clicked := b.Clicked()
+	at, held := &dp.seekFwdAt, &dp.seekFwdHeld
+	if dir < 0 {
+		at, held = &dp.seekBackAt, &dp.seekBackHeld
+	}
+	if b.Pressed() {
+		if at.IsZero() {
+			*at, *held = time.Now(), false
+		}
+		if time.Since(*at) > 350*time.Millisecond {
+			*held = true
+			a.acfunSkip(d, time.Duration(dir)*120*time.Millisecond)
+		}
+		return
+	}
+	wasHeld := *held
+	*at, *held = time.Time{}, false
+	if clicked && !wasHeld {
+		a.acfunSkip(d, time.Duration(dir)*5*time.Second)
+	}
 }
 
 func (a *app) acfunSkip(d *acfunApp, delta time.Duration) {
@@ -1359,6 +1954,10 @@ func (a *app) acfunEscape(d *acfunApp) {
 	}
 	if a.theater || a.fullScreen() {
 		a.setFullScreen(false)
+		return
+	}
+	if dp := d.player; dp != nil && (dp.qualityOpen || dp.speedOpen) {
+		dp.qualityOpen, dp.speedOpen = false, false
 		return
 	}
 	switch {

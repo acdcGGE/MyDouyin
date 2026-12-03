@@ -48,6 +48,17 @@ type Service interface {
 	UserVideos(ctx context.Context, userID string, page int) (Page, error)
 	UserInfo(ctx context.Context, userID string) (Profile, error)
 	Follow(ctx context.Context, userID string, follow bool) error
+	SetLike(ctx context.Context, videoID string, like bool) error
+	SetFavorite(ctx context.Context, videoID string, favorite bool) error
+	ThrowBanana(ctx context.Context, videoID string, count int) (int, error)
+	SendComment(ctx context.Context, videoID, content string) error
+	SendLiveComment(ctx context.Context, authorID, content string) error
+	SendDanmaku(ctx context.Context, dm DanmakuPost) error
+	LikeLive(ctx context.Context, authorID string, count int) error
+	LiveGifts(ctx context.Context, authorID string) ([]LiveGift, error)
+	SendGift(ctx context.Context, authorID string, giftID int64, batch int) error
+	LiveProfile(ctx context.Context, userID string) (LiveProfile, error)
+	LiveCategory(ctx context.Context, authorID string) (string, error)
 	MonkeyVideos(ctx context.Context) ([]Video, error)
 	LiveRooms(ctx context.Context) ([]LiveRoom, error)
 	LivePlay(ctx context.Context, authorID string) (Play, error)
@@ -130,13 +141,24 @@ func (c *Client) LoggedIn() bool {
 }
 
 func (c *Client) cookieHeader() string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if len(c.cookies) == 0 {
+	return c.cookieHeaderWith("")
+}
+
+// cookieHeaderWith is the session's cookies plus did, which live's start and
+// social calls require alongside the session.
+func (c *Client) cookieHeaderWith(did string) string {
+	cs := c.Cookies()
+	if len(cs) == 0 && did == "" {
 		return ""
 	}
+	if did != "" {
+		if cs == nil {
+			cs = map[string]string{}
+		}
+		cs["_did"] = did
+	}
 	var b strings.Builder
-	for k, v := range c.cookies {
+	for k, v := range cs {
 		if b.Len() > 0 {
 			b.WriteString("; ")
 		}
@@ -191,6 +213,14 @@ type Page struct {
 	PageNum int
 }
 
+// Source is one definition a video, episode or live room offers.
+type Source struct {
+	Label   string
+	Type    string
+	URL     string
+	Bitrate int
+}
+
 // Play is a resolved playback address.
 type Play struct {
 	URL     string
@@ -198,13 +228,56 @@ type Play struct {
 	Title   string
 	Author  string
 
+	// Sources are the definitions the page offers, best first; URL is the one
+	// picked by default.
+	Sources []Source
+
 	// VideoID is the internal id danmaku are keyed by, unlike the page's ac id.
 	VideoID         string
+	ChannelID       string // the sub-section's parent id, sent with danmaku
+	ChannelName     string
 	AuthorID        string
 	AuthorAvatar    string
 	AuthorFans      string
 	AuthorFollowing bool
 	CommentCount    int
+
+	// UploadTime is the page's date line; the rest are its counters.
+	UploadTime string
+	Views      int64
+	Danmakus   int64
+	Likes      int64
+	Favorites  int64
+	Bananas    int64
+
+	// Liked, Collected and Bananaed are the signed-in user's state on the page.
+	Liked     bool
+	Collected bool
+	Bananaed  bool
+}
+
+// LiveGift is one gift a live room offers.
+type LiveGift struct {
+	ID    int64
+	Name  string
+	Pic   string
+	Price int
+}
+
+// LiveProfile is a room host's public profile.
+type LiveProfile struct {
+	Name, Avatar, Fans string
+	Following          bool
+}
+
+// DanmakuPost is one bullet to publish on a video or an episode.
+type DanmakuPost struct {
+	ACID        string
+	VideoID     string
+	ChannelID   string
+	ChannelName string
+	Body        string
+	PositionMS  int64
 }
 
 // Danmaku is one bullet comment on a video's timeline.
@@ -220,6 +293,7 @@ type Danmaku struct {
 type Comment struct {
 	ID     int64
 	User   string
+	UserID string
 	Avatar string
 	Text   string
 	Date   string
@@ -817,15 +891,33 @@ func (c *Client) Play(ctx context.Context, videoID string) (Play, error) {
 	return Play{
 		URL:             link,
 		Quality:         quality,
+		Sources:         streamSources(ks.AdaptationSet),
 		Title:           plainText(info.Title),
 		Author:          plainText(info.User.Name),
 		VideoID:         strings.TrimSpace(info.CurrentVideoInfo.ID.String()),
+		ChannelID:       strings.TrimSpace(info.Channel.ParentID.String()),
+		ChannelName:     plainText(info.Channel.ParentName),
 		AuthorID:        strings.TrimSpace(info.User.Href.String()),
 		AuthorAvatar:    cleanCover(info.User.HeadURL),
 		AuthorFans:      strings.TrimSpace(info.User.FanCount),
 		AuthorFollowing: info.User.IsFollowing,
 		CommentCount:    info.CommentCount,
+		UploadTime:      strings.TrimSpace(string(info.CreateTime)),
+		Views:           countOf(info.ViewCount),
+		Danmakus:        countOf(info.DanmakuCount),
+		Likes:           countOf(info.LikeCount),
+		Favorites:       countOf(info.StowCount),
+		Bananas:         countOf(info.BananaCount),
+		Liked:           info.IsLike,
+		Collected:       info.IsFavorite,
+		Bananaed:        info.IsThrowBanana,
 	}, nil
+}
+
+// countOf reads a counter the page may render as a number or a string.
+func countOf(v flexString) int64 {
+	n, _ := strconv.ParseInt(strings.TrimSpace(string(v)), 10, 64)
+	return n
 }
 
 // fetchStreamMarker ends a BigPipe pagelet response after its JSON envelope.
@@ -911,10 +1003,23 @@ func (c *Client) Related(ctx context.Context, videoID string) ([]Video, error) {
 }
 
 type acfunPageInfo struct {
-	CurrentVideoID   flexString `json:"currentVideoId"`
-	DougaID          flexString `json:"dougaId"`
+	CurrentVideoID flexString `json:"currentVideoId"`
+	DougaID        flexString `json:"dougaId"`
+	Channel        struct {
+		ParentID   flexString `json:"parentId"`
+		ParentName string     `json:"parentName"`
+	} `json:"channel"`
 	Title            string     `json:"title"`
 	CommentCount     int        `json:"commentCount"`
+	CreateTime       flexString `json:"createTime"`
+	ViewCount        flexString `json:"viewCount"`
+	LikeCount        flexString `json:"likeCount"`
+	StowCount        flexString `json:"stowCount"`
+	BananaCount      flexString `json:"bananaCount"`
+	DanmakuCount     flexString `json:"danmakuCount"`
+	IsLike           bool       `json:"isLike"`
+	IsFavorite       bool       `json:"isFavorite"`
+	IsThrowBanana    bool       `json:"isThrowBanana"`
 	CurrentVideoInfo struct {
 		KsPlayJson string     `json:"ksPlayJson"`
 		ID         flexString `json:"id"`
@@ -1014,13 +1119,65 @@ func pickStream(sets []ksSet) (string, string) {
 	return "", ""
 }
 
+// streamSources lists every definition the page offers for the player's menu.
+func streamSources(sets []ksSet) []Source {
+	var out []Source
+	seen := map[string]bool{}
+	for _, set := range sets {
+		for _, r := range set.Representation {
+			u := strings.TrimSpace(r.URL)
+			if u == "" || seen[u] {
+				continue
+			}
+			seen[u] = true
+			label := strings.TrimSpace(r.QualityLabel)
+			typ := strings.TrimSpace(r.QualityType)
+			if label == "" {
+				label = strings.ToUpper(typ)
+			}
+			if label == "" {
+				label = "默认"
+			}
+			out = append(out, Source{Label: label, Type: typ, URL: u})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return sourceRank(out[i].Type) > sourceRank(out[j].Type) })
+	return out
+}
+
+// sourceRank orders the player's definitions from sharpest to smoothest.
+func sourceRank(t string) int {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "4k", "2160p":
+		return 6
+	case "1080p+":
+		return 5
+	case "1080p":
+		return 4
+	case "720p":
+		return 3
+	case "480p":
+		return 2
+	}
+	return 1
+}
+
 // postForm sends a form-encoded POST and reads the response body.
 func (c *Client) postForm(ctx context.Context, path string, form url.Values) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, BaseURL+path, strings.NewReader(form.Encode()))
+	return c.postFormURL(ctx, BaseURL+path, form)
+}
+
+// postFormURL posts to an absolute address, as the interaction and token
+// services live off acfun.cn.
+func (c *Client) postFormURL(ctx context.Context, u string, form url.Values) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
 	}
 	c.headers(req)
+	if did := c.Cookies()["_did"]; did != "" {
+		req.Header.Set("udid", did)
+	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := c.client().Do(req)
 	if err != nil {
@@ -1109,12 +1266,13 @@ func (c *Client) Comments(ctx context.Context, videoID string, page int) (Commen
 		Result       int `json:"result"`
 		TotalPage    int `json:"totalPage"`
 		RootComments []struct {
-			CommentID    int64  `json:"commentId"`
-			UserName     string `json:"userName"`
-			Content      string `json:"content"`
-			PostDate     string `json:"postDate"`
-			LikeCount    int    `json:"likeCount"`
-			IsUp         bool   `json:"isUp"`
+			CommentID    int64      `json:"commentId"`
+			UserName     string     `json:"userName"`
+			UserID       flexString `json:"userId"`
+			Content      string     `json:"content"`
+			PostDate     string     `json:"postDate"`
+			LikeCount    int        `json:"likeCount"`
+			IsUp         bool       `json:"isUp"`
 			UserHeadImgs struct {
 				ThumbnailImageCdnURL string `json:"thumbnailImageCdnUrl"`
 			} `json:"userHeadImgInfo"`
@@ -1135,6 +1293,7 @@ func (c *Client) Comments(ctx context.Context, videoID string, page int) (Commen
 		out = append(out, Comment{
 			ID:     it.CommentID,
 			User:   plainText(it.UserName),
+			UserID: strings.TrimSpace(it.UserID.String()),
 			Avatar: cleanCover(it.UserHeadImgs.ThumbnailImageCdnURL),
 			Text:   text,
 			Date:   strings.TrimSpace(it.PostDate),
@@ -1415,26 +1574,39 @@ func (c *Client) LivePlay(ctx context.Context, authorID string) (Play, error) {
 	if err := json.Unmarshal([]byte(sp.Data.VideoPlayRes), &manifest); err != nil {
 		return Play{}, err
 	}
+	var sources []Source
 	best := Play{}
 	bestBitrate := -1
 	bestDefault := false
+	bestLabel := ""
 	for _, m := range manifest.LiveAdaptiveManifest {
 		for _, r := range m.AdaptationSet.Representation {
 			u := strings.TrimSpace(r.URL)
 			if u == "" {
 				continue
 			}
+			label := strings.TrimSpace(r.Name)
+			if label == "" {
+				if r.Bitrate > 0 {
+					label = fmt.Sprintf("%dK", r.Bitrate/1000)
+				} else {
+					label = "默认"
+				}
+			}
+			sources = append(sources, Source{Label: label, URL: u, Bitrate: r.Bitrate})
 			better := best.URL == "" || (r.DefaultSelect && !bestDefault) ||
 				(r.DefaultSelect == bestDefault && r.Bitrate > bestBitrate)
 			if better {
 				best = Play{URL: u}
-				bestBitrate, bestDefault = r.Bitrate, r.DefaultSelect
+				bestBitrate, bestDefault, bestLabel = r.Bitrate, r.DefaultSelect, label
 			}
 		}
 	}
 	if best.URL == "" {
 		return Play{}, errors.New("acfun: no live address")
 	}
+	sort.SliceStable(sources, func(i, j int) bool { return sources[i].Bitrate > sources[j].Bitrate })
+	best.Quality, best.Sources = bestLabel, sources
 	return best, nil
 }
 
@@ -1474,7 +1646,7 @@ func (c *Client) livePost(ctx context.Context, endpoint string, query, form url.
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", LiveURL)
 	req.Header.Set("Referer", LiveURL+"/")
-	req.Header.Set("Cookie", "_did="+did)
+	req.Header.Set("Cookie", c.cookieHeaderWith(did))
 	resp, err := c.client().Do(req)
 	if err != nil {
 		return nil, err
@@ -1665,7 +1837,7 @@ func (c *Client) TheaterPlay(ctx context.Context, videoID, bangumiID, mkey strin
 	if link == "" {
 		return Play{}, errors.New("acfun: no play address")
 	}
-	return Play{URL: link, Quality: quality, VideoID: videoID}, nil
+	return Play{URL: link, Quality: quality, VideoID: videoID, Sources: streamSources(parsed.AdaptationSet)}, nil
 }
 
 func firstNonEmpty(values ...string) string {
@@ -1753,4 +1925,519 @@ func (c *Client) Follow(ctx context.Context, userID string, follow bool) error {
 		return errors.New("acfun: " + env.ErrorMsg)
 	}
 	return nil
+}
+
+// interactToken is the short-lived token the interaction service wants; the
+// userId it returns goes with it.
+type interactToken struct {
+	userID string
+	token  string
+}
+
+func (c *Client) interactToken(ctx context.Context) (interactToken, error) {
+	raw, err := c.postFormURL(ctx, "https://id.app.acfun.cn/rest/web/token/get", url.Values{
+		"sid": {"acfun.midground.api"},
+	})
+	if err != nil {
+		return interactToken{}, err
+	}
+	var env struct {
+		Result   int        `json:"result"`
+		UserID   flexString `json:"userId"`
+		Token    string     `json:"acfun.midground.api_st"`
+		ErrorMsg string     `json:"error_msg"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return interactToken{}, err
+	}
+	if env.Result != 0 || strings.TrimSpace(env.Token) == "" {
+		if env.ErrorMsg == "" {
+			env.ErrorMsg = "请先登录"
+		}
+		return interactToken{}, errors.New("acfun: " + env.ErrorMsg)
+	}
+	return interactToken{userID: strings.TrimSpace(env.UserID.String()), token: env.Token}, nil
+}
+
+// SetLike adds or removes a like on a video.
+func (c *Client) SetLike(ctx context.Context, videoID string, like bool) error {
+	videoID = strings.TrimSpace(videoID)
+	if !videoIDRe.MatchString(videoID) {
+		return errors.New("acfun: invalid video id")
+	}
+	tok, err := c.interactToken(ctx)
+	if err != nil {
+		return err
+	}
+	action := "add"
+	if !like {
+		action = "delete"
+	}
+	raw, err := c.postFormURL(ctx, "https://kuaishouzt.com/rest/zt/interact/"+action, url.Values{
+		"objectId":               {videoID},
+		"objectType":             {"2"},
+		"userId":                 {tok.userID},
+		"acfun.midground.api_st": {tok.token},
+		"kpn":                    {"ACFUN_APP"},
+		"kpf":                    {"PC_WEB"},
+		"subBiz":                 {"mainApp"},
+		"interactType":           {"1"},
+	})
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return err
+	}
+	if env.Result != 1 {
+		if env.ErrorMsg == "" {
+			env.ErrorMsg = "点赞失败"
+		}
+		return errors.New("acfun: " + env.ErrorMsg)
+	}
+	return nil
+}
+
+// SetFavorite adds a video to, or removes it from, the default favorites.
+func (c *Client) SetFavorite(ctx context.Context, videoID string, favorite bool) error {
+	videoID = strings.TrimSpace(videoID)
+	if !videoIDRe.MatchString(videoID) {
+		return errors.New("acfun: invalid video id")
+	}
+	path, form := "/rest/pc-direct/favorite", url.Values{
+		"resourceId":   {videoID},
+		"resourceType": {"9"},
+	}
+	if !favorite {
+		path = "/rest/pc-direct/unFavorite"
+		form = url.Values{"resourceIds": {videoID}, "resourceType": {"9"}}
+	}
+	raw, err := c.postForm(ctx, path, form)
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return err
+	}
+	if env.Result != 0 {
+		if env.ErrorMsg == "" {
+			env.ErrorMsg = "收藏失败"
+		}
+		return errors.New("acfun: " + env.ErrorMsg)
+	}
+	return nil
+}
+
+// ThrowBanana feeds count bananas to a video, returning how many landed.
+func (c *Client) ThrowBanana(ctx context.Context, videoID string, count int) (int, error) {
+	videoID = strings.TrimSpace(videoID)
+	if !videoIDRe.MatchString(videoID) {
+		return 0, errors.New("acfun: invalid video id")
+	}
+	if count <= 0 {
+		count = 1
+	}
+	raw, err := c.postForm(ctx, "/rest/pc-direct/banana/throwBanana", url.Values{
+		"resourceId":   {videoID},
+		"count":        {strconv.Itoa(count)},
+		"resourceType": {"2"},
+	})
+	if err != nil {
+		return 0, err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
+		ExtData  struct {
+			BananaRealCount int `json:"bananaRealCount"`
+		} `json:"extData"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return 0, err
+	}
+	if env.Result != 0 {
+		if env.ErrorMsg == "" {
+			env.ErrorMsg = "投蕉失败"
+		}
+		return 0, errors.New("acfun: " + env.ErrorMsg)
+	}
+	n := env.ExtData.BananaRealCount
+	if n <= 0 {
+		n = count
+	}
+	return n, nil
+}
+
+// SendComment posts a comment under a video or an episode.
+func (c *Client) SendComment(ctx context.Context, videoID, content string) error {
+	videoID = strings.TrimSpace(videoID)
+	content = strings.TrimSpace(content)
+	if !videoIDRe.MatchString(videoID) {
+		return errors.New("acfun: invalid video id")
+	}
+	if content == "" {
+		return errors.New("acfun: empty comment")
+	}
+	raw, err := c.postForm(ctx, "/rest/pc-direct/comment/add", url.Values{
+		"sourceId":   {videoID},
+		"sourceType": {"3"},
+		"content":    {content},
+	})
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return err
+	}
+	if env.Result != 0 {
+		if env.ErrorMsg == "" {
+			env.ErrorMsg = "评论失败"
+		}
+		return errors.New("acfun: " + env.ErrorMsg)
+	}
+	return nil
+}
+
+// SendLiveComment posts a chat line into a live room. It signs in with the
+// session, opens a short-lived startPlay under that identity, and speaks there.
+func (c *Client) SendLiveComment(ctx context.Context, authorID, content string) error {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return errors.New("acfun: empty comment")
+	}
+	userID, liveID, q, did, err := c.liveSession(ctx, authorID)
+	if err != nil {
+		return err
+	}
+	body := url.Values{}
+	body.Set("visitorId", userID)
+	body.Set("liveId", liveID)
+	body.Set("content", content)
+	return c.liveActionResult(ctx, "https://api.kuaishouzt.com/rest/zt/live/web/audience/action/comment",
+		q, body, did, 1, "发送失败")
+}
+
+// liveSession signs in and opens a startPlay, yielding the liveId and query
+// the signed-in audience endpoints want.
+func (c *Client) liveSession(ctx context.Context, authorID string) (userID, liveID string, q url.Values, did string, err error) {
+	authorID = strings.TrimSpace(authorID)
+	if !videoIDRe.MatchString(authorID) {
+		return "", "", nil, "", errors.New("acfun: invalid live author id")
+	}
+	did = c.Cookies()["_did"]
+	if did == "" {
+		did = newLiveDID()
+	}
+	var tokenName string
+	userID, tokenName, token, err := c.signedLiveToken(ctx, did)
+	if err != nil {
+		return "", "", nil, "", err
+	}
+	q = url.Values{}
+	q.Set("subBiz", "mainApp")
+	q.Set("kpn", "ACFUN_APP")
+	q.Set("kpf", "PC_WEB")
+	q.Set("userId", userID)
+	q.Set("did", did)
+	q.Set(tokenName, token)
+	form := url.Values{}
+	form.Set("authorId", authorID)
+	form.Set("pullStreamType", "FLV")
+	raw, err := c.livePost(ctx, "https://api.kuaishouzt.com/rest/zt/live/web/startPlay", q, form, did)
+	if err != nil {
+		return "", "", nil, "", err
+	}
+	var sp struct {
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
+		Data     struct {
+			LiveID string `json:"liveId"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &sp); err != nil {
+		return "", "", nil, "", err
+	}
+	if sp.Result != 1 || sp.Data.LiveID == "" {
+		if sp.ErrorMsg == "" {
+			sp.ErrorMsg = "直播会话建立失败"
+		}
+		return "", "", nil, "", errors.New("acfun: " + sp.ErrorMsg)
+	}
+	return userID, sp.Data.LiveID, q, did, nil
+}
+
+// liveActionResult posts a live audience action and checks its result code.
+func (c *Client) liveActionResult(ctx context.Context, u string, q, body url.Values, did string, want int, fallback string) error {
+	raw, err := c.livePost(ctx, u, q, body, did)
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return err
+	}
+	if env.Result != want {
+		if env.ErrorMsg == "" {
+			env.ErrorMsg = fallback
+		}
+		return errors.New("acfun: " + env.ErrorMsg)
+	}
+	return nil
+}
+
+// LikeLive sends a like burst to the room.
+func (c *Client) LikeLive(ctx context.Context, authorID string, count int) error {
+	if count <= 0 {
+		count = 1
+	}
+	userID, liveID, q, did, err := c.liveSession(ctx, authorID)
+	if err != nil {
+		return err
+	}
+	body := url.Values{}
+	body.Set("visitorId", userID)
+	body.Set("liveId", liveID)
+	body.Set("count", strconv.Itoa(count))
+	body.Set("durationMs", "800")
+	return c.liveActionResult(ctx, "https://api.kuaishouzt.com/rest/zt/live/web/audience/action/like",
+		q, body, did, 1, "点赞失败")
+}
+
+// LiveGifts lists the gifts the room offers.
+func (c *Client) LiveGifts(ctx context.Context, authorID string) ([]LiveGift, error) {
+	userID, liveID, q, did, err := c.liveSession(ctx, authorID)
+	if err != nil {
+		return nil, err
+	}
+	body := url.Values{}
+	body.Set("visitorId", userID)
+	body.Set("liveId", liveID)
+	body.Set("giftListHash", "")
+	raw, err := c.livePost(ctx, "https://api.kuaishouzt.com/rest/zt/live/web/gift/list", q, body, did)
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
+		Data     struct {
+			GiftList []struct {
+				ID    int64  `json:"giftId"`
+				Name  string `json:"giftName"`
+				Price int    `json:"giftPrice"`
+				Small []struct {
+					URL string `json:"url"`
+				} `json:"smallPngPicList"`
+				Png []struct {
+					URL string `json:"url"`
+				} `json:"pngPicList"`
+			} `json:"giftList"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if env.Result != 1 {
+		if env.ErrorMsg == "" {
+			env.ErrorMsg = "礼物列表加载失败"
+		}
+		return nil, errors.New("acfun: " + env.ErrorMsg)
+	}
+	gifts := make([]LiveGift, 0, len(env.Data.GiftList))
+	for _, g := range env.Data.GiftList {
+		pic := ""
+		if len(g.Small) > 0 {
+			pic = g.Small[0].URL
+		} else if len(g.Png) > 0 {
+			pic = g.Png[0].URL
+		}
+		gifts = append(gifts, LiveGift{ID: g.ID, Name: g.Name, Pic: pic, Price: g.Price})
+	}
+	return gifts, nil
+}
+
+// SendGift sends giftID batch times into the room.
+func (c *Client) SendGift(ctx context.Context, authorID string, giftID int64, batch int) error {
+	if batch <= 0 {
+		batch = 1
+	}
+	userID, liveID, q, did, err := c.liveSession(ctx, authorID)
+	if err != nil {
+		return err
+	}
+	body := url.Values{}
+	body.Set("visitorId", userID)
+	body.Set("liveId", liveID)
+	body.Set("giftId", strconv.FormatInt(giftID, 10))
+	body.Set("batchSize", strconv.Itoa(batch))
+	body.Set("comboKey", newLiveDID())
+	return c.liveActionResult(ctx, "https://api.kuaishouzt.com/rest/zt/live/web/gift/send",
+		q, body, did, 1, "送礼失败")
+}
+
+// LiveProfile reads a room host's public profile from the PC site.
+func (c *Client) LiveProfile(ctx context.Context, userID string) (LiveProfile, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return LiveProfile{}, errors.New("acfun: empty user id")
+	}
+	raw, err := c.getJSON(ctx, "/rest/pc-direct/user/userInfo", url.Values{"userId": {userID}})
+	if err != nil {
+		return LiveProfile{}, err
+	}
+	var env struct {
+		Result  int `json:"result"`
+		Profile struct {
+			Name        string     `json:"name"`
+			HeadURL     string     `json:"headUrl"`
+			Followed    flexString `json:"followed"`
+			IsFollowing bool       `json:"isFollowing"`
+		} `json:"profile"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return LiveProfile{}, err
+	}
+	if env.Result != 0 {
+		return LiveProfile{}, errors.New("acfun: 主播信息加载失败")
+	}
+	avatar := env.Profile.HeadURL
+	if i := strings.IndexByte(avatar, '?'); i >= 0 {
+		avatar = avatar[:i]
+	}
+	return LiveProfile{
+		Name:      plainText(env.Profile.Name),
+		Avatar:    avatar,
+		Fans:      strings.TrimSpace(env.Profile.Followed.String()),
+		Following: env.Profile.IsFollowing,
+	}, nil
+}
+
+// LiveCategory reads a room's section, e.g. "游戏直播 · 主机单机".
+func (c *Client) LiveCategory(ctx context.Context, authorID string) (string, error) {
+	authorID = strings.TrimSpace(authorID)
+	if !videoIDRe.MatchString(authorID) {
+		return "", errors.New("acfun: invalid live author id")
+	}
+	raw, err := c.getRaw(ctx, LiveURL+"/live/"+authorID)
+	if err != nil {
+		return "", err
+	}
+	obj, err := jsonObjectAfter(raw, "__INITIAL_STATE__")
+	if err != nil {
+		return "", err
+	}
+	var st struct {
+		LiveInfo struct {
+			Type struct {
+				Name         string `json:"name"`
+				CategoryName string `json:"categoryName"`
+			} `json:"type"`
+		} `json:"liveInfo"`
+	}
+	if err := json.Unmarshal(obj, &st); err != nil {
+		return "", err
+	}
+	category := plainText(st.LiveInfo.Type.CategoryName)
+	name := plainText(st.LiveInfo.Type.Name)
+	switch {
+	case category != "" && name != "" && category != name:
+		return category + " · " + name, nil
+	case name != "":
+		return name, nil
+	case category != "":
+		return category, nil
+	}
+	return "", errors.New("acfun: 直播分区未知")
+}
+
+// SendDanmaku publishes a bullet at position on a video or an episode.
+func (c *Client) SendDanmaku(ctx context.Context, dm DanmakuPost) error {
+	dm.ACID = strings.TrimSpace(dm.ACID)
+	dm.Body = strings.TrimSpace(dm.Body)
+	if !videoIDRe.MatchString(dm.ACID) {
+		return errors.New("acfun: invalid video id")
+	}
+	if dm.Body == "" {
+		return errors.New("acfun: empty danmaku")
+	}
+	if dm.PositionMS < 0 {
+		dm.PositionMS = 0
+	}
+	form := url.Values{}
+	form.Set("body", dm.Body)
+	form.Set("color", "16777215")
+	form.Set("id", dm.ACID)
+	form.Set("mode", "1")
+	form.Set("position", strconv.FormatInt(dm.PositionMS, 10))
+	form.Set("size", "25")
+	form.Set("type", "douga")
+	if dm.VideoID != "" {
+		form.Set("videoId", dm.VideoID)
+	}
+	if dm.ChannelID != "" {
+		form.Set("subChannelId", dm.ChannelID)
+	}
+	if dm.ChannelName != "" {
+		form.Set("subChannelName", dm.ChannelName)
+	}
+	raw, err := c.postForm(ctx, "/rest/pc-direct/new-danmaku/add", form)
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return err
+	}
+	if env.Result != 0 {
+		if env.ErrorMsg == "" {
+			env.ErrorMsg = "弹幕发送失败"
+		}
+		return errors.New("acfun: " + env.ErrorMsg)
+	}
+	return nil
+}
+
+// signedLiveToken is the session's live token; unlike liveToken it does not
+// settle for an anonymous visitor.
+func (c *Client) signedLiveToken(ctx context.Context, did string) (userID, tokenName, token string, err error) {
+	form := url.Values{}
+	form.Set("sid", "acfun.midground.api")
+	raw, err := c.livePost(ctx, "https://id.app.acfun.cn/rest/web/token/get", nil, form, did)
+	if err != nil {
+		return "", "", "", err
+	}
+	var tok struct {
+		Result   int         `json:"result"`
+		UserID   json.Number `json:"userId"`
+		Token    string      `json:"acfun.midground.api_st"`
+		ErrorMsg string      `json:"error_msg"`
+	}
+	if err := json.Unmarshal(raw, &tok); err != nil {
+		return "", "", "", err
+	}
+	if tok.Result != 0 || tok.Token == "" || tok.UserID.String() == "" {
+		if tok.ErrorMsg == "" {
+			tok.ErrorMsg = "请先登录"
+		}
+		return "", "", "", errors.New("acfun: " + tok.ErrorMsg)
+	}
+	return tok.UserID.String(), "acfun.midground.api_st", tok.Token, nil
 }

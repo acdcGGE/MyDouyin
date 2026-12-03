@@ -1356,6 +1356,7 @@ func (a *app) applyRate() {
 	a.ytApplySpeed(r)
 	a.rrApplySpeed(r)
 	a.tvApplySpeed(r)
+	a.acfunApplySpeed(r)
 }
 
 func (s *slot) pruneDanmaku(at, flightDur time.Duration) {

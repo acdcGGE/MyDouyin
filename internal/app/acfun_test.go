@@ -168,6 +168,34 @@ func (f *fakeAcfunService) Follow(_ context.Context, userID string, follow bool)
 	return nil
 }
 
+func (f *fakeAcfunService) SetLike(context.Context, string, bool) error { return nil }
+
+func (f *fakeAcfunService) SetFavorite(context.Context, string, bool) error { return nil }
+
+func (f *fakeAcfunService) ThrowBanana(context.Context, string, int) (int, error) { return 1, nil }
+
+func (f *fakeAcfunService) SendComment(context.Context, string, string) error { return nil }
+
+func (f *fakeAcfunService) SendLiveComment(context.Context, string, string) error { return nil }
+
+func (f *fakeAcfunService) SendDanmaku(context.Context, acfun.DanmakuPost) error { return nil }
+
+func (f *fakeAcfunService) LikeLive(context.Context, string, int) error { return nil }
+
+func (f *fakeAcfunService) LiveGifts(context.Context, string) ([]acfun.LiveGift, error) {
+	return nil, nil
+}
+
+func (f *fakeAcfunService) SendGift(context.Context, string, int64, int) error { return nil }
+
+func (f *fakeAcfunService) LiveProfile(context.Context, string) (acfun.LiveProfile, error) {
+	return acfun.LiveProfile{}, nil
+}
+
+func (f *fakeAcfunService) LiveCategory(context.Context, string) (string, error) {
+	return "", nil
+}
+
 func (f *fakeAcfunService) Related(_ context.Context, id string) ([]acfun.Video, error) {
 	return []acfun.Video{
 		{ID: "3001", Title: "推荐视频A", Author: "推荐作者", Views: "1.2万"},
@@ -600,7 +628,7 @@ func TestAcfunModeViewFlow(t *testing.T) {
 	if !tt.HasText("直播中") {
 		t.Fatalf("live player missing live label: %q", tt.Texts())
 	}
-	if !tt.HasText("直播弹幕") || !tt.HasText("等待弹幕…") {
+	if !tt.HasText("等待弹幕…") || !tt.HasText("弹幕内容") {
 		t.Fatalf("live danmaku rail missing: %q", tt.Texts())
 	}
 	if !d.player.danmaku.on {
