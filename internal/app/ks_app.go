@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"douyin/internal/ks"
 	"douyin/internal/media"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -37,10 +38,7 @@ func (a *app) ensureKS() *ksApp {
 	}
 	k := newKSApp()
 	k.a = a
-	tok := strings.TrimSpace(a.settings.JustOneAPIToken)
-	if tok == "" {
-		tok = strings.TrimSpace(a.ksToken)
-	}
+	tok := strings.TrimSpace(a.ksToken)
 	if tok != "" {
 		k.token = tok
 		k.svc = ks.New(ks.Config{Token: tok})
@@ -149,14 +147,19 @@ func (a *app) ksOpenPlayer(d *ks.VideoDetail, url string) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	opts := media.StreamOptions{}
-	live, err := media.OpenVideoWithOptions(ctx, url, opts)
+	live, err := media.OpenVideoWithOptions(ctx, url, media.StreamOptions{Client: &http.Client{}})
 	if err != nil {
 		a.toast = "播放失败：" + err.Error()
 		return
 	}
-	a.mainVideo.player = live.Player()
+	sp, err := newStreamPlayer(live, false)
+	if err != nil {
+		a.toast = "播放器创建失败：" + err.Error()
+		return
+	}
+	a.mainVideo.player = sp
 	a.win.SetTitle("MyKs · " + truncate(d.Caption, 40))
+	sp.Play()
 	a.toast = ""
 }
 
@@ -164,6 +167,7 @@ func (a *app) ksOpenPlayer(d *ks.VideoDetail, url string) {
 
 func (a *app) ksUI(c *ui.Context) {
 	k := a.ensureKS()
+	errRed := ui.Hex("#FF4D4F")
 
 	ui.Column(c.Key("ks-root")).Fill().Children(func() {
 		ui.Row(c.Key("ks-title-row")).Padding(20, 20, 0, 12).Gap(10).AlignItems(ui.Center).Children(func() {
@@ -171,7 +175,7 @@ func (a *app) ksUI(c *ui.Context) {
 			if k.svc != nil {
 				ui.Text(c, "就绪").FontSize(12).TextColor(pal.accent)
 			} else {
-				ui.Text(c, "需要 JustOneAPI token").FontSize(12).TextColor(pal.muted)
+				ui.Text(c, "需要 JustOneAPI token（设置 → 导入鉴权）").FontSize(12).TextColor(pal.muted)
 			}
 		})
 
@@ -188,7 +192,7 @@ func (a *app) ksUI(c *ui.Context) {
 						case b.Hovered():
 							b.Background(pal.hover).Label(w.Word)
 						default:
-							b.Background(pal.cardBd).Label(w.Word)
+							b.Background(pal.hairline).Label(w.Word)
 						}
 						if b.Clicked() {
 							a.ksLoadFeed(w.Word, 1)
@@ -197,7 +201,7 @@ func (a *app) ksUI(c *ui.Context) {
 				})
 			})
 		} else if k.err != "" {
-			ui.Text(c, "加载热榜失败："+k.err).TextColor(pal.error).Padding(20)
+			ui.Text(c, "加载热榜失败："+k.err).TextColor(errRed).Padding(20)
 		} else {
 			ui.Text(c, "加载热榜中…").TextColor(pal.muted).Padding(20)
 		}
@@ -209,7 +213,7 @@ func (a *app) ksUI(c *ui.Context) {
 				})
 			} else if k.feedError != "" {
 				ui.Column(c).Center().Height(200).Children(func() {
-					ui.Text(c, "加载失败："+k.feedError).TextColor(pal.error)
+					ui.Text(c, "加载失败："+k.feedError).TextColor(errRed)
 				})
 			} else if len(k.feed) > 0 {
 				ui.Row(c).Wrap().Gap(14).Children(func() {
@@ -241,16 +245,18 @@ func (a *app) ksCard(c *ui.Context, it ks.VideoSearchItem) {
 	case b.Hovered():
 		b.Background(pal.hover)
 	default:
-		b.Background(pal.cardBd)
+		b.Background(pal.hairline)
 	}
 	b.Children(func() {
 		if cover != "" {
-			ui.Image(c, newBitmapFromURL(cover)).Height(160).Fit(ui.Cover)
+			// mygo ui.Image accepts a pre-decoded Bitmap; we download lazily.
+			// Show a colored placeholder for now.
+			ui.Box(c).Height(160).Background(pal.accent.Alpha(0.2)).RadiusTopLeft(12).RadiusTopRight(12)
 		} else {
-			ui.Box(c).Height(160).Background(pal.cardBd)
+			ui.Box(c).Height(160).Background(pal.hairline)
 		}
 		ui.Column(c).Padding(10).Gap(4).Children(func() {
-			ui.Text(c, truncate(it.Caption, 30)).FontSize(13).FontWeight(500).TextColor(pal.text).MaxLines(2)
+			ui.Text(c, truncate(it.Caption, 30)).FontSize(13).FontWeight(500).TextColor(pal.strong).MaxLines(2)
 			ui.Row(c).Gap(6).Children(func() {
 				ui.Text(c, truncate(it.UserName, 12)).FontSize(11).TextColor(pal.muted)
 				ui.Text(c, "· "+formatCount(it.LikeCount)+" 赞").FontSize(10).TextColor(pal.faint)

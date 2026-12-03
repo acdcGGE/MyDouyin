@@ -91,6 +91,8 @@ func (a *app) view(c *ui.Context) {
 		a.mainVideo.off = !a.rrPlaying() || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.rrModalOpen() || a.picViewer.open
 	case modeTVBox:
 		a.mainVideo.off = !(a.tvPlaying() || a.tvLivePlaying()) || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.tvModalOpen() || a.picViewer.open
+	case modeKs:
+		a.mainVideo.off = !(a.mainVideo.player != nil) || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.picViewer.open
 	default:
 		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.dialogOpen || a.loginOpen && a.login.verify && a.web.v != nil
 	}
@@ -194,6 +196,10 @@ func (a *app) view(c *ui.Context) {
 		}
 		if a.mode == modeTVBox {
 			a.tvView(c)
+			return
+		}
+		if a.mode == modeKs {
+			a.ksUI(c)
 			return
 		}
 		if chat := a.liveChat; chat != nil && chat.view != nil {
