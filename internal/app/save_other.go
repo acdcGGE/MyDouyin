@@ -1,11 +1,16 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"douyin/internal/acfun"
 	"douyin/internal/dy"
 	"douyin/internal/hg"
 	"douyin/internal/media/mp4cenc"
@@ -239,6 +244,70 @@ func (a *app) hgDownload(hp *hgPlayer) {
 	}()
 }
 
+// --- AcFun ---
+
+// acfunDownload saves d's playing video to Downloads as a .ts file. AcFun
+// serves HLS, so the playlist is re-resolved for a fresh signed address and
+// its segments are joined.
+func (a *app) acfunDownload(d *acfunApp, dp *acfunPlayer) {
+	if d == nil || dp == nil {
+		return
+	}
+	dir, err := downloadsDir()
+	if err != nil {
+		a.toast = "下载失败：" + err.Error()
+		return
+	}
+	author := strings.TrimSpace(dp.video.Author)
+	if author == "" {
+		author = "AcFun"
+	}
+	name := strings.TrimSuffix(fileName("AcFun", dy.Video{Author: author, ID: dp.video.ID}), ".mp4") + ".ts"
+	dst := filepath.Join(dir, name)
+	id := "acfun-save:" + dst
+	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "解析下载地址…", Timeout: -1})
+
+	videoID := dp.video.ID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		play, err := d.svc.Play(ctx, videoID)
+		cancel()
+		if err == nil && strings.TrimSpace(play.URL) == "" {
+			err = errors.New("没有可下载的视频地址")
+		}
+		if err != nil {
+			a.post(func() {
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载失败：" + err.Error()})
+			})
+			return
+		}
+		a.post(func() {
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载中…", Timeout: -1})
+		})
+		headers := map[string]string{
+			"User-Agent": "Mozilla/5.0",
+			"Referer":    acfun.BaseURL + "/",
+		}
+		shown := ""
+		err = downloadHLS(http.DefaultClient, headers, play.URL, dst, func(done, total int64) {
+			t := downloadProgress(done, total)
+			if t != shown {
+				shown = t
+				a.post(func() {
+					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: t, Timeout: -1})
+				})
+			}
+		})
+		a.post(func() {
+			if err != nil {
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载失败：" + err.Error()})
+			} else {
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "已存到 下载/" + filepath.Base(dst)})
+			}
+		})
+	}()
+}
+
 // --- TvBox (tv) ---
 
 func (a *app) tvDownload(tp *tvPlayer) {
@@ -286,5 +355,3 @@ func (a *app) tvDownload(tp *tvPlayer) {
 		})
 	}()
 }
-
-

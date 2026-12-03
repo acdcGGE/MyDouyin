@@ -116,15 +116,42 @@ var tvboxLogo = func() *ui.Bitmap {
 	return b
 }()
 
-// ks_logo.png is the MyKs rounded-square badge at 128 pixels.
+// xifan_logo.png is the MyXifan rounded-square badge at 128 pixels.
 //
-//go:embed ks_logo.png
-var ksLogoPNG []byte
+//go:embed xifan_logo.png
+var xifanLogoPNG []byte
 
-// ksLogo is the MyKs (快手) mode icon, shown in the top-left brand switcher
-// and brand menu.
-var ksLogo = func() *ui.Bitmap {
-	b, err := ui.DecodeBitmap(ksLogoPNG)
+// xifanLogo is the MyXifan mode icon.
+var xifanLogo = func() *ui.Bitmap {
+	b, err := ui.DecodeBitmap(xifanLogoPNG)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}()
+
+// hema_logo.png is the MyHema rounded-square badge at 128 pixels.
+//
+//go:embed hema_logo.png
+var hemaLogoPNG []byte
+
+// hemaLogo is the MyHema mode icon.
+var hemaLogo = func() *ui.Bitmap {
+	b, err := ui.DecodeBitmap(hemaLogoPNG)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}()
+
+// acfun_logo.png is the MyAcFun rounded-square badge at 128 pixels.
+//
+//go:embed acfun_logo.png
+var acfunLogoPNG []byte
+
+// acfunLogo is the MyAcFun mode icon.
+var acfunLogo = func() *ui.Bitmap {
+	b, err := ui.DecodeBitmap(acfunLogoPNG)
 	if err != nil {
 		panic(err)
 	}

@@ -1397,6 +1397,10 @@ func rewriteM3U8(body string, base *url.URL, proxyAddr, token string) string {
 		if abs.Scheme != "http" && abs.Scheme != "https" {
 			return raw
 		}
+		// Some CDNs sign the playlist URL and expect the same signature on
+		// every relative segment; resolving a relative URI drops the query,
+		// which makes those segments 403. Carry it over within the CDN.
+		inheritBaseQuery(abs, base)
 		ext := urlExt(abs.String(), ".ts")
 		enc := base64.RawURLEncoding.EncodeToString([]byte(abs.String()))
 		return fmt.Sprintf("http://%s/s/%s/seg%s?u=%s", proxyAddr, token, ext, enc)
@@ -1427,6 +1431,16 @@ func rewriteM3U8(body string, base *url.URL, proxyAddr, token string) string {
 		}
 	}
 	return out.String()
+}
+
+// inheritBaseQuery copies the playlist URL's query onto a resolved relative
+// URL when both point at the same host and the child carries no query of its
+// own. Some CDNs sign the playlist and require the same signature on every
+// segment, so resolving a relative URI (which drops the query) would 403.
+func inheritBaseQuery(abs, base *url.URL) {
+	if abs.RawQuery == "" && base.RawQuery != "" && abs.Host == base.Host {
+		abs.RawQuery = base.RawQuery
+	}
 }
 
 // LoopbackAddr starts the loopback proxy if it is not running and returns

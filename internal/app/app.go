@@ -477,8 +477,9 @@ type app struct {
 	ytWeb         ytWeb
 	rr            *rrApp
 	tv            *tvApp
-	ks            *ksApp
-	ksToken       string
+	xf            *dramaApp
+	hm            *dramaApp
+	ac            *acfunApp
 
 	// MyTikTok's state (platform.go, tt_web.go).
 	tt                   *tiktok.Client
@@ -532,6 +533,8 @@ type app struct {
 	openExternalURL      func(rawURL string) error // test hook for external browser launches
 	newTVService         func(tvbox.Config) tvbox.Service
 	openTVStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native, vod bool) (players, error)
+	openDramaStream      func(ctx context.Context, rawURL string, opts media.StreamOptions, native, vod bool) (players, error)
+	openAcfunStream      func(ctx context.Context, rawURL string, opts media.StreamOptions, native, vod bool) (players, error)
 	launchExternalPlayer func(p tvbox.ExternalPlayer, url, title string, headers map[string]string) error // defaults to tvbox.LaunchExternalPlayer
 
 	web       web  // the app's Douyin page, which logs in and writes (web.go)
@@ -2040,6 +2043,14 @@ func (a *app) escape() {
 	}
 	if a.mode == modeTVBox {
 		a.tvEscape()
+		return
+	}
+	if a.mode == modeXifan || a.mode == modeHema {
+		a.dramaEscape(a.dramaFor(a.mode))
+		return
+	}
+	if a.mode == modeAcfun {
+		a.acfunEscape(a.ac)
 		return
 	}
 	if a.dmSettingsOpen {
@@ -3658,6 +3669,9 @@ func Run() error {
 			a.ytClose()
 			a.rrClose()
 			a.tvClose()
+			a.xfClose()
+			a.hmClose()
+			a.acfunClose(a.ac)
 			a.stopCompanion()
 			a.keepWatched()
 			if a.hub != nil {
@@ -3702,6 +3716,15 @@ func Run() error {
 		case modeTVBox:
 			a.ensureTV()
 			a.tvEnsureActiveLoaded()
+		case modeXifan:
+			a.ensureXifan()
+			a.dramaEnsureActiveLoaded()
+		case modeHema:
+			a.ensureHema()
+			a.dramaEnsureActiveLoaded()
+		case modeAcfun:
+			a.ensureAcfun()
+			a.acfunEnsureLoaded(a.ac)
 		case modeTikTok: // from Douyin's state, which it puts aside
 			a.mode = modeDouyin
 			a.switchMode(modeTikTok)

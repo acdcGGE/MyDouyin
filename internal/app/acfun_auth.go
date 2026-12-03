@@ -1,0 +1,486 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/acfun"
+)
+
+const (
+	acfunLoginURL            = "https://www.acfun.cn/login/"
+	acfunRequestTimeout      = 15 * time.Second
+	acfunWebLoginPoll        = 500 * time.Millisecond
+	acfunWebLoginMaxDuration = 5 * time.Minute
+)
+
+// acfunCookiesPath is where the AcFun session cookies are kept between
+// launches, "" without a configuration directory (as in a test).
+func acfunCookiesPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "Douyin", "acfun-cookies.json")
+}
+
+func acfunWebViewPageOptions() mygo.PageOptions {
+	opts := mygo.PageOptions{}
+	if runtime.GOOS == "darwin" {
+		opts.UserAgentSuffix = safariUA
+	}
+	return opts
+}
+
+// acfunLoadCookies restores a saved session once, then checks it in the
+// background for the account name.
+func (a *app) acfunLoadCookies(d *acfunApp) {
+	if d == nil || d.cookiesLoaded {
+		return
+	}
+	d.cookiesLoaded = true
+	auth, ok := d.svc.(acfun.AuthService)
+	if !ok {
+		return
+	}
+	path := acfunCookiesPath()
+	if path == "" {
+		return
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var cookies map[string]string
+	if json.Unmarshal(b, &cookies) != nil || len(cookies) == 0 {
+		return
+	}
+	auth.SetCookies(cookies)
+	d.signedIn = auth.LoggedIn()
+	if d.signedIn {
+		a.acfunFetchProfile(d)
+	}
+}
+
+func (a *app) acfunFetchProfile(d *acfunApp) {
+	auth, ok := d.svc.(acfun.AuthService)
+	if d == nil || !ok || !auth.LoggedIn() {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), acfunRequestTimeout)
+		acc, err := auth.Profile(ctx)
+		cancel()
+		if err != nil {
+			if strings.Contains(err.Error(), "HTTP 401") {
+				a.post(func() {
+					if a.ac == d {
+						a.acfunExpireSession(d)
+					}
+				})
+			}
+			return
+		}
+		a.post(func() {
+			if a.ac != d || !d.signedIn {
+				return
+			}
+			d.account = acc
+		})
+	}()
+}
+
+// acfunExpireSession drops a session the profile endpoint no longer accepts.
+func (a *app) acfunExpireSession(d *acfunApp) {
+	if d == nil {
+		return
+	}
+	if auth, ok := d.svc.(acfun.AuthService); ok {
+		auth.SetCookies(nil)
+	}
+	_ = a.acfunClearCookies()
+	d.signedIn = false
+	d.account = acfun.Account{}
+}
+
+func (a *app) acfunSaveCookies(cookies map[string]string) error {
+	path := acfunCookiesPath()
+	if path == "" {
+		return errors.New("没有可写的配置目录")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(cookies, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o600)
+}
+
+func (a *app) acfunClearCookies() error {
+	path := acfunCookiesPath()
+	if path == "" {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// acfunPurgeWebCookies drops AcFun's cookies from the shared WebView store so
+// a logout is not undone by the next login page read.
+func acfunPurgeWebCookies() {
+	list, err := mygo.Cookies.List(mygo.CookieFilter{})
+	if err != nil {
+		return
+	}
+	for _, ck := range list {
+		host := strings.TrimPrefix(ck.Domain, ".")
+		if host == "acfun.cn" || strings.HasSuffix(host, ".acfun.cn") {
+			_ = mygo.Cookies.Delete(ck)
+		}
+	}
+}
+
+// acfunOpenLogin shows the in-app AcFun login page.
+func (a *app) acfunOpenLogin(d *acfunApp) {
+	if d == nil {
+		return
+	}
+	if _, ok := d.svc.(acfun.AuthService); !ok {
+		a.toast = "AcFun 登录暂不可用"
+		return
+	}
+	d.accountOpen = false
+	a.acfunCloseLogin(d)
+	if a.win != nil {
+		acfunPurgeWebCookies()
+	}
+	d.loginOpen = true
+	d.webLoginStatus = "请在下方页面完成登录，成功后自动保存"
+	d.webLoginErr = ""
+	a.acfunStartWebLogin(d)
+}
+
+func (a *app) acfunStartWebLogin(d *acfunApp) {
+	if a.win == nil {
+		d.webLoginErr = "无法打开应用内登录页：窗口不可用"
+		return
+	}
+	v, err := a.win.NewWebView(mygo.WebViewOptions{
+		URL:  acfunLoginURL,
+		Page: acfunWebViewPageOptions(),
+	})
+	if err != nil {
+		d.webLoginErr = "无法打开应用内登录页：" + err.Error()
+		return
+	}
+	v.Page().SetAudioMuted(true)
+	_ = v.SetBackgroundColor(onOff(pal.dark, "#1b1c23", "#ffffff"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	d.webLogin = v
+	d.webLoginCancel = cancel
+	d.webLoginGen++
+	gen := d.webLoginGen
+	auth := d.svc.(acfun.AuthService)
+
+	go func() {
+		deadline := time.Now().Add(acfunWebLoginMaxDuration)
+		tk := time.NewTicker(acfunWebLoginPoll)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+			}
+			if v.IsDestroyed() || time.Now().After(deadline) {
+				return
+			}
+			list, err := mygo.Cookies.List(mygo.CookieFilter{})
+			if err != nil {
+				continue
+			}
+			cookies := map[string]string{}
+			for _, ck := range list {
+				host := strings.TrimPrefix(ck.Domain, ".")
+				if host == "acfun.cn" || strings.HasSuffix(host, ".acfun.cn") {
+					cookies[ck.Name] = ck.Value
+				}
+			}
+			if strings.TrimSpace(cookies["acPasstoken"]) == "" {
+				continue
+			}
+
+			a.post(func() {
+				if a.ac != d || d.webLoginGen != gen || !d.loginOpen {
+					return
+				}
+				d.webLoginSaving = true
+				d.webLoginErr = ""
+				d.webLoginStatus = "已检测到登录，正在校验账号…"
+			})
+
+			auth.SetCookies(cookies)
+			sctx, scancel := context.WithTimeout(ctx, acfunRequestTimeout)
+			acc, perr := auth.Profile(sctx)
+			scancel()
+			if ctx.Err() != nil {
+				return
+			}
+			a.post(func() {
+				if a.ac != d || d.webLoginGen != gen || !d.loginOpen {
+					return
+				}
+				if perr != nil {
+					acc = acfun.Account{Name: "AcFun 账号"}
+				}
+				a.acfunOnLogin(d, cookies, acc)
+			})
+			return
+		}
+	}()
+}
+
+func (a *app) acfunCloseLogin(d *acfunApp) {
+	if d == nil {
+		return
+	}
+	d.webLoginGen++
+	if d.webLoginCancel != nil {
+		d.webLoginCancel()
+		d.webLoginCancel = nil
+	}
+	if d.webLogin != nil {
+		d.webLogin.Destroy()
+		d.webLogin = nil
+	}
+	d.loginOpen = false
+	d.webLoginSaving = false
+	d.webLoginStatus = ""
+	d.webLoginErr = ""
+}
+
+// acfunOnLogin applies a collected session: save it, close the window and show
+// the account in the top-right pill.
+func (a *app) acfunOnLogin(d *acfunApp, cookies map[string]string, acc acfun.Account) {
+	if d == nil {
+		return
+	}
+	auth, ok := d.svc.(acfun.AuthService)
+	if !ok {
+		return
+	}
+	auth.SetCookies(cookies)
+	if err := a.acfunSaveCookies(cookies); err != nil {
+		a.toast = "已登录 AcFun，但保存 Cookie 失败：" + err.Error()
+	} else {
+		a.toast = "已登录 AcFun：" + acfunFirstNonEmpty(acc.Name, "账号")
+	}
+	d.signedIn = true
+	d.authChecked = true
+	d.account = acc
+	a.acfunCloseLogin(d)
+}
+
+func (a *app) acfunLogout(d *acfunApp) {
+	if d == nil || d.logoutBusy {
+		return
+	}
+	d.logoutBusy = true
+	if auth, ok := d.svc.(acfun.AuthService); ok {
+		auth.SetCookies(nil)
+	}
+	if a.win != nil {
+		acfunPurgeWebCookies()
+	}
+	err := a.acfunClearCookies()
+	d.logoutBusy = false
+	d.signedIn = false
+	d.account = acfun.Account{}
+	d.accountOpen = false
+	if err != nil {
+		a.toast = "退出 AcFun 失败：" + err.Error()
+		return
+	}
+	a.toast = "已退出 AcFun 账号"
+}
+
+// acfunAccountCapsule is the top-right 登录 pill, or the signed-in account's.
+func (a *app) acfunAccountCapsule(c *ui.Context, nameW float32) {
+	d := a.ac
+	if d == nil {
+		return
+	}
+	if _, ok := d.svc.(acfun.AuthService); !ok {
+		return
+	}
+	if d.signedIn {
+		name := acfunFirstNonEmpty(d.account.Name, "AcFun 账号")
+		btn := ui.ButtonBase(c.Key("acfun-account")).Height(32).Padding(0, 11, 0, 5).Gap(7).Radius(16).
+			AlignItems(ui.Center).FocusRing(false).Label(name)
+		on := d.accountOpen
+		btn.Background(onOff(on || btn.Hovered(), pal.pillHoverBg, pal.pillBg)).
+			Border(1, onOff(on, pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
+			a.acfunAvatar(c, d, name, 22)
+			ui.Text(c, name).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
+		})
+		if btn.Clicked() {
+			d.accountOpen = !d.accountOpen
+		}
+		return
+	}
+	btn := ui.ButtonBase(c.Key("acfun-login")).Height(32).PaddingX(12).Gap(6).Radius(16).
+		AlignItems(ui.Center).FocusRing(false).Label("登录")
+	btn.Background(onOff(btn.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder).Children(func() {
+		ui.Icon(c, iconUser).Size(14, 14).TextColor(pal.text)
+		ui.Text(c, "登录").FontSize(12.5).FontWeight(500).TextColor(pal.text)
+	})
+	if btn.Clicked() {
+		a.acfunOpenLogin(d)
+	}
+}
+
+func (a *app) acfunAvatar(c *ui.Context, d *acfunApp, name string, size float32) {
+	if d.img != nil && strings.TrimSpace(d.account.Avatar) != "" {
+		if bmp := d.img.getSized(d.account.Avatar, int(size)*2); bmp != nil {
+			ui.Image(c, bmp).Size(size, size).Radius(size / 2).Fit(ui.Cover)
+			return
+		}
+	}
+	initial := "A"
+	if r := []rune(name); len(r) > 0 {
+		initial = string(r[0])
+	}
+	ui.Box(c).Size(size, size).Radius(size / 2).Background(pal.accent.Alpha(0.16)).Center().Children(func() {
+		ui.Text(c, initial).FontSize(size * 0.48).FontWeight(700).TextColor(pal.accent).SingleLine()
+	})
+}
+
+func (a *app) acfunLoginDialog(c *ui.Context) {
+	d := a.ac
+	if a.mode != modeAcfun || d == nil || !d.loginOpen {
+		return
+	}
+	open := d.loginOpen
+	ui.DialogBase(c.Key("acfun-login-dialog"), &open, func(back, panel ui.Element) {
+		back.Background(ui.RGBA(0, 0, 0, 0.56))
+		w, h := c.Size()
+		panel.Width(min(880, w-48)).Height(min(640, h-48)).Radius(16).Clip().
+			Background(pal.popover).Border(1, pal.popoverBd).
+			Shadow(0, 20, 48, -12, pal.cardShadow).Label("登录 AcFun")
+		dlgTheme := *c.Theme()
+		dlgTheme.Background = pal.popover
+		ui.Themed(c, &dlgTheme).Fill().Background(ui.Transparent).Children(func() {
+			ui.Row(c.Key("acfun-weblogin-bar")).FillWidth().Height(52).PaddingX(16).Gap(10).AlignItems(ui.Center).Children(func() {
+				if acfunLogo != nil {
+					ui.Image(c, acfunLogo).Size(22, 22).Radius(6).Fit(ui.Cover)
+				}
+				ui.Text(c, "登录 AcFun").FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
+				status := d.webLoginStatus
+				statusColor := pal.muted
+				if d.webLoginErr != "" {
+					status = d.webLoginErr
+					statusColor = pal.accent
+				} else if status == "" {
+					status = "请在下方页面完成登录，成功后自动保存"
+				}
+				ui.Text(c, status).FontSize(12.5).TextColor(statusColor).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				if d.webLogin != nil && ui.Button(c.Key("acfun-weblogin-reload"), "刷新").Disabled(d.webLoginSaving).Clicked() {
+					d.webLoginErr = ""
+					d.webLogin.Page().Reload()
+				}
+				if iconButton(c.Key("acfun-weblogin-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
+					open = false
+				}
+			})
+			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+			if d.webLogin != nil {
+				ui.WebView(c.Key("acfun-web-login-view"), d.webLogin).Grow(1)
+			} else {
+				ui.Column(c).Grow(1).Center().Padding(24).Gap(10).Children(func() {
+					msg := acfunFirstNonEmpty(d.webLoginErr, "正在准备应用内登录页…")
+					ui.Text(c, msg).FontSize(13).TextColor(pal.muted).TextAlign(ui.Center).MaxLines(3)
+					if d.webLoginErr != "" {
+						if ui.Button(c.Key("acfun-weblogin-retry"), "重试").Clicked() {
+							a.acfunStartWebLogin(d)
+						}
+					}
+				})
+			}
+		})
+	})
+	if !open {
+		a.acfunCloseLogin(d)
+	}
+}
+
+func (a *app) acfunAccountDialog(c *ui.Context) {
+	d := a.ac
+	if a.mode != modeAcfun || d == nil || !d.accountOpen {
+		return
+	}
+	open := d.accountOpen
+	ui.DialogBase(c.Key("acfun-account-dialog"), &open, func(back, panel ui.Element) {
+		back.Background(ui.RGBA(0, 0, 0, 0.5))
+		panel.Width(360).Padding(22, 24).Gap(14).Radius(18).
+			AlignItems(ui.Center).Background(pal.popover).Border(1, pal.popoverBd).
+			Shadow(0, 20, 48, -12, pal.cardShadow).Label("AcFun 账号")
+		dlgTheme := *c.Theme()
+		dlgTheme.Background = pal.popover
+		ui.Themed(c, &dlgTheme).FillWidth().AlignItems(ui.Center).Gap(14).Background(ui.Transparent).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Children(func() {
+					if acfunLogo != nil {
+						ui.Image(c, acfunLogo).Size(22, 22).Radius(6).Fit(ui.Cover)
+					}
+					ui.Text(c, "AcFun 账号").FontSize(15.5).FontWeight(700).TextColor(pal.strong)
+				})
+				if iconButton(c.Key("acfun-account-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
+					open = false
+				}
+			})
+			name := acfunFirstNonEmpty(d.account.Name, "AcFun 账号")
+			a.acfunAvatar(c, d, name, 64)
+			ui.Text(c, name).FontSize(15).FontWeight(600).TextColor(pal.strong).SingleLine()
+			ui.Text(c, "已登录 AcFun").FontSize(12).TextColor(pal.muted).SingleLine()
+			ui.Row(c).Gap(10).Children(func() {
+				if ui.Button(c.Key("acfun-logout"), "退出登录").Disabled(d.logoutBusy).Clicked() {
+					a.acfunLogout(d)
+				}
+				if ui.Button(c.Key("acfun-account-done"), "完成").Clicked() {
+					open = false
+				}
+			})
+		})
+	})
+	if !open {
+		d.accountOpen = false
+	}
+}
+
+// acfunModalOpen reports whether one of AcFun's dialogs is up.
+func (a *app) acfunModalOpen() bool {
+	return a.mode == modeAcfun && a.ac != nil && (a.ac.loginOpen || a.ac.accountOpen)
+}
+
+func acfunFirstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" {
+			return v
+		}
+	}
+	return ""
+}

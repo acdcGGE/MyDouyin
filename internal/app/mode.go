@@ -29,7 +29,9 @@ const (
 	modeYouTube
 	modeRenren
 	modeTVBox
-	modeKs
+	modeXifan
+	modeHema
+	modeAcfun
 )
 
 func (m appMode) String() string {
@@ -46,8 +48,12 @@ func (m appMode) String() string {
 		return "renren"
 	case modeTVBox:
 		return "tvbox"
-	case modeKs:
-		return "kuaishou"
+	case modeXifan:
+		return "xifan"
+	case modeHema:
+		return "hema"
+	case modeAcfun:
+		return "acfun"
 	}
 	return "douyin"
 }
@@ -66,8 +72,12 @@ func parseAppMode(s string) appMode {
 		return modeRenren
 	case "tvbox", "tv", "mytv":
 		return modeTVBox
-	case "kuaishou", "ks", "快手":
-		return modeKs
+	case "xifan":
+		return modeXifan
+	case "hema", "hema剧场", "河马":
+		return modeHema
+	case "acfun", "a站", "ac":
+		return modeAcfun
 	}
 	return modeDouyin
 }
@@ -92,8 +102,12 @@ func (a *app) windowTitle() string {
 		return "MyRenren"
 	case modeTVBox:
 		return "MyTV"
-	case modeKs:
-		return "MyKs"
+	case modeXifan:
+		return "MyXifan"
+	case modeHema:
+		return "MyHema"
+	case modeAcfun:
+		return "MyAcFun"
 	}
 	return "MyDouyin"
 }
@@ -112,8 +126,12 @@ func (a *app) brandLogo() *ui.Bitmap {
 		return renrenLogo
 	case modeTVBox:
 		return tvboxLogo
-	case modeKs:
-		return ksLogo
+	case modeXifan:
+		return xifanLogo
+	case modeHema:
+		return hemaLogo
+	case modeAcfun:
+		return acfunLogo
 	}
 	return logo
 }
@@ -595,8 +613,12 @@ func (a *app) switchMode(next appMode) {
 		a.rrSuspend()
 	case a.mode == modeTVBox:
 		a.tvSuspend()
-	case a.mode == modeKs:
-		a.ksSuspend()
+	case a.mode == modeXifan:
+		a.dramaSuspend(a.xf)
+	case a.mode == modeHema:
+		a.dramaSuspend(a.hm)
+	case a.mode == modeAcfun:
+		a.acfunSuspend(a.ac)
 	}
 
 	if (a.mode == modeTikTok) != (next == modeTikTok) {
@@ -627,8 +649,15 @@ func (a *app) switchMode(next appMode) {
 	case modeTVBox:
 		a.ensureTV()
 		a.tvEnsureActiveLoaded()
-	case modeKs:
-		a.ensureKS()
+	case modeXifan:
+		a.ensureXifan()
+		a.dramaEnsureActiveLoaded()
+	case modeHema:
+		a.ensureHema()
+		a.dramaEnsureActiveLoaded()
+	case modeAcfun:
+		a.ensureAcfun()
+		a.acfunEnsureLoaded(a.ac)
 	case modeTikTok:
 		if a.win != nil && (!a.signedIn || a.me.ID == "") {
 			a.startTikTokLogin()
@@ -766,11 +795,25 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			hint:     onOff(runtime.GOOS == "darwin", "⌘7", "Ctrl+7"),
 		},
 		{
-			mode:     modeKs,
-			icon:     ksLogo,
-			title:    "MyKs",
-			subtitle: "快手短视频 · 热榜 · JustOneAPI",
+			mode:     modeXifan,
+			icon:     xifanLogo,
+			title:    "MyXifan",
+			subtitle: "西饭短剧 · 分类 · 免费观看",
 			hint:     onOff(runtime.GOOS == "darwin", "⌘8", "Ctrl+8"),
+		},
+		{
+			mode:     modeHema,
+			icon:     hemaLogo,
+			title:    "MyHema",
+			subtitle: "河马剧场 · 点众短剧 · 搜索",
+			hint:     onOff(runtime.GOOS == "darwin", "⌘9", "Ctrl+9"),
+		},
+		{
+			mode:     modeAcfun,
+			icon:     acfunLogo,
+			title:    "MyAcFun",
+			subtitle: "AcFun · 榜单 · 搜索 · 播放",
+			hint:     onOff(runtime.GOOS == "darwin", "⇧⌘A", "Ctrl+Shift+A"),
 		},
 	}
 

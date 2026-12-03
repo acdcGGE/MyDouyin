@@ -91,8 +91,10 @@ func (a *app) view(c *ui.Context) {
 		a.mainVideo.off = !a.rrPlaying() || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.rrModalOpen() || a.picViewer.open
 	case modeTVBox:
 		a.mainVideo.off = !(a.tvPlaying() || a.tvLivePlaying()) || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.tvModalOpen() || a.picViewer.open
-	case modeKs:
-		a.mainVideo.off = !(a.mainVideo.player != nil) || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.picViewer.open
+	case modeXifan, modeHema:
+		a.mainVideo.off = !a.dramaPlaying(a.dramaFor(a.mode)) || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.picViewer.open
+	case modeAcfun:
+		a.mainVideo.off = !a.acfunPlaying(a.ac) || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.acfunModalOpen() || a.picViewer.open
 	default:
 		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.dialogOpen || a.loginOpen && a.login.verify && a.web.v != nil
 	}
@@ -119,8 +121,11 @@ func (a *app) view(c *ui.Context) {
 	rrInputFocused := a.mode == modeRenren && a.rr != nil &&
 		(c.Focused(a.rr.searchBox) || c.Focused(a.rr.mobileBox) || c.Focused(a.rr.smsCodeBox))
 	tvInputFocused := a.mode == modeTVBox && a.tv != nil && a.tv.inputFocused(c)
-	modalOpen := a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.hubUI.open
-	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || ytSearchFocused || rrInputFocused || tvInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
+	drama := a.dramaFor(a.mode)
+	dramaInputFocused := drama != nil && c.Focused(drama.searchBox)
+	acfunInputFocused := a.mode == modeAcfun && a.ac != nil && c.Focused(a.ac.searchBox)
+	modalOpen := a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.acfunModalOpen() || a.hubUI.open
+	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || ytSearchFocused || rrInputFocused || tvInputFocused || dramaInputFocused || acfunInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
 	if !modalOpen && !textFocused {
 		c.OnShortcut(ui.Cmd, ui.Key1, func() { a.switchMode(modeDouyin) })
 		c.OnShortcut(ui.Cmd, ui.Key2, func() { a.switchMode(modeHongguo) })
@@ -129,7 +134,9 @@ func (a *app) view(c *ui.Context) {
 		c.OnShortcut(ui.Cmd, ui.Key5, func() { a.switchMode(modeYouTube) })
 		c.OnShortcut(ui.Cmd, ui.Key6, func() { a.switchMode(modeRenren) })
 		c.OnShortcut(ui.Cmd, ui.Key7, func() { a.switchMode(modeTVBox) })
-		c.OnShortcut(ui.Cmd, ui.Key8, func() { a.switchMode(modeKs) })
+		c.OnShortcut(ui.Cmd, ui.Key8, func() { a.switchMode(modeXifan) })
+		c.OnShortcut(ui.Cmd, ui.Key9, func() { a.switchMode(modeHema) })
+		c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyA, func() { a.switchMode(modeAcfun) })
 	}
 	if a.isShortVideo() && !giftOpen && !a.relations.open && !a.picViewer.open && !a.upd.dialogOpen && !liveInputFocused && !commentInputFocused {
 		letters := !modalOpen && !textFocused
@@ -151,6 +158,14 @@ func (a *app) view(c *ui.Context) {
 	if a.tvPlaying() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.tvStepEpisode(1) })
 		onArrow(c, ui.KeyUp, true, func() { a.tvStepEpisode(-1) })
+	}
+	if a.dramaPlaying(drama) && !modalOpen && !textFocused {
+		onArrow(c, ui.KeyDown, true, func() { a.dramaStep(drama, 1) })
+		onArrow(c, ui.KeyUp, true, func() { a.dramaStep(drama, -1) })
+	}
+	if a.acfunPlaying(a.ac) && !modalOpen && !textFocused {
+		onArrow(c, ui.KeyLeft, true, func() { a.acfunSkip(a.ac, -5*time.Second) })
+		onArrow(c, ui.KeyRight, true, func() { a.acfunSkip(a.ac, 5*time.Second) })
 	}
 	c.OnShortcut(0, ui.KeyEscape, a.escape)
 	c.OnShortcut(0, ui.KeyBack, a.escape) // a mouse's back button
@@ -199,8 +214,12 @@ func (a *app) view(c *ui.Context) {
 			a.tvView(c)
 			return
 		}
-		if a.mode == modeKs {
-			a.ksUI(c)
+		if a.mode == modeXifan || a.mode == modeHema {
+			a.dramaView(c, drama)
+			return
+		}
+		if a.mode == modeAcfun {
+			a.acfunView(c, a.ac)
 			return
 		}
 		if chat := a.liveChat; chat != nil && chat.view != nil {
@@ -377,6 +396,10 @@ func (a *app) view(c *ui.Context) {
 	if a.mode == modeRenren {
 		a.rrLoginDialog(c)
 		a.rrAccountDialog(c)
+	}
+	if a.mode == modeAcfun {
+		a.acfunLoginDialog(c)
+		a.acfunAccountDialog(c)
 	}
 	if a.mode == modeTVBox {
 		a.tvSiteMenu(c)

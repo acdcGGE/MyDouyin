@@ -21,10 +21,9 @@ const (
 	YouTube  Source = "youtube"
 	Renren   Source = "renren"
 	TVBox    Source = "tvbox"
-	Kuaishou Source = "kuaishou"
 )
 
-var allSources = []Source{Douyin, Hongguo, TikTok, Bili, YouTube, Renren, TVBox, Kuaishou}
+var allSources = []Source{Douyin, Hongguo, TikTok, Bili, YouTube, Renren, TVBox}
 
 // Sources is every mode the hub can list, in the order the UI shows them.
 func Sources() []Source { return append([]Source(nil), allSources...) }
@@ -44,8 +43,6 @@ func (s Source) Label() string {
 		return "人人视频"
 	case TVBox:
 		return "影视"
-	case Kuaishou:
-		return "快手"
 	}
 	return "抖音"
 }

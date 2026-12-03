@@ -120,7 +120,9 @@ func (s *hlsSplit) observe(text string, base *url.URL) {
 			if err != nil {
 				return
 			}
-			abs := base.ResolveReference(ref).String()
+			absURL := base.ResolveReference(ref)
+			inheritBaseQuery(absURL, base)
+			abs := absURL.String()
 			if urlExt(abs, ".ts") != ".ts" {
 				return
 			}

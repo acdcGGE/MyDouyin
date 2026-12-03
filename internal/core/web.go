@@ -12,8 +12,8 @@ import (
 
 // Each platform's page, where a script gets the site's signing.
 var webHome = map[string]string{
-	"douyin": "https://www.douyin.com/?recommend=1",
-	"tiktok": "https://www.tiktok.com/explore",
+	"douyin":   "https://www.douyin.com/?recommend=1",
+	"tiktok":   "https://www.tiktok.com/explore",
 }
 
 // Web is a Douyin or TikTok page (dy.Web) for platform: the paired

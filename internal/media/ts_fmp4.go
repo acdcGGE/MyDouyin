@@ -109,7 +109,7 @@ type tsDemuxResult struct {
 	sps []byte
 	pps []byte
 
-	aacCfg    *aacConfigInfo
+	aacCfg     *aacConfigInfo
 	videoSamps []tsVideoSample
 	audioSamps []tsAudioSample
 }
@@ -1332,9 +1332,9 @@ func buildEmptySampleTables(sampleEntry []byte) []byte {
 // holds boxes (its decoder configuration first; nil ones are left out).
 func buildVideoTrak(trackID, timescale uint32, fourCC string, width, height uint16, boxes ...[]byte) []byte {
 	var hvc1 bytes.Buffer
-	hvc1.Write(make([]byte, 6))                       // reserved
+	hvc1.Write(make([]byte, 6))                          // reserved
 	_ = binary.Write(&hvc1, binary.BigEndian, uint16(1)) // data_reference_index
-	hvc1.Write(make([]byte, 16))                      // pre_defined + reserved
+	hvc1.Write(make([]byte, 16))                         // pre_defined + reserved
 	_ = binary.Write(&hvc1, binary.BigEndian, width)
 	_ = binary.Write(&hvc1, binary.BigEndian, height)
 	_ = binary.Write(&hvc1, binary.BigEndian, uint32(0x00480000)) // horizresolution 72 dpi
@@ -1366,9 +1366,9 @@ func buildVideoTrak(trackID, timescale uint32, fourCC string, width, height uint
 
 func buildAudioTrak(trackID uint32, cfg *aacConfigInfo) []byte {
 	var mp4a bytes.Buffer
-	mp4a.Write(make([]byte, 6))                       // reserved
+	mp4a.Write(make([]byte, 6))                          // reserved
 	_ = binary.Write(&mp4a, binary.BigEndian, uint16(1)) // data_reference_index
-	mp4a.Write(make([]byte, 8))                       // reserved
+	mp4a.Write(make([]byte, 8))                          // reserved
 	_ = binary.Write(&mp4a, binary.BigEndian, cfg.channels)
 	_ = binary.Write(&mp4a, binary.BigEndian, uint16(16)) // samplesize
 	mp4a.Write(make([]byte, 4))                           // pre_defined + reserved
@@ -1477,6 +1477,7 @@ func firstMediaSegmentURL(body string, base *url.URL) string {
 			if abs.Scheme != "http" && abs.Scheme != "https" {
 				return ""
 			}
+			inheritBaseQuery(abs, base)
 			return abs.String()
 		}
 	}
@@ -1495,6 +1496,7 @@ func rewriteM3U8ToFMP4(body string, base *url.URL, proxyAddr, token string) stri
 		if abs.Scheme != "http" && abs.Scheme != "https" {
 			return raw
 		}
+		inheritBaseQuery(abs, base)
 		ext := urlExt(abs.String(), ".ts")
 		enc := base64.RawURLEncoding.EncodeToString([]byte(abs.String()))
 		return fmt.Sprintf("http://%s/s/%s/seg%s?u=%s", proxyAddr, token, ext, enc)
@@ -1552,6 +1554,7 @@ func rewriteM3U8ToFMP4(body string, base *url.URL, proxyAddr, token string) stri
 				out.WriteByte('\n')
 				continue
 			}
+			inheritBaseQuery(abs, base)
 			enc := base64.RawURLEncoding.EncodeToString([]byte(abs.String()))
 			fmt.Fprintf(&out, "http://%s/s/%s/seg.m4s?u=%s&seq=%d\n", proxyAddr, token, enc, seq)
 			seq++

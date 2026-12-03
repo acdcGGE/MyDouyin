@@ -59,8 +59,6 @@ func (a *app) currentHubSource() hub.Source {
 		return hub.Renren
 	case modeTVBox:
 		return hub.TVBox
-	case modeKs:
-		return hub.Kuaishou
 	}
 	return hub.Douyin
 }
