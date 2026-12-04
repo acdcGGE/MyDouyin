@@ -9,11 +9,13 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -481,7 +483,7 @@ func buildSyntheticFragmentedMP4(t *testing.T, key []byte, withSIDX bool, useSAI
 
 	makeVisualEntry := func(typ string, extra []byte) []byte {
 		body := make([]byte, 78+len(extra))
-		binary.BigEndian.PutUint16(body[6:8], 1)   // data_ref_idx
+		binary.BigEndian.PutUint16(body[6:8], 1) // data_ref_idx
 		binary.BigEndian.PutUint16(body[24:26], 160)
 		binary.BigEndian.PutUint16(body[26:28], 90)
 		copy(body[78:], extra)
@@ -654,11 +656,11 @@ func buildSyntheticFragmentedMP4(t *testing.T, key []byte, withSIDX bool, useSAI
 	var sidxBox []byte
 	if withSIDX {
 		var body bytes.Buffer
-		body.Write(binary.BigEndian.AppendUint32(nil, 1))     // reference_ID
-		body.Write(binary.BigEndian.AppendUint32(nil, 1000))  // timescale
-		body.Write(binary.BigEndian.AppendUint32(nil, 0))     // earliest_presentation_time
-		body.Write(binary.BigEndian.AppendUint32(nil, 0))     // first_offset
-		body.Write([]byte{0, 0, 0, 2})                        // reserved + reference_count = 2
+		body.Write(binary.BigEndian.AppendUint32(nil, 1))    // reference_ID
+		body.Write(binary.BigEndian.AppendUint32(nil, 1000)) // timescale
+		body.Write(binary.BigEndian.AppendUint32(nil, 0))    // earliest_presentation_time
+		body.Write(binary.BigEndian.AppendUint32(nil, 0))    // first_offset
+		body.Write([]byte{0, 0, 0, 2})                       // reserved + reference_count = 2
 		for _, sz := range []int{len(encF0), len(encF1)} {
 			body.Write(binary.BigEndian.AppendUint32(nil, uint32(sz)))
 			body.Write(binary.BigEndian.AppendUint32(nil, 1000)) // subsegment_duration
@@ -908,9 +910,17 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 
 	vOff := mdatDataStart
 	vEntries := make([]sencEntry, vSamples)
+	vps, _ := hex.DecodeString("40010c02ffff016000000300000300000300000300ba00008824416048")
+	at := (32 << 10) - int(vOff) - 10
+	levelByte := at + 4 + bytes.IndexByte(vps, 186)
 	for i := range vSamples {
 		sample := bytes.Repeat([]byte{byte(0x10 + i)}, vSize)
-		clearMdat.Write(sample)
+		// Put a repeated VPS across the proxy's first 32 KiB write boundary.
+		binary.BigEndian.PutUint32(sample, uint32(at-4))
+		binary.BigEndian.PutUint32(sample[at:], uint32(len(vps)))
+		copy(sample[at+4:], vps)
+		next := at + 4 + len(vps)
+		binary.BigEndian.PutUint32(sample[next:], uint32(len(sample)-next-4))
 		var iv [16]byte
 		binary.BigEndian.PutUint64(iv[0:8], uint64(0x11110000+i))
 		vEntries[i] = sencEntry{
@@ -923,6 +933,8 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 		enc := append([]byte(nil), sample...)
 		encryptSampleInPlace(block, enc, vEntries[i])
 		encMdat.Write(enc)
+		sample[levelByte] = 153
+		clearMdat.Write(sample)
 	}
 
 	aOff := mdatDataStart + uint64(clearMdat.Len())
@@ -1005,7 +1017,6 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 	}
 	// 红果's parameter sets (#52): 1080p HEVC that declares Level 6.2
 	// (0xba) in its hvcC, VPS and SPS. Served, it declares 5.1 (153).
-	vps, _ := hex.DecodeString("40010c02ffff016000000300000300000300000300ba00008824416048")
 	sps, _ := hex.DecodeString("420103016000000300000300000300000300ba0000a003c08010e596209105c9224413342111111111847f13872feffd7f367e5ffafe650f92feffd7f367e5ffafe3384020e6a020202080000003008000000f04")
 	pps, _ := hex.DecodeString("4401c1253c0ec9")
 	hvcC := func(level byte) []byte {
@@ -1058,20 +1069,30 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	diag := captureVideoDiag(t)
+	var diag lockedBuffer
+	wasOn := videoDiag.on.Swap(false)
+	t.Cleanup(func() { videoDiag.on.Store(wasOn) })
+	prev := log.Writer()
+	log.SetOutput(&diag)
+	t.Cleanup(func() { log.SetOutput(prev) })
 	proxyURL, rel, err := localProxy.registerOptions(context.Background(), srv.URL+"/big.mp4", StreamOptions{DecryptKey: key}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	localProxy.routeOf(proxyURL).logMFPlaybackFailure("video: Media Foundation could not play the video (error 4, 0xc00d36b4)")
-	rel()
-	if got := diag.String(); got != `MF playback failure: entry="hvc1" size=1080x1920 general_level_idc=186->153 rewrite=true decoder_input_subtype=unobserved (IMFMediaEngine) error=video: Media Foundation could not play the video (error 4, 0xc00d36b4)`+"\n" {
+	defer rel()
+	if got := diag.String(); !strings.HasSuffix(got, `MF playback failure: entry="hvc1" size=1080x1920 general_level_idc=186->153 rewrite=true decoder_input_subtype=unobserved (IMFMediaEngine) error=video: Media Foundation could not play the video (error 4, 0xc00d36b4)`+"\n") {
 		t.Fatalf("failure diagnostic = %q", got)
 	}
 	if got := bytesServed.Load(); got >= int64(encMP4.Len()/2) {
 		t.Fatalf("registration downloaded too much data: %d / %d bytes", got, encMP4.Len())
 	}
 
+	// Seek straight to the level byte past the cached probe, without the NAL header.
+	pos := int(vOff) + (vSamples-1)*vSize + levelByte
+	if code, got := httpGetRange(t, proxyURL, fmt.Sprintf("%d-%d", pos, pos)); code != http.StatusPartialContent || !bytes.Equal(got, []byte{153}) {
+		t.Fatalf("single-byte seek returned HTTP %d, body %x", code, got)
+	}
 	assertProxyDecryptMatches(t, encMP4.Bytes(), wantMP4.Bytes(), key)
 }
 

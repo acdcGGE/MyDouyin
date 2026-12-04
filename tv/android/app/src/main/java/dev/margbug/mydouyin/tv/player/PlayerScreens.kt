@@ -68,6 +68,7 @@ import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.Comment
 import dev.margbug.mydouyin.tv.core.InteractAction
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.PlayActions
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.TvSettings
 import dev.margbug.mydouyin.tv.remote.LongPhase
@@ -421,13 +422,14 @@ fun ShortFeedScreen(vm: AppViewModel, state: RemoteState.ShortFeed) {
         val portrait = aspect <= 1f
         val stageW = if (portrait) minOf(maxHeight * aspect, maxWidth - SIDE_PANEL * 2) else minOf(maxHeight * aspect, maxWidth)
         val stageH = stageW / aspect
-        val docked = state.phase == ShortPhase.ACTION_DOCK && session != null
+        val docked = state.phase == ShortPhase.ACTION_DOCK
+        val buttons = remember(session?.actions, cleanScreen) { shortFeedButtons(session?.actions, cleanScreen) }
         val drawer = state.phase == ShortPhase.SIDE_DRAWER && session != null
         // The info panel shows on a key, an episode change or a pause, and leaves after 4s of play.
         val chrome = rememberChromeVisible(vm, pinned = docked || drawer)
         val panelShown = drawer || (chrome && !cleanScreen)
-        val dock: @Composable () -> Unit = { if (docked) ActionDock(vm, session, cleanScreen) { cleanScreen = !cleanScreen } }
-        val panel: @Composable () -> Unit = { if (drawer) SideDrawer(vm, session) else InfoPanel(vm, session) }
+        val dock: @Composable () -> Unit = { if (docked) ActionDock(vm, buttons) { cleanScreen = !cleanScreen } }
+        val panel: @Composable () -> Unit = { if (drawer) SideDrawer(vm, session) else InfoPanel(vm, session, buttons) }
         val stage: @Composable (Modifier) -> Unit = { modifier ->
             Box(modifier) {
                 PlayerSurface(pb, Modifier.fillMaxSize())
@@ -493,7 +495,7 @@ private fun FadingPanel(shown: Boolean, modifier: Modifier, content: @Composable
 }
 
 @Composable
-private fun InfoPanel(vm: AppViewModel, s: PlaySession?) {
+private fun InfoPanel(vm: AppViewModel, s: PlaySession?, buttons: List<DockButton>) {
     val card = vm.shortQueue?.current
     Column(Modifier.fillMaxHeight(), verticalArrangement = Arrangement.Bottom) {
         val author = s?.author?.ifEmpty { null } ?: card?.author.orEmpty()
@@ -514,7 +516,7 @@ private fun InfoPanel(vm: AppViewModel, s: PlaySession?) {
                 s?.source == Mode.TIKTOK -> "双语文案"
                 else -> "评论"
             })
-            KeyHint("← / 菜单", "点赞 收藏 关注 清屏")
+            KeyHint("← / 菜单", buttons.joinToString(" ") { it.label })
         }
     }
 }
@@ -593,14 +595,37 @@ private fun CommentRow(c: Comment, modifier: Modifier) {
     }
 }
 
+private data class DockButton(
+    val label: String,
+    val action: InteractAction? = null,
+    val icon: String? = null,
+    val selected: Boolean = false,
+    val text: String = label,
+)
+
+private fun shortFeedButtons(actions: PlayActions?, clean: Boolean) = buildList {
+    if (actions?.canLike == true) {
+        val text = if (actions.likeCount > 0) "点赞 ${actions.likeCount}" else "点赞"
+        add(DockButton("点赞", InteractAction.LIKE, "♥", actions.liked, text))
+    }
+    if (actions?.canCollect == true) add(DockButton("收藏", InteractAction.COLLECT, "★", actions.collected))
+    if (actions?.canFollow == true) add(DockButton("关注", InteractAction.FOLLOW, "+", actions.followed))
+    add(DockButton(if (clean) "显示信息" else "清屏"))
+}
+
 @Composable
-private fun ActionDock(vm: AppViewModel, s: PlaySession, clean: Boolean, toggleClean: () -> Unit) {
+private fun ActionDock(vm: AppViewModel, buttons: List<DockButton>, toggleClean: () -> Unit) {
     val first = remember { FocusRequester() }
     Column(Modifier.padding(end = 24.dp).width(160.dp).focusRestorer(first), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        PillButton("点赞 ${s.actions.likeCount.takeIf { it > 0 } ?: ""}", { vm.interact(InteractAction.LIKE) }, Modifier.fillMaxWidth().focusRequester(first), leading = "♥", selected = s.actions.liked)
-        if (s.actions.canCollect) PillButton("收藏", { vm.interact(InteractAction.COLLECT) }, Modifier.fillMaxWidth(), leading = "★", selected = s.actions.collected)
-        if (s.actions.canFollow) PillButton("关注", { vm.interact(InteractAction.FOLLOW) }, Modifier.fillMaxWidth(), leading = "+", selected = s.actions.followed)
-        PillButton(if (clean) "显示信息" else "清屏", toggleClean, Modifier.fillMaxWidth())
+        buttons.forEachIndexed { index, button ->
+            PillButton(
+                button.text,
+                { if (button.action == null) toggleClean() else vm.interact(button.action) },
+                if (index == 0) Modifier.fillMaxWidth().focusRequester(first) else Modifier.fillMaxWidth(),
+                leading = button.icon,
+                selected = button.selected,
+            )
+        }
     }
     LaunchedEffect(Unit) {
         withFrameNanos { }

@@ -69,24 +69,20 @@ func openProxiedVideo(ctx context.Context, original string, release func(), vod 
 			return nil, err
 		}
 		if l != nil {
-			if VideoDiag() {
-				l.diagRoute = route
-			}
+			l.diagRoute = route
 			return l, nil
 		}
 	}
 	vp, err := openVideoURL(original)
 	if err != nil {
-		if VideoDiag() && route != nil {
+		if route != nil {
 			route.logMFPlaybackFailure(strings.ReplaceAll(err.Error(), original, "<proxy>"))
 		}
 		release()
 		return nil, err
 	}
 	l := newLive(vp, release, vod, opts)
-	if VideoDiag() {
-		l.diagRoute = route
-	}
+	l.diagRoute = route
 	if route != nil && route.split != nil {
 		l.split = &splitAudio{split: route.split, base: base + "audio.ts"}
 	}
