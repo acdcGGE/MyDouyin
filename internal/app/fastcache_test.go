@@ -18,6 +18,7 @@ import (
 )
 
 func TestOrbitFastCacheSavesUnseenRingAndRestoresInstantly(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	orbitPage := &page{title: "精选", grid: true}
 	for i := range 16 {
@@ -61,6 +62,7 @@ func TestOrbitFastCacheSavesUnseenRingAndRestoresInstantly(t *testing.T) {
 }
 
 func TestHGDiscoverStaleWhileRevalidateCache(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// Seed disk cache as a previous session would.
@@ -136,6 +138,7 @@ func TestHGDiscoverStaleWhileRevalidateCache(t *testing.T) {
 }
 
 func TestHGDiscoverStaleCacheKeptOnRefreshError(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeJSONAtomic(filepath.Join(dir, "hg-discover.json"), hgDiscoverSnapshot{
 		SavedAt: time.Now(),
@@ -191,6 +194,7 @@ func waitCoverFile(t testing.TB, path string) {
 }
 
 func TestImagesDiskCoverCacheAndPrune(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var buf bytes.Buffer
 	_ = png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 120, 120)))

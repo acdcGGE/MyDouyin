@@ -15,6 +15,7 @@ import (
 )
 
 func TestFollowFromVideoRailAndProfileHeaderSyncsState(t *testing.T) {
+	t.Parallel()
 	type call struct {
 		uid, secUID string
 		on          bool
@@ -218,6 +219,7 @@ func TestRecommendedLiveShowsHostFollowStatus(t *testing.T) {
 }
 
 func TestDouyinUnfollowAfterOpeningFollowingVideo(t *testing.T) {
+	t.Parallel()
 	c, _ := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/aweme/v1/web/user/following/list/":
@@ -323,6 +325,7 @@ func TestDouyinUnfollowAfterOpeningFollowingVideo(t *testing.T) {
 }
 
 func TestFollowAndProfileLiveEntrances(t *testing.T) {
+	t.Parallel()
 	const owner = `{"id_str":"42","sec_uid":"sec-anchor","nickname":"主播甲","web_rid":"9001"}`
 	const stream = "https://example.test/live.m3u8"
 	var ended atomic.Bool
@@ -427,6 +430,7 @@ func TestFollowAndProfileLiveEntrances(t *testing.T) {
 }
 
 func TestSelfProfileHasNoFollowButton(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{
 		pages:    []*page{stub("推荐", 1)},
 		signedIn: true,

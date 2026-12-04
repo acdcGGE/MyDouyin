@@ -217,6 +217,7 @@ func BenchmarkViewFrames(b *testing.B) {
 }
 
 func TestImageRetentionInGridAndComments(t *testing.T) {
+	t.Parallel()
 	coverJPEG := makeJPEG(1280, 720)
 	avatarJPEG := makeJPEG(100, 100)
 	done := make(chan func(), 4096)

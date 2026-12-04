@@ -21,37 +21,37 @@ import (
 type stubYTService struct {
 	mu sync.Mutex
 
-	homeFn       func(ctx context.Context, cont string) (yt.FeedPage, error)
-	topicFn      func(ctx context.Context, channelID, cont string) (yt.FeedPage, error)
-	subsFn       func(ctx context.Context, cont string) (yt.FeedPage, error)
-	libraryFn    func(ctx context.Context, browseID, cont string) (yt.FeedPage, error)
-	ownersFn     func(items []yt.Video)
-	searchFn     func(ctx context.Context, query, cont string) (yt.FeedPage, error)
+	homeFn        func(ctx context.Context, cont string) (yt.FeedPage, error)
+	topicFn       func(ctx context.Context, channelID, cont string) (yt.FeedPage, error)
+	subsFn        func(ctx context.Context, cont string) (yt.FeedPage, error)
+	libraryFn     func(ctx context.Context, browseID, cont string) (yt.FeedPage, error)
+	ownersFn      func(items []yt.Video)
+	searchFn      func(ctx context.Context, query, cont string) (yt.FeedPage, error)
 	suggestFn     func(ctx context.Context, query string) ([]string, error)
 	watchFn       func(ctx context.Context, videoID string) (*yt.WatchSession, error)
 	watchDetailFn func(ctx context.Context, videoID, channelID string, needPage bool) (yt.VideoDetail, error)
 	fetchTextFn   func(ctx context.Context, rawURL string) (string, error)
 	commentsFn    func(ctx context.Context, token string) (yt.CommentPage, error)
-	channelFn    func(ctx context.Context, channelID, cont string) (yt.ChannelInfo, error)
-	fetchSubFn   func(ctx context.Context, track yt.SubtitleTrack) ([]yt.SubtitleCue, error)
-	transSubFn   func(ctx context.Context, cues []yt.SubtitleCue, targetLang string) ([]yt.SubtitleCue, error)
-	setLikedFn   func(ctx context.Context, videoID string, like bool) error
-	setSubFn     func(ctx context.Context, channelID string, sub bool) error
-	watchLatFn   func(ctx context.Context, videoID string) error
-	startLoginFn func(ctx context.Context) (yt.DeviceAuthCode, error)
-	pollLoginFn  func(ctx context.Context, deviceCode string) (yt.DeviceAuthPollResult, error)
-	logoutFn     func() error
-	accountFn    func(ctx context.Context) (yt.Account, error)
+	channelFn     func(ctx context.Context, channelID, cont string) (yt.ChannelInfo, error)
+	fetchSubFn    func(ctx context.Context, track yt.SubtitleTrack) ([]yt.SubtitleCue, error)
+	transSubFn    func(ctx context.Context, cues []yt.SubtitleCue, targetLang string) ([]yt.SubtitleCue, error)
+	setLikedFn    func(ctx context.Context, videoID string, like bool) error
+	setSubFn      func(ctx context.Context, channelID string, sub bool) error
+	watchLatFn    func(ctx context.Context, videoID string) error
+	startLoginFn  func(ctx context.Context) (yt.DeviceAuthCode, error)
+	pollLoginFn   func(ctx context.Context, deviceCode string) (yt.DeviceAuthPollResult, error)
+	logoutFn      func() error
+	accountFn     func(ctx context.Context) (yt.Account, error)
 
-	hasSession   bool
-	fastReady    bool
-	mediaClient  *http.Client
-	account      yt.Account
-	proxies      []string
-	likedCalls   int
-	subCalls     int
-	signedJSURL  string
-	signedSTS    int
+	hasSession  bool
+	fastReady   bool
+	mediaClient *http.Client
+	account     yt.Account
+	proxies     []string
+	likedCalls  int
+	subCalls    int
+	signedJSURL string
+	signedSTS   int
 }
 
 func (s *stubYTService) Home(ctx context.Context, cont string) (yt.FeedPage, error) {
@@ -312,7 +312,7 @@ func (s *stubYTService) MediaClient() *http.Client {
 func (s *stubYTService) MediaHeaders() map[string]string {
 	return map[string]string{"Origin": "https://www.youtube.com"}
 }
-func (s *stubYTService) Image(context.Context, string) ([]byte, error)     { return nil, nil }
+func (s *stubYTService) Image(context.Context, string) ([]byte, error) { return nil, nil }
 func (s *stubYTService) FetchText(ctx context.Context, rawURL string) (string, error) {
 	s.mu.Lock()
 	fn := s.fetchTextFn
@@ -355,6 +355,7 @@ func waitYTPost(t *testing.T, a *app, tt *ui.Tester, cond func() bool) {
 }
 
 func TestYTModeSwitchLazyInitAndPersistence(t *testing.T) {
+	t.Parallel()
 	initCalls := 0
 	svc := &stubYTService{
 		homeFn: func(context.Context, string) (yt.FeedPage, error) {
@@ -422,6 +423,7 @@ func TestYTModeSwitchLazyInitAndPersistence(t *testing.T) {
 }
 
 func TestYTDisplayRejectsHDRAndResumesWithSDR(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("reproduces the macOS native display error and YouTube format selection")
 	}
@@ -498,6 +500,7 @@ func TestYTDisplayRejectsHDRAndResumesWithSDR(t *testing.T) {
 }
 
 func TestYTDirectVideoURLOpensSABRPlayerWithSubtitlesAndChapters(t *testing.T) {
+	t.Parallel()
 	opened := &biliOpenedPlayers{}
 	svc := &stubYTService{
 		watchFn: func(_ context.Context, videoID string) (*yt.WatchSession, error) {
@@ -657,6 +660,7 @@ func TestYTDirectVideoURLOpensSABRPlayerWithSubtitlesAndChapters(t *testing.T) {
 }
 
 func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
+	t.Parallel()
 	var pollCount int
 	var openedMu sync.Mutex
 	var openedURL string
@@ -751,6 +755,7 @@ func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
 }
 
 func TestYTPlayerSignerAndIIFEHelpers(t *testing.T) {
+	t.Parallel()
 	sample := `var _yt_player={};(function(g){var window=this;function helper(x){return x}
 Kza=function(a,b="",c=""){a=new g.Kz(a,!0);a.set("alr","yes");return a};function other(){return 1}})(_yt_player);`
 	if got, err := findYTPlayerSigner(sample); err != nil || got != (ytPlayerSigner{name: "Kza"}) {
@@ -778,6 +783,7 @@ foo(){g.B[54]=1;g.B[55]=513383;b=Vr("");g.B[54]=6790049}`
 // TestYTLiveIntegration runs live end-to-end checks against real YouTube over
 // the configured/system overseas proxy when YT_LIVE=1 is set.
 func TestYTLiveIntegration(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("YT_LIVE") != "1" {
 		t.Skip("set YT_LIVE=1 to run live YouTube integration test")
 	}
@@ -879,6 +885,7 @@ func TestYTLiveIntegration(t *testing.T) {
 }
 
 func TestYTWatchBelowStageScrollAndStageHeight(t *testing.T) {
+	t.Parallel()
 	var lyrics strings.Builder
 	lyrics.WriteString("Film Noir out now\n\nLyrics:\n")
 	for i := 1; i <= 50; i++ {
@@ -998,6 +1005,7 @@ func TestYTWatchBelowStageScrollAndStageHeight(t *testing.T) {
 // Clicking the progress bar seeks: its handler once asked a stale element for
 // its bounds, which panicked, so every click and drag was dropped.
 func TestYTProgressBarClickSeeks(t *testing.T) {
+	t.Parallel()
 	var fp *fakeHGVideoPlayer
 	svc := &stubYTService{
 		watchFn: func(_ context.Context, videoID string) (*yt.WatchSession, error) {
@@ -1044,6 +1052,7 @@ func TestYTProgressBarClickSeeks(t *testing.T) {
 // A signed-in home comes from the TV client, which names a video's author but
 // sends no avatar: the cards show first and take their avatars after.
 func TestYTHomeCardsTakeAvatarsAfterShowing(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	svc := &stubYTService{
 		homeFn: func(context.Context, string) (yt.FeedPage, error) {
@@ -1078,6 +1087,7 @@ func TestYTHomeCardsTakeAvatarsAfterShowing(t *testing.T) {
 // YouTube's bot check of a flagged proxy exit offers the web sign-in that
 // passes it; other refusals do not.
 func TestYTSignInRefusalOffersVerify(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		ws     yt.WatchSession
@@ -1116,6 +1126,7 @@ func TestYTSignInRefusalOffersVerify(t *testing.T) {
 // A seek that waits for its data shows a spinner until the video plays on;
 // a video waiting for its first picture shows none (its cover shows).
 func TestYTSeekShowsSpinnerUntilVideoPlaysOn(t *testing.T) {
+	t.Parallel()
 	var fp *fakeHGVideoPlayer
 	svc := &stubYTService{
 		watchFn: func(_ context.Context, videoID string) (*yt.WatchSession, error) {
@@ -1175,6 +1186,7 @@ func TestYTSeekShowsSpinnerUntilVideoPlaysOn(t *testing.T) {
 }
 
 func TestYTWatchStartsStreamBeforeDetailArrives(t *testing.T) {
+	t.Parallel()
 	releaseDetail := make(chan struct{})
 	svc := &stubYTService{
 		watchFn: func(_ context.Context, videoID string) (*yt.WatchSession, error) {
@@ -1238,6 +1250,7 @@ func TestYTWatchStartsStreamBeforeDetailArrives(t *testing.T) {
 }
 
 func TestYTWebJSCacheSigningSeedAndIdlePolicy(t *testing.T) {
+	t.Parallel()
 	cacheDir := t.TempDir()
 	var fetches int
 	svc := &stubYTService{
@@ -1303,6 +1316,7 @@ func TestYTWebJSCacheSigningSeedAndIdlePolicy(t *testing.T) {
 }
 
 func TestYTHoverPrefetchDebouncesConsumesOnceAndPreconnects(t *testing.T) {
+	t.Parallel()
 	var watchCalls int
 	var preconnectHits int
 	var mu sync.Mutex

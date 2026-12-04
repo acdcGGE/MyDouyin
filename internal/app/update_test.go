@@ -12,6 +12,7 @@ import (
 // progress in both dialog and pill, allows retry on failure, and can be
 // dismissed with 稍后再说.
 func TestUpdatePillAndDialog(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
 	tt := newTester(a)
 	pump := func(what string) {

@@ -16,6 +16,7 @@ import (
 )
 
 func TestCollectFolderHover(t *testing.T) {
+	t.Parallel()
 	p := stub("推荐", 2)
 	p.list[0].v.ID, p.list[1].v.ID = "71", "72"
 	a := withRoots(&app{pages: []*page{p}, c: &dy.Client{}, paused: true})
@@ -53,6 +54,10 @@ func TestCollectFolderHover(t *testing.T) {
 }
 
 func TestCollectIntoFolder(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("skipping slow playback/wall-clock test in short mode")
+	}
 	for _, tc := range []struct {
 		name, moveReply, wantToast string
 		alreadySaved               bool
@@ -124,6 +129,7 @@ func TestCollectIntoFolder(t *testing.T) {
 }
 
 func TestNewCollectFolder(t *testing.T) {
+	t.Parallel()
 	p := stub("推荐", 1)
 	p.list[0].v.ID = "71"
 	client := &dy.Client{}

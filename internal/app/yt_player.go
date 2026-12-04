@@ -1841,12 +1841,13 @@ func (a *app) ytStagePopovers(c *ui.Context, yp *ytPlayer) bool {
 			if sl.Changed() {
 				a.setVolume(vol, vol <= 0.001)
 			}
+			accent := pal.accent
 			sl.Draw(func(p *ui.Painter, r ui.Rect) {
 				left, right := r.X+knob/2, r.X+r.W-knob/2
 				y := r.Y + (r.H-track)/2
 				x := left + (right-left)*float32(vol)
 				p.Fill(ui.Rect{X: left - track/2, Y: y, W: right - left + track, H: track}, ui.RGBA(255, 255, 255, 0.22), track/2)
-				p.Fill(ui.Rect{X: left - track/2, Y: y, W: x - left + track/2, H: track}, pal.accent, track/2)
+				p.Fill(ui.Rect{X: left - track/2, Y: y, W: x - left + track/2, H: track}, accent, track/2)
 				p.Fill(ui.Rect{X: x - knob/2, Y: r.Y + (r.H-knob)/2, W: knob, H: knob}, white, knob/2)
 			})
 		})

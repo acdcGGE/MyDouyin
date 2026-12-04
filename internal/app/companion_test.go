@@ -53,6 +53,7 @@ func TestCompanionServiceServesAPairedTV(t *testing.T) {
 }
 
 func TestTVSendToLivingRoomEpisode(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                                string
 		count, epIdx, wantNumber, wantIndex int

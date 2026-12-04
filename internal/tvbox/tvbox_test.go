@@ -59,6 +59,7 @@ const sampleConfig = `{
 }`
 
 func TestLoadConfigDecoding(t *testing.T) {
+	t.Parallel()
 	plainJSON := `{"sites":[{"key":"a","name":"A","type":1,"api":"https://a.example/api"}]}`
 	encPayload := encrypt2423(t, plainJSON, "tvboxkey", "abcdefghij123")
 	mux := http.NewServeMux()
@@ -201,6 +202,7 @@ func TestLoadConfigDecoding(t *testing.T) {
 
 // alist-tvbox style T4 server.
 func TestT4Actions(t *testing.T) {
+	t.Parallel()
 	var lastExt atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -308,6 +310,7 @@ func TestT4Actions(t *testing.T) {
 }
 
 func TestCMSJSONAndXML(t *testing.T) {
+	t.Parallel()
 	var picCalls atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/json", func(w http.ResponseWriter, r *http.Request) {
@@ -394,6 +397,10 @@ func TestCMSJSONAndXML(t *testing.T) {
 }
 
 func TestSearchSitesMixed(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow timeout test in short mode")
+	}
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/ok":
@@ -424,6 +431,7 @@ func TestSearchSitesMixed(t *testing.T) {
 }
 
 func TestLoadLive(t *testing.T) {
+	t.Parallel()
 	m3u := "#EXTM3U x-tvg-url=\"https://epg\"\n" +
 		"#EXTINF:-1 tvg-name=\"CCTV1\" tvg-logo=\"https://l/1.png\" group-title=\"央视\",CCTV-1 综合\n" +
 		"#EXTVLCOPT:http-user-agent=AptvPlayer\n#EXTVLCOPT:http-referrer=https://ref/\nhttp://a/1.m3u8\n" +
@@ -479,6 +487,7 @@ func TestLoadLive(t *testing.T) {
 }
 
 func TestSubtitles(t *testing.T) {
+	t.Parallel()
 	srt := "\ufeff1\r\n00:00:01,000 --> 00:00:03,500\r\n<i>Hello</i> <font color=\"red\">world</font>\r\n\r\n2\r\n00:00:03,000 --> 00:00:05,000\r\n第二行\r\n"
 	cues := ParseSubtitle([]byte(srt), "a.srt")
 	if len(cues) != 2 || cues[0].Text != "Hello world" || cues[0].End != 3500*time.Millisecond {
@@ -510,6 +519,7 @@ func TestSubtitles(t *testing.T) {
 }
 
 func TestStorePersistence(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s := NewStore(dir)
 	sub, st, err := s.AddSubscription("", "https://box.example/tv.json")
@@ -575,6 +585,7 @@ func TestStorePersistence(t *testing.T) {
 }
 
 func TestExternalPlayers(t *testing.T) {
+	t.Parallel()
 	hdr := map[string]string{"User-Agent": "UA", "Referer": "https://r/", "Cookie": "c=1"}
 	cases := []struct {
 		p    ExternalPlayer
@@ -623,6 +634,7 @@ func TestExternalPlayers(t *testing.T) {
 }
 
 func TestStripJSONComments(t *testing.T) {
+	t.Parallel()
 	in := `{"a":"http://x/*y*/", // c
 "b":"q\"//", /* z */ "c":1}`
 	var m map[string]any
@@ -682,6 +694,7 @@ func TestProxyBypassLocalAndLAN(t *testing.T) {
 }
 
 func TestLocalPathWindowsFileURI(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		want string

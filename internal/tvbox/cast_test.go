@@ -160,6 +160,7 @@ func fakeRenderer(t *testing.T, fail bool) (*httptest.Server, func() []soapReque
 }
 
 func TestCastPlayAndStop(t *testing.T) {
+	t.Parallel()
 	srv, requests := fakeRenderer(t, false)
 	dev := CastDevice{Name: "TV", ControlURL: srv.URL + "/av", ServiceType: avTransportService}
 	mediaURL := "http://192.168.1.5:8080/s/tok/stream.m3u8?a=1&b=<2>"
@@ -205,6 +206,7 @@ func TestCastPlayAndStop(t *testing.T) {
 }
 
 func TestCastPlayReportsUPnPError(t *testing.T) {
+	t.Parallel()
 	srv, requests := fakeRenderer(t, true)
 	dev := CastDevice{Name: "TV", ControlURL: srv.URL + "/av"} // no service type: AVTransport:1
 	err := CastPlay(context.Background(), dev, "http://h/a.flv", "x")

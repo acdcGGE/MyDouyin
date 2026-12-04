@@ -36,6 +36,7 @@ const baseQuery = "device_platform=webapp&aid=6383&channel=channel_pc_web&pc_cli
 type Client struct {
 	http         *http.Client
 	signer       *sign.Signer
+	configDir    string
 	login        atomic.Pointer[login] // the cookies, which the app's page renews as it writes
 	cookieSaveMu sync.Mutex
 	savedCookies []byte       // last JSON written to cookies.json, to skip unchanged writes
@@ -635,13 +636,21 @@ type Mix struct {
 
 // New loads the cookies the login step saved; without them the client is anonymous.
 func New() (*Client, error) {
+	dir, err := defaultConfigDir()
+	if err != nil {
+		return nil, err
+	}
 	tr := &http.Transport{}
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
 		tr = dt.Clone()
 	}
+	return NewAt(dir, tr)
+}
+
+func NewAt(configDir string, tr *http.Transport) (*Client, error) {
 	tr.MaxIdleConns = 32
 	tr.MaxIdleConnsPerHost = 16
-	c := &Client{http: &http.Client{Timeout: 60 * time.Second, Transport: tr}, signer: sign.New(ua)}
+	c := &Client{http: &http.Client{Timeout: 60 * time.Second, Transport: tr}, signer: sign.New(ua), configDir: configDir}
 	err := c.ReloadCookies()
 	if errors.Is(err, os.ErrNotExist) {
 		return c, c.anonymous()
@@ -649,18 +658,33 @@ func New() (*Client, error) {
 	return c, err
 }
 
-// cookieFile is where the login's cookies are kept, as the app's page has them.
-func cookieFile() (string, error) {
+func defaultConfigDir() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "Douyin", "cookies.json"), nil
+	return filepath.Join(dir, "Douyin"), nil
+}
+
+// cookieFile is where the login's cookies are kept, as the app's page has them.
+func cookieFile() (string, error) {
+	dir, err := defaultConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "cookies.json"), nil
+}
+
+func (c *Client) cookieFilePath() (string, error) {
+	if c.configDir != "" {
+		return filepath.Join(c.configDir, "cookies.json"), nil
+	}
+	return cookieFile()
 }
 
 // ReloadCookies reads the login's cookies again, as SaveCookies leaves them.
 func (c *Client) ReloadCookies() error {
-	path, err := cookieFile()
+	path, err := c.cookieFilePath()
 	if err != nil {
 		return err
 	}
@@ -1800,7 +1824,7 @@ func (c *Client) Replies(videoID, commentID string) Pager[Comment] {
 				}
 				break
 			}
-			h, err := guardHeaders(path, c.now())
+			h, err := c.guardHeaders(path, c.now())
 			if err == nil {
 				if b, err = c.call("GET", path, q, "", h); err != nil {
 					return nil, false, err

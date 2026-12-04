@@ -218,6 +218,7 @@ func newHGPlayerTestEnv(t *testing.T, svc *playerStubHGService, dur time.Duratio
 }
 
 func TestHGPlayerEncryptedStreamDecryptKeyAndStart(t *testing.T) {
+	t.Parallel()
 	const keyHex = "00112233445566778899aabbccddeeff"
 	wantKey, err := hex.DecodeString(keyHex)
 	if err != nil {
@@ -275,6 +276,7 @@ func TestHGPlayerEncryptedStreamDecryptKeyAndStart(t *testing.T) {
 }
 
 func TestHGPlayerDrawerSwitchCheckpointsAndClosesOutgoing(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 			return hg.Playback{
@@ -342,6 +344,7 @@ func TestHGPlayerDrawerSwitchCheckpointsAndClosesOutgoing(t *testing.T) {
 }
 
 func TestHGPlayerPrefetchAt75PercentAndCacheReuse(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 			return hg.Playback{
@@ -413,6 +416,7 @@ func TestHGPlayerPrefetchAt75PercentAndCacheReuse(t *testing.T) {
 }
 
 func TestHGDetailPreResolvesTargetEpisodeAndCachesDetail(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{
 		stubHGService: stubHGService{
 			getSeriesFn: func(_ context.Context, id string) (hg.Series, error) {
@@ -474,6 +478,7 @@ func TestHGDetailPreResolvesTargetEpisodeAndCachesDetail(t *testing.T) {
 }
 
 func TestHGPlayerEOFAutoNextAndFinalEpisodeToast(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 			return hg.Playback{
@@ -545,6 +550,7 @@ func TestHGPlayerEOFAutoNextAndFinalEpisodeToast(t *testing.T) {
 }
 
 func TestHGPlayerExpiredPrefetchAndFailedOpenReResolves(t *testing.T) {
+	t.Parallel()
 	var rmu sync.Mutex
 	ep1Attempt := 0
 	svc := &playerStubHGService{
@@ -632,6 +638,7 @@ func TestHGPlayerExpiredPrefetchAndFailedOpenReResolves(t *testing.T) {
 }
 
 func TestHGPlayerModeSwitchSuspendsReleasesAndResumes(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 			return hg.Playback{
@@ -700,6 +707,7 @@ func TestHGPlayerModeSwitchSuspendsReleasesAndResumes(t *testing.T) {
 }
 
 func TestHGPlayerDashDualTrackBridgesToMediaDASH(t *testing.T) {
+	t.Parallel()
 	const keyHex = "00112233445566778899aabbccddeeff"
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
@@ -786,6 +794,7 @@ func TestHGPlayerDashDualTrackBridgesToMediaDASH(t *testing.T) {
 }
 
 func TestHGPlayerDanmakuRenderAndToggle(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 			return hg.Playback{
@@ -842,6 +851,7 @@ func TestHGPlayerDanmakuRenderAndToggle(t *testing.T) {
 }
 
 func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 			return hg.Playback{
@@ -958,6 +968,7 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 }
 
 func TestHGTrackOneClickResumeFetchesEpisodesAndPlays(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{
 		stubHGService: stubHGService{
 			episodesFn: func(_ context.Context, seriesID string) ([]hg.Episode, error) {
@@ -1006,6 +1017,7 @@ func TestHGTrackOneClickResumeFetchesEpisodesAndPlays(t *testing.T) {
 }
 
 func TestHGPlayerDanmakuDrawerTabAndClickToSeek(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 			return hg.Playback{
@@ -1067,6 +1079,7 @@ func TestHGPlayerDanmakuDrawerTabAndClickToSeek(t *testing.T) {
 }
 
 func TestHGPlayerRendersDouyinAndHongguoEmojiAliases(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 			return hg.Playback{
@@ -1120,6 +1133,7 @@ func TestHGPlayerRendersDouyinAndHongguoEmojiAliases(t *testing.T) {
 }
 
 func TestHGPlayerCommentsDrawerAndReplyThreads(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{
 		stubHGService: stubHGService{
 			epCommentsFn: func(_ context.Context, seriesID, epID, cursor string) (hg.CommentPage, error) {
@@ -1265,6 +1279,7 @@ func TestHGPlayerCommentsDrawerAndReplyThreads(t *testing.T) {
 }
 
 func TestHGPlayerListEpisodesErrorDoesNotLoopLoading(t *testing.T) {
+	t.Parallel()
 	var epCalls atomic.Int32
 	svc := &playerStubHGService{
 		stubHGService: stubHGService{
@@ -1303,6 +1318,7 @@ func TestHGPlayerListEpisodesErrorDoesNotLoopLoading(t *testing.T) {
 }
 
 func TestHGPlayerUpcomingSeasonKeepsPlaybackAndEmptySeriesShowsNotice(t *testing.T) {
+	t.Parallel()
 	var epCalls atomic.Int32
 	svc := &playerStubHGService{
 		stubHGService: stubHGService{
@@ -1389,6 +1405,7 @@ func TestHGPlayerUpcomingSeasonKeepsPlaybackAndEmptySeriesShowsNotice(t *testing
 }
 
 func TestLiveHongguoCENCPlayback(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("HG_LIVE_PLAYBACK") == "" {
 		t.Skip("set HG_LIVE_PLAYBACK=1 to run live Hongguo CENC playback test")
 	}
@@ -1432,6 +1449,7 @@ func TestLiveHongguoCENCPlayback(t *testing.T) {
 }
 
 func TestHGPlayerForwardsServiceMediaClientToStreamOptions(t *testing.T) {
+	t.Parallel()
 	wantClient := &http.Client{}
 	svc := &playerStubHGService{
 		stubHGService: stubHGService{mediaClient: wantClient},
@@ -1471,6 +1489,7 @@ func TestHGPlayerForwardsServiceMediaClientToStreamOptions(t *testing.T) {
 }
 
 func TestHGInvalidMediaTypeTriesNextRendition(t *testing.T) {
+	t.Parallel()
 	for _, audio := range []string{"", "https://cdn.example/audio.mp4"} {
 		t.Run(onOff(audio == "", "MP4", "DASH"), func(t *testing.T) {
 			var resolves atomic.Int32
@@ -1513,6 +1532,7 @@ func TestHGInvalidMediaTypeTriesNextRendition(t *testing.T) {
 }
 
 func TestHGPlayerFallsBackToSourceReaderOnWindows(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "windows" {
 		t.Skip("Source Reader is a Windows playback path")
 	}
@@ -1575,6 +1595,7 @@ func TestHGPlayerFallsBackToSourceReaderOnWindows(t *testing.T) {
 }
 
 func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *testing.T) {
+	t.Parallel()
 	var resolves atomic.Int32
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
@@ -1739,6 +1760,7 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 // the bar keeps the episode buttons and 选集, gives up the rest, and stays
 // inside the window; the episodes, opened, float over the video.
 func TestHGPlayerNarrowTheaterBar(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 			return hg.Playback{EpisodeID: epID, Duration: 90 * time.Second, ExpiresAt: time.Now().Add(10 * time.Minute),
@@ -1783,6 +1805,7 @@ func TestHGPlayerNarrowTheaterBar(t *testing.T) {
 }
 
 func TestPlanFit(t *testing.T) {
+	t.Parallel()
 	const tall, taller, wide = 9.0 / 16, 9.0 / 20, 16.0 / 9
 	screen := [2]float32{1920, 1080}
 	for _, tc := range []struct {
@@ -1825,6 +1848,7 @@ func TestPlanFit(t *testing.T) {
 // end up over the picture, and once the window fits, the button goes and the
 // bar keeps its buttons inside the stage.
 func TestHGTheaterFitWindow(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 			return hg.Playback{EpisodeID: epID, Duration: 90 * time.Second, ExpiresAt: time.Now().Add(10 * time.Minute),

@@ -15,6 +15,7 @@ import (
 )
 
 func TestVideoSheetKeepsReboundFullscreen(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	previous := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	previous.loadSettings(file)
@@ -53,6 +54,7 @@ func TestVideoSheetKeepsReboundFullscreen(t *testing.T) {
 // switch, and are written once changed, as the bar's changes are; the next
 // launch reads them back.
 func TestSettings(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
@@ -115,6 +117,7 @@ func TestSettings(t *testing.T) {
 // ⌘⇧] makes the window see-through for watching over other work (#15),
 // pinning it, up to 70%; ⌘⇧[ takes it back; the next launch has it again.
 func TestSeeThroughKeys(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
@@ -143,6 +146,7 @@ func TestSeeThroughKeys(t *testing.T) {
 // The pin button's context menu picks a 透明度 and pins the window; 不透明
 // takes it back. The settings' slider sets it without pinning.
 func TestSeeThroughMenuAndSlider(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
@@ -218,6 +222,7 @@ func flushTestSettings(t *testing.T, a *app) {
 // Changing only the bar's playback speed must save it for the next launch,
 // including returning to normal speed after choosing 2x.
 func TestPlaybackSpeedSettings(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := &app{}
 	a.loadSettings(file)
@@ -235,6 +240,7 @@ func TestPlaybackSpeedSettings(t *testing.T) {
 // 调速步进 is chosen in 设置 → 播放 and kept for the next launch; a speed the
 // keys set between the presets shows in 全局倍速 as it is.
 func TestSpeedStepSetting(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
@@ -276,6 +282,7 @@ func TestSpeedStepSetting(t *testing.T) {
 // without closing 设置. Only the changed keys are saved, read back on the next
 // launch, until 恢复默认.
 func TestKeyBindingSettings(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	if err := os.WriteFile(file, []byte(`{"keyBindings":{"fullscreen":"Bogus+H","theater":"T","gone":"K"}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -407,6 +414,7 @@ func TestKeyBindingSettings(t *testing.T) {
 // Existing settings without a speed stay at 1x; invalid values cannot reach
 // the audio/video players, and any other speed is kept within 0.25x to 4x.
 func TestLoadPlaybackSpeed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		json string
@@ -448,6 +456,7 @@ func TestLoadPlaybackSpeed(t *testing.T) {
 // Logged out, the dock and the settings offer the login; logged in, the
 // settings name the account and offer to log out, and the dock does not.
 func TestLoginEntries(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, c: &dy.Client{}})
 	tt := newTester(a)
 	tt.Frame()
@@ -480,6 +489,7 @@ func TestLoginEntries(t *testing.T) {
 // The login shows natively: the code's place and how the scan goes, a way
 // out, and no page of Douyin's.
 func TestLoginPanel(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, c: &dy.Client{}})
 	a.loginOpen, a.login = true, login{status: "已扫码，请在手机上确认登录"}
 	tt := newTester(a)
@@ -499,6 +509,7 @@ func TestLoginPanel(t *testing.T) {
 // Settings dropdown popups must paint an opaque panel background even though
 // the window theme leaves Background transparent for the native video layer.
 func TestSettingsSelectPopupBackgroundOpaque(t *testing.T) {
+	t.Parallel()
 	for _, theme := range []string{"dark", "light"} {
 		t.Run(theme, func(t *testing.T) {
 			a := withRoots(&app{pages: []*page{stub("推荐", 1)}, settingsOpen: true})
@@ -541,6 +552,7 @@ func TestSettingsSelectPopupBackgroundOpaque(t *testing.T) {
 
 // In 红果 the account page is 红果's, not the Douyin login behind it.
 func TestHongguoSettingsAccount(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, c: &dy.Client{}, mode: modeHongguo})
 	tt := newTester(a)
 	a.openSettings(settingsAccount)

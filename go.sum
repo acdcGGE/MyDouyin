@@ -41,6 +41,8 @@ github.com/klauspost/compress v1.18.7 h1:aUyZsS4kH3QTKurYhAOwAHxllVPnOthb3vPfnF1
 github.com/klauspost/compress v1.18.7/go.mod h1:cwPg85FWrGar70rWktvGQj8/hthj3wpl0PGDogxkrSQ=
 github.com/margbug01/mygo v0.11.2-0.20261204065321-4c87bfa606d8 h1:oRmSpaY/xT7Ni9aaOzFC1OvS233Xk95Y/FitLbCVhvs=
 github.com/margbug01/mygo v0.11.2-0.20261204065321-4c87bfa606d8/go.mod h1:iAc9i/Bl2Xfjb76Xia5pMHmUC/rbtmjrYuN666m7ueQ=
+github.com/margbug01/mygo v0.11.2-0.20261204082055-4ccffb1c040b h1:UqRfTTSQqZ6InUBz7J/aUPhkzMfAlbF9KA8ZR0UuX/Y=
+github.com/margbug01/mygo v0.11.2-0.20261204082055-4ccffb1c040b/go.mod h1:iAc9i/Bl2Xfjb76Xia5pMHmUC/rbtmjrYuN666m7ueQ=
 github.com/margbug01/openhongguo v0.4.2-0.20261203031615-37a904767800 h1:dyMhAdre77doTaFpjOyLIDBG6Jhc1z9UTVA8dxs3n7U=
 github.com/margbug01/openhongguo v0.4.2-0.20261203031615-37a904767800/go.mod h1:nAautkNEOVC2f+F67eexbxvLWZcquy7rW5RkOCauA3s=
 github.com/mewkiz/flac v1.0.14 h1:hyRGAM8NCKznoPmIi9zz2jyO+nfmxY2ErqBnHZ+gxh4=

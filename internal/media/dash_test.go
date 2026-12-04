@@ -264,6 +264,7 @@ func buildSynthDASHFiles() (videoFile, audioFile []byte, vInitR, vIdxR, aInitR, 
 }
 
 func TestParseSIDXInitAndMPEGTSMux(t *testing.T) {
+	t.Parallel()
 	vFile, aFile, vInitR, vIdxR, aInitR, aIdxR := buildSynthDASHFiles()
 
 	vi0, vi1, ok := ParseByteRange(vInitR)
@@ -356,6 +357,7 @@ func TestParseSIDXInitAndMPEGTSMux(t *testing.T) {
 }
 
 func TestDASHProxyHLSv7AndMPEGTSFailover(t *testing.T) {
+	t.Parallel()
 	vFile, aFile, vInitR, vIdxR, aInitR, aIdxR := buildSynthDASHFiles()
 	var failCalls atomic.Int32
 
@@ -628,6 +630,7 @@ func TestDASHProxyHLSv7AndMPEGTSFailover(t *testing.T) {
 }
 
 func TestStreamProxyMPDBridge(t *testing.T) {
+	t.Parallel()
 	vFile, aFile, vInitRange, vIndexRange, aInitRange, aIndexRange := buildSynthDASHFiles()
 
 	var srv *httptest.Server
@@ -861,6 +864,7 @@ func hlsByteRanges(t *testing.T, m3u8 string) (initRange [2]int64, segs [][2]int
 }
 
 func TestDASHFindsRangesInShortFile(t *testing.T) {
+	t.Parallel()
 	vFile, aFile, vInitR, _, _, _ := buildSynthDASHFiles()
 	cdn := newDASHTestCDN(t, map[string][]byte{"/v.m4s": vFile, "/a.m4s": aFile})
 	base := registerTestDASH(t, cdn, &DASHSource{
@@ -904,6 +908,7 @@ func TestDASHFindsRangesInShortFile(t *testing.T) {
 }
 
 func TestDASHRejectsBadDecryptKey(t *testing.T) {
+	t.Parallel()
 	cdn := newDASHTestCDN(t, nil)
 	proxy := &streamProxy{routes: map[string]*proxyRoute{}, client: cdn.Client()}
 	for _, src := range []*DASHSource{
@@ -956,6 +961,7 @@ func TestDASHCENCLevelDiagnostic(t *testing.T) {
 }
 
 func TestDASHDecryptsCENCTracks(t *testing.T) {
+	t.Parallel()
 	key := []byte("0123456789abcdef")
 	video, audio := buildHongguoLikeDASH(t, key)
 	cdn := newDASHTestCDN(t, map[string][]byte{"/v.m4s": video.enc, "/a.m4s": audio.enc})
@@ -1065,6 +1071,7 @@ func TestDASHDecryptsCENCTracks(t *testing.T) {
 // The HLS CODECS of a track declared by a bare name comes from its init
 // segment for Dolby Vision, AV1, (E-)AC-3 and FLAC as for AVC, HEVC and AAC.
 func TestDASHCodecStringsFromInit(t *testing.T) {
+	t.Parallel()
 	visual := func(typ string, kids ...[]byte) []byte {
 		body := make([]byte, 78)
 		binary.BigEndian.PutUint16(body[6:8], 1)
@@ -1129,6 +1136,7 @@ func TestDASHCodecStringsFromInit(t *testing.T) {
 // The Windows muxed fMP4 bridge refuses, when the stream opens, an audio track
 // other than AAC, rather than playing the video silent.
 func TestDASHMuxedBridgeRefusesNonAACAudio(t *testing.T) {
+	t.Parallel()
 	vFile, _, vInitR, vIdxR, _, _ := buildSynthDASHFiles()
 	audioFile := func(entry []byte) []byte {
 		init := makeSynthInit(2, 1024, 48000, 0, entry)
@@ -1302,6 +1310,7 @@ func parseMuxedFragment(t *testing.T, frag []byte, vScale, aScale uint32) parsed
 }
 
 func TestBuildDASHMuxedInitRenamesHEV1ToHVC1WithoutMutatingInput(t *testing.T) {
+	t.Parallel()
 	vInit := makeSynthInit(1, 512, 16000, 0, synthHVC1Entry("hev1", nil))
 	vInitCopy := bytes.Clone(vInit)
 	aInit := makeSynthAudioInit(48000, 0)

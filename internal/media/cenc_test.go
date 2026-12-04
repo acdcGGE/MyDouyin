@@ -792,6 +792,7 @@ func assertProxyDecryptMatches(t *testing.T, encMP4, wantMP4, key []byte) {
 }
 
 func TestCENCProgressiveVariants(t *testing.T) {
+	t.Parallel()
 	key := []byte("0123456789abcdef")
 	cases := []struct {
 		name string
@@ -811,6 +812,7 @@ func TestCENCProgressiveVariants(t *testing.T) {
 }
 
 func TestCENCFragmentedMP4(t *testing.T) {
+	t.Parallel()
 	key := []byte("fedcba9876543210")
 	cases := []struct {
 		name       string
@@ -868,6 +870,7 @@ func TestCENCFragmentedMP4(t *testing.T) {
 }
 
 func TestCENCValidationErrors(t *testing.T) {
+	t.Parallel()
 	key := []byte("0123456789abcdef")
 
 	// Invalid key lengths must fail immediately.
@@ -1120,6 +1123,10 @@ func (w *countingResponseWriter) Write(p []byte) (int, error) {
 }
 
 func TestCENCAVFoundationPlayback(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("AVFoundation playback test runs on macOS")
 	}

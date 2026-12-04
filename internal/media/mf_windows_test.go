@@ -14,6 +14,7 @@ import (
 )
 
 func TestWindowsMFOpenAndDecodeSilentMP4(t *testing.T) {
+	t.Parallel()
 	path, err := filepath.Abs("../../testdata/silent.mp4")
 	if err != nil {
 		t.Fatal(err)
@@ -80,6 +81,7 @@ func TestWindowsSourceReaderPlaybackSeeksAndCleansUp(t *testing.T) {
 }
 
 func TestWindowsMFLiveStreamWithHeaders(t *testing.T) {
+	t.Parallel()
 	path, err := filepath.Abs("../../testdata/silent.mp4")
 	if err != nil {
 		t.Fatal(err)
@@ -124,6 +126,7 @@ func TestWindowsMFLiveStreamWithHeaders(t *testing.T) {
 // A cancel closes the stream from a goroutine of its own while the one that
 // opened it may still set it up: what it calls after Close does nothing.
 func TestWindowsLiveCallsAfterCloseDoNothing(t *testing.T) {
+	t.Parallel()
 	path, err := filepath.Abs("../../testdata/silent.mp4")
 	if err != nil {
 		t.Fatal(err)
@@ -148,6 +151,7 @@ func TestWindowsLiveCallsAfterCloseDoNothing(t *testing.T) {
 
 // Opening waits for the stream's first answer only as long as ctx lets it.
 func TestWindowsOpenVideoStopsWithItsContext(t *testing.T) {
+	t.Parallel()
 	stalled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 	}))

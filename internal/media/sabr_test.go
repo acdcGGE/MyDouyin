@@ -53,6 +53,7 @@ func buildSABRFormatInitMetaPart(videoID string, itag, endSeg int, totalMs int64
 }
 
 func TestSABRWireAndUMPRoundTrip(t *testing.T) {
+	t.Parallel()
 	// Test all 5 UMP varint width classes.
 	values := []uint64{0, 1, 127, 128, 16383, 16384, 2097151, 2097152, 268435455, 268435456, 1_000_000_000}
 	for _, want := range values {
@@ -163,6 +164,7 @@ func extractPoTokenFromReq(body []byte) []byte {
 }
 
 func TestSABRProxyFMP4AndSeek(t *testing.T) {
+	t.Parallel()
 	vInit, aInit, vSegs, aSegs := makeSynthSABRMedia()
 	var edgeCalls atomic.Int32
 	var srv *httptest.Server
@@ -271,6 +273,7 @@ func TestSABRProxyFMP4AndSeek(t *testing.T) {
 // The player starts on the first segments of the opening answer while the
 // rest of it is still on its way.
 func TestSABRPlaysBeforeTheOpeningAnswerEnds(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows serves H.264/HEVC SABR through its MPEG-TS bridge; this test targets split fMP4")
 	}
@@ -354,6 +357,7 @@ func TestSABRPlaysBeforeTheOpeningAnswerEnds(t *testing.T) {
 }
 
 func TestSABRSeekBatchSurvivesCallerCancellation(t *testing.T) {
+	t.Parallel()
 	batchStarted, sendAudio, batchStopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -463,6 +467,7 @@ func BenchmarkSABRBatchFirstSegment(b *testing.B) {
 }
 
 func TestSABRProxyMPEGTS(t *testing.T) {
+	t.Parallel()
 	vInit, aInit, vSegs, aSegs := makeSynthSABRMedia()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var parts []umpPart
@@ -521,6 +526,7 @@ func TestSABRProxyMPEGTS(t *testing.T) {
 }
 
 func TestSABRProtectionRefreshPoToken(t *testing.T) {
+	t.Parallel()
 	vInit, aInit, vSegs, aSegs := makeSynthSABRMedia()
 	var minted atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -604,6 +610,7 @@ func extractActiveContextsFromReq(body []byte) (active map[int][]byte, unsent []
 }
 
 func TestSABRMultiHopRedirectsPackedPolicyAndBackoff(t *testing.T) {
+	t.Parallel()
 	// Simulates a realistic 5-hop YouTube SABR bootstrap (> old sabrMaxRedirects=3):
 	// hop 0: redirect edge1 -> edge2
 	// hop 1: redirect edge2 -> edge3 (with a new n= solved via OnSolveN)
@@ -706,6 +713,7 @@ func TestSABRMultiHopRedirectsPackedPolicyAndBackoff(t *testing.T) {
 }
 
 func TestSABRRedirectLoopRecoversViaReload(t *testing.T) {
+	t.Parallel()
 	vInit, aInit, vSegs, aSegs := makeSynthSABRMedia()
 	var reloads atomic.Int32
 	var srv *httptest.Server
@@ -760,6 +768,7 @@ func TestSABRRedirectLoopRecoversViaReload(t *testing.T) {
 }
 
 func TestSABRNextFallbackURL(t *testing.T) {
+	t.Parallel()
 	in := "https://rr5---sn-ogul7nez.googlevideo.com/videoplayback?fvip=3&mn=sn-ogul7nez%2Csn-oj3pm5-53&rn=1"
 	got, ok := sabrNextFallbackURL(in)
 	if !ok {
@@ -774,6 +783,7 @@ func TestSABRNextFallbackURL(t *testing.T) {
 }
 
 func TestSABRLiveSegmentsMakeAnOpenPlaylist(t *testing.T) {
+	t.Parallel()
 	box := func(typ string, payload int) []byte {
 		b := make([]byte, 8+payload)
 		b[3] = byte(8 + payload)
@@ -820,6 +830,10 @@ func newSABRFullLivePlan() (*sabrPlan, []byte) {
 }
 
 func TestSABRLiveFullPlaylistAdvances(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	plan, segment := newSABRFullLivePlan()
 	getPlaylist := func() string {
 		t.Helper()
@@ -909,6 +923,7 @@ func TestSABRLiveFullPlaylistAdvances(t *testing.T) {
 }
 
 func TestSABRLivePublishedSegmentSurvivesHEAD(t *testing.T) {
+	t.Parallel()
 	plan, segment := newSABRFullLivePlan()
 	request := func(method, leaf string) *httptest.ResponseRecorder {
 		ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
@@ -935,6 +950,7 @@ func TestSABRLivePublishedSegmentSurvivesHEAD(t *testing.T) {
 }
 
 func TestSABRAdSlotsAreDeclined(t *testing.T) {
+	t.Parallel()
 	double := func(w *pbWriter, field int, v float64) {
 		w.tag(field, pbWireI64)
 		w.buf = binary.LittleEndian.AppendUint64(w.buf, math.Float64bits(v))
@@ -983,6 +999,7 @@ func TestSABRAdSlotsAreDeclined(t *testing.T) {
 }
 
 func TestSABROnBackoffNotifiesLongWait(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
 		var nrp pbWriter
@@ -1015,6 +1032,7 @@ func TestSABROnBackoffNotifiesLongWait(t *testing.T) {
 }
 
 func TestSABRSegCacheRespectsByteBudget(t *testing.T) {
+	t.Parallel()
 	const (
 		segCount = 48
 		segSize  = 5 << 20 // 5 MiB per segment (240 MiB uncapped)

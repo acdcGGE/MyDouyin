@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 )
 
 func TestLiveRoomCommentsGiftsAndControls(t *testing.T) {
+	t.Parallel()
 	p := stub("直播", 2)
 	s := p.list[0]
 	s.v.Live = &dy.Live{WebRID: "123", Viewers: "19"}
@@ -59,6 +61,7 @@ func TestLiveRoomCommentsGiftsAndControls(t *testing.T) {
 }
 
 func TestLiveLotteryShowsOnStageUntilDraw(t *testing.T) {
+	t.Parallel()
 	p := stub("直播", 1)
 	s := p.list[0]
 	s.v.Live = &dy.Live{WebRID: "123"}
@@ -85,6 +88,7 @@ func TestLiveLotteryShowsOnStageUntilDraw(t *testing.T) {
 }
 
 func TestLiveCommentSendRetainsDraftAndDeduplicatesEcho(t *testing.T) {
+	t.Parallel()
 	p := stub("直播", 2)
 	s := p.list[0]
 	s.v.Live = &dy.Live{WebRID: "123"}
@@ -147,6 +151,7 @@ func TestLiveCommentSendRetainsDraftAndDeduplicatesEcho(t *testing.T) {
 }
 
 func TestLiveCandidatesOrderAndDedup(t *testing.T) {
+	t.Parallel()
 	v := dy.Video{
 		Live: &dy.Live{
 			HLS:            "https://cdn.test/fallback.m3u8",
@@ -209,6 +214,7 @@ func TestLiveCandidatesOrderAndDedup(t *testing.T) {
 // A Douyin room plays its pick as FLV first, nearest the live edge, and
 // falls back to the same pick's HLS within the 4 streams build tries.
 func TestLiveCandidatesPreferFLV(t *testing.T) {
+	t.Parallel()
 	v := dy.Video{Live: &dy.Live{
 		HLS:            "https://cdn.test/sd.m3u8",
 		H264HLS:        "https://cdn.test/origin.m3u8",
@@ -247,6 +253,7 @@ func TestLiveCandidatesPreferFLV(t *testing.T) {
 }
 
 func TestLiveQualityMenuAndSwitch(t *testing.T) {
+	t.Parallel()
 	p := stub("直播", 1)
 	s := p.list[0]
 	s.liveFreshAt = time.Now()
@@ -330,6 +337,7 @@ func TestLiveQualityMenuAndSwitch(t *testing.T) {
 }
 
 func TestLiveRoomRefreshFailoverEndedAndRetry(t *testing.T) {
+	t.Parallel()
 	p := stub("直播", 1)
 	s := p.list[0]
 	s.loading = false
@@ -432,6 +440,7 @@ func TestLiveRoomRefreshFailoverEndedAndRetry(t *testing.T) {
 }
 
 func TestLiveRoomReopensFrozenPictureAtLiveEdge(t *testing.T) {
+	t.Parallel()
 	p := stub("直播", 1)
 	s := p.list[0]
 	old := &fakeHGVideoPlayer{err: errors.New("frozen picture")}
@@ -464,6 +473,7 @@ func TestLiveRoomReopensFrozenPictureAtLiveEdge(t *testing.T) {
 }
 
 func TestLiveQualitySettingsPersistence(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
@@ -482,6 +492,10 @@ func TestLiveQualitySettingsPersistence(t *testing.T) {
 // one, the failure not shown meanwhile; once none is left the failure
 // shows, and 重新加载 starts over from the first.
 func TestLiveRoomSwitchesStreamWithoutPicture(t *testing.T) {
+	if runtime.GOOS == "linux" && testing.Short() {
+		t.Skip("GStreamer runtime is skipped in short Linux CI")
+	}
+	t.Parallel()
 	path, err := filepath.Abs("../../testdata/silent.mp4")
 	if err != nil {
 		t.Fatal(err)

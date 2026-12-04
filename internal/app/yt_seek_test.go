@@ -6,6 +6,7 @@ import (
 )
 
 func TestYTPlayerResolveLivePosClearsSeekingOnKeyframeOffset(t *testing.T) {
+	t.Parallel()
 	yp := &ytPlayer{
 		seeking: true,
 		seekTo:  30 * time.Second,

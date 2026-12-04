@@ -139,6 +139,7 @@ func TestMP4SplitRevertsToOriginalCDNResponse(t *testing.T) {
 }
 
 func TestMP4SplitRequiresProgressiveAAC(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		codec      string

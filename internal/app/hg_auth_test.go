@@ -390,6 +390,7 @@ func TestHGWebLoginFailureSurfacesAndRefreshRetries(t *testing.T) {
 }
 
 func TestHGSettingsShowsHongguoAccount(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1", Name: "追剧达人"}}
 	a, tt := newHGAuthTestApp(t, acct)
 	a.openSettings(settingsAccount)
@@ -408,6 +409,7 @@ func TestHGSettingsShowsHongguoAccount(t *testing.T) {
 // account's entries together, a series once, and logging out leaves only
 // this device's.
 func TestHGTrackMergesDeviceAndAccount(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	const (
 		localFav  = "7300000000000000010"
@@ -535,6 +537,7 @@ func TestHGTrackMergesDeviceAndAccount(t *testing.T) {
 // A series the phone put in 追剧 shows as 追剧 on the detail page, and taking
 // it out there takes it off the account.
 func TestHGCloudFavoriteOnDetailPage(t *testing.T) {
+	t.Parallel()
 	const id = "7300000000000000001"
 	acct := &fakeHGAccount{
 		loggedIn: true,
@@ -563,6 +566,7 @@ func TestHGCloudFavoriteOnDetailPage(t *testing.T) {
 
 // Single videos are read after series; when they fail, the series still show.
 func TestHGCloudHistoryKeepsSeriesWhenSingleVideosFail(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{
 		hist: []hg.CloudProgress{
 			{Series: hg.Series{ID: "1"}, EpisodeIndex: 3, UpdatedAt: time.Unix(100, 0)},
@@ -581,6 +585,7 @@ func TestHGCloudHistoryKeepsSeriesWhenSingleVideosFail(t *testing.T) {
 }
 
 func TestHGMergedProgressResumesNewerRecord(t *testing.T) {
+	t.Parallel()
 	a, tt := newHGTestApp(t, &stubHGService{})
 	a.switchMode(modeHongguo)
 	tt.Frame()
@@ -616,6 +621,7 @@ func TestHGMergedProgressResumesNewerRecord(t *testing.T) {
 }
 
 func TestHGProgressUploadThrottlesAndCoalesces(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1"}, uploadGo: make(chan struct{})}
 	a, _ := newHGAuthTestApp(t, acct)
 	series := hg.Series{ID: "7300000000000000001", EpisodeCount: 50}
@@ -653,6 +659,7 @@ func TestHGProgressUploadThrottlesAndCoalesces(t *testing.T) {
 }
 
 func TestHGLogoutWipesAccountStateAndDropsLateReplies(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{
 		loggedIn: true,
 		account:  hg.Account{BizUserID: "1", Name: "追剧达人"},
@@ -694,6 +701,7 @@ func TestHGLogoutWipesAccountStateAndDropsLateReplies(t *testing.T) {
 }
 
 func TestHGFavoriteToggleSyncsAccount(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1"}}
 	a, tt := newHGAuthTestApp(t, acct)
 	s := hg.Series{ID: "7300000000000000001", Title: "甲"}

@@ -14,6 +14,7 @@ import (
 )
 
 func TestDanmakuFieldPruneBounded(t *testing.T) {
+	t.Parallel()
 	a := &app{}
 	var f dmField
 
@@ -64,6 +65,7 @@ func TestDanmakuFieldPruneBounded(t *testing.T) {
 }
 
 func TestBiliLiveDanmakuTrimPrunesField(t *testing.T) {
+	t.Parallel()
 	a := &app{}
 	lp := &biliLivePlayer{
 		startedAt: time.Now().Add(-20 * time.Minute),
@@ -102,6 +104,7 @@ func TestBiliLiveDanmakuTrimPrunesField(t *testing.T) {
 }
 
 func TestDanmakuClearCanvasesOnModeSwitchAndStop(t *testing.T) {
+	t.Parallel()
 	a, _, _ := newBiliTestApp(t, &stubBiliService{})
 	seedCaches := func() {
 		sh := a.danmakuText("测试弹幕画布释放")

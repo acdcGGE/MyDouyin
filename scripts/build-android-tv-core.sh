@@ -101,6 +101,26 @@ build() {
 	fi
 }
 
+if [[ ${#ABIS[@]} -le 1 ]]; then
+	for abi in "${ABIS[@]}"; do
+		build "$abi"
+	done
+	exit 0
+fi
+
+log_dir="$(mktemp -d "${TMPDIR:-/tmp}/mydouyin-tvcore-logs.XXXXXX")"
+trap 'rm -rf "$log_dir"' EXIT
+pids=()
 for abi in "${ABIS[@]}"; do
-	build "$abi"
+	build "$abi" >"$log_dir/$abi.log" 2>&1 &
+	pids+=("$!")
 done
+
+rc=0
+for i in "${!ABIS[@]}"; do
+	if ! wait "${pids[$i]}"; then
+		rc=1
+	fi
+	cat "$log_dir/${ABIS[$i]}.log"
+done
+exit "$rc"
