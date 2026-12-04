@@ -90,7 +90,7 @@ func TestSettingsPersistPlatformProxyAndRegion(t *testing.T) {
 		t.Fatalf("applyProxySetting: %v", err)
 	}
 	a.applyTikTokRegion("JP")
-	a.saveSettings()
+	flushTestSettings(t, a)
 
 	b := &app{}
 	b.loadSettings(file)

@@ -107,6 +107,7 @@ func (a *app) view(c *ui.Context) {
 	t.Selection = pal.accent.Alpha(0.35)
 	t.Font = appFont
 	c.SetTheme(&t)
+	defer a.sweepModeImages(a.hubUI.open)
 	defer a.img.sweep()
 	defer a.photos.sweep()
 	defer a.saveSettings()
@@ -3237,7 +3238,6 @@ type emojiRef struct {
 type emojiCached struct {
 	spans []ui.Span
 	refs  []emojiRef
-	dm    *dmShaped // the text shaped as a bullet comment, once one shows it (danmakuText)
 }
 
 // emojiSpans are text in size and weight, the emoji it names objects in it,
@@ -3457,10 +3457,6 @@ func subLine(c *ui.Context, lead string, likes int) {
 	})
 }
 
-// worksNear is how close to the end of TA的作品 the grid may scroll before
-// the next page is asked for.
-const worksNear = 240
-
 // worksTab is TA的作品: the author atop it (worksHead), then their videos'
 // covers three to a row, the one playing marked, a press playing it. The
 // next page is asked for as the grid scrolls near its end.
@@ -3469,26 +3465,40 @@ func (a *app) worksTab(c *ui.Context, sh *sheet, panelW float32) {
 	a.loadAuthorProfile(sh)
 	f := sh.feed(sheetTabAuthor)
 	vs, busy, done, msg := f.videos()
-	if st := &f.scroll; !busy && !done && msg == "" && len(vs) > 0 && st.MaxY > 0 && st.Y >= st.MaxY-worksNear {
-		a.moreFeed(sh, sheetTabAuthor)
-		vs, busy, done, msg = f.videos()
+	end := 1 + (len(vs)+2)/3
+	w := float32(int((panelW - 2*pad - 2*gap) / 3))
+	f.list.KeepOffset = true
+	f.list.Key = func(row int) any {
+		if row == end {
+			return "foot"
+		}
+		return row
+	}
+	f.list.NearEnd = 2
+	f.list.EndReached = func(last int) {
+		if !busy && !done && msg == "" && len(vs) > 0 {
+			a.moreFeed(sh, sheetTabAuthor)
+		}
 	}
 	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
 		listFoot(c)
-		ui.Scroll(c.Key(sheetTabAuthor)).Grow(1).Padding(0, 0, listFade, 0).TrackScroll(&f.scroll).Children(func() {
-			a.worksHead(c, sh, f.profile)
-			w := float32(int((panelW - 2*pad - 2*gap) / 3))
-			ui.Column(c).Padding(0, pad).Gap(gap).Children(func() {
-				for i := 0; i < len(vs); i += 3 {
-					ui.Row(c).Gap(gap).Children(func() {
-						for j := i; j < min(i+3, len(vs)); j++ {
-							a.workCell(c, sh, vs[j], j, w)
-						}
-					})
-				}
-			})
-			a.feedFoot(c, sh, sheetTabAuthor, len(vs), busy, done, msg)
-		})
+		ui.List(c.Key(sheetTabAuthor), &f.list, end+1, func(row int) {
+			switch row {
+			case 0:
+				a.worksHead(c, sh, f.profile)
+			case end:
+				ui.Column(c).Padding(0, 0, listFade, 0).Children(func() {
+					a.feedFoot(c, sh, sheetTabAuthor, len(vs), busy, done, msg)
+				})
+			default:
+				i := 3 * (row - 1)
+				ui.Row(c).Padding(0, pad, gap, pad).Gap(gap).Children(func() {
+					for j := i; j < min(i+3, len(vs)); j++ {
+						a.workCell(c, sh, vs[j], j, w)
+					}
+				})
+			}
+		}).Grow(1)
 	})
 }
 

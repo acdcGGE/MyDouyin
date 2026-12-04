@@ -13,8 +13,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -116,11 +116,13 @@ type proxyRoute struct {
 
 	// Optional one-shot cached playlist from preflight probe so the first
 	// Media Foundation request does not fetch the .m3u8 a second time.
-	mu         sync.Mutex
-	hevcRemux  *tsFMP4Plan
-	cachedBody []byte
-	cachedType string
-	cachedAt   time.Time
+	mu                 sync.Mutex
+	hevcRemux          *tsFMP4Plan
+	avcVariants        map[string]bool
+	avcProbeGeneration map[string]string
+	cachedBody         []byte
+	cachedType         string
+	cachedAt           time.Time
 
 	// Optional cached head bytes from VOD preflight so HEAD and initial Range
 	// reads respond immediately from RAM instead of paying another network RTT.
@@ -784,7 +786,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				// A deadline of its own: a netdisk MKV's Tracks and Cues can
 				// take more than what the preflight's has left.
 				mkvCtx, mkvCancel := context.WithTimeout(ctx, mkvProbeTimeout)
-				plan, merr := newMKVPlan(mkvCtx, client, route.source, hdrs, route.headData, route.headTotal)
+				plan, merr := newMKVPlan(mkvCtx, routeCtx, client, route.source, hdrs, route.headData, route.headTotal)
 				mkvCancel()
 				if errors.Is(merr, ErrNeedsExternalPlayer) {
 					route.dropHeadRest()
@@ -1004,7 +1006,7 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if route.split.accept(ts) {
-			ts = stripTS(ts, isVideoStreamType)
+			ts = stripTS(ts, false)
 		}
 		serveBytesWithRange(w, r, "video/mp2t", ts)
 		return

@@ -288,6 +288,7 @@ func (ts *sabrTrackState) contiguousRangeBefore(segNum int) *sabrBufferedRange {
 }
 
 type sabrPlan struct {
+	life    context.Context
 	client  *http.Client
 	headers map[string]string
 	useTS   bool
@@ -444,6 +445,7 @@ func newSABRPlan(ctx, life context.Context, client *http.Client, src *SABRSource
 	}
 
 	p := &sabrPlan{
+		life:           life,
 		client:         client,
 		headers:        headers,
 		useTS:          useTS,
@@ -1150,28 +1152,51 @@ func (p *sabrPlan) getSegment(ctx context.Context, ts *sabrTrackState, segNum in
 	if segNum < 1 || segNum > ts.numSegs {
 		return nil, fmt.Errorf("media: SABR segment %d out of range [1..%d]", segNum, ts.numSegs)
 	}
+	var result <-chan error
 	for {
 		changed := p.changed()
 		if data, ok := ts.getSeg(segNum); ok {
 			return data, nil
 		}
-		if p.fetchMu.TryLock() {
-			break
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		// A request is on its way, the opening one most often: it may bring
-		// this segment, without waiting for the rest of its answer.
+		if err := p.life.Err(); err != nil {
+			return nil, err
+		}
+		if result == nil && p.fetchMu.TryLock() {
+			if data, ok := ts.getSeg(segNum); ok {
+				p.unlockFetch()
+				return data, nil
+			}
+			done := make(chan error, 1)
+			result = done
+			// A player may cancel either track; both share the upstream batch.
+			go func() {
+				err := p.fetchSegmentLocked(p.life, ts, segNum)
+				p.unlockFetch()
+				done <- err
+			}()
+		}
 		select {
 		case <-changed:
+		case err := <-result:
+			if data, ok := ts.getSeg(segNum); ok {
+				return data, nil
+			}
+			if err == nil {
+				err = fmt.Errorf("media: SABR segment %d (itag=%d) no longer buffered", segNum, ts.track.Itag)
+			}
+			return nil, err
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-p.life.Done():
+			return nil, p.life.Err()
 		}
 	}
-	defer p.unlockFetch()
+}
 
-	if data, ok := ts.getSeg(segNum); ok {
-		return data, nil
-	}
-
+func (p *sabrPlan) fetchSegmentLocked(ctx context.Context, ts *sabrTrackState, segNum int) error {
 	targetMs := ts.startMs(segNum)
 	var ranges []sabrBufferedRange
 	if br := ts.contiguousRangeBefore(segNum); br != nil {
@@ -1192,10 +1217,10 @@ func (p *sabrPlan) getSegment(ctx context.Context, ts *sabrTrackState, segNum in
 	for step := range sabrMaxFetchSteps {
 		res, err := p.executeSABRRequestLocked(ctx, targetMs, ranges)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if data, ok := ts.getSeg(segNum); ok {
-			return data, nil
+		if _, ok := ts.getSeg(segNum); ok {
+			return nil
 		}
 		// If the server sent earlier segments leading up to segNum, report them
 		// as buffered and advance one batch further.
@@ -1232,10 +1257,7 @@ func (p *sabrPlan) getSegment(ctx context.Context, ts *sabrTrackState, segNum in
 		}
 		break
 	}
-	if data, ok := ts.getSeg(segNum); ok {
-		return data, nil
-	}
-	return nil, fmt.Errorf("media: SABR segment %d (itag=%d) unavailable", segNum, ts.track.Itag)
+	return fmt.Errorf("media: SABR segment %d (itag=%d) unavailable", segNum, ts.track.Itag)
 }
 
 func (ts *sabrTrackState) segIndexAtMs(ms int64) int {

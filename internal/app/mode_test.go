@@ -234,7 +234,7 @@ func TestSettingsModeAndHGRoundTrip(t *testing.T) {
 	a.hgDirect = false
 	a.hgSignerURL = "https://signer.example/sign"
 	a.hgSignerToken = "secret-token"
-	a.saveSettings()
+	flushTestSettings(t, a)
 
 	raw, err := os.ReadFile(file)
 	if err != nil {

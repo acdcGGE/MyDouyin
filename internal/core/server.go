@@ -212,17 +212,16 @@ func (c *Core) fillResume(m Mode, d *Detail) {
 	if d.ResumePositionSec > 0 || d.Card.ID == "" {
 		return
 	}
-	for _, it := range c.env.hub.Recent(0) {
-		if it.Source == hubSource(m) && it.ID == d.Card.ID {
-			d.ResumePositionSec = int(it.Progress.Seconds())
-			for _, rt := range d.Routes {
-				for _, ep := range rt.Episodes {
-					if (it.Ref != 0 && ep.Ref == it.Ref) || (it.Ref == 0 && it.Episode > 0 && ep.Index == it.Episode-1) {
-						d.ResumeRouteID, d.ResumeEpisodeIndex = rt.ID, ep.Index
-					}
-				}
+	it, ok := c.env.hub.Get(hubSource(m), d.Card.ID)
+	if !ok {
+		return
+	}
+	d.ResumePositionSec = int(it.Progress.Seconds())
+	for _, rt := range d.Routes {
+		for _, ep := range rt.Episodes {
+			if (it.Ref != 0 && ep.Ref == it.Ref) || (it.Ref == 0 && it.Episode > 0 && ep.Index == it.Episode-1) {
+				d.ResumeRouteID, d.ResumeEpisodeIndex = rt.ID, ep.Index
 			}
-			return
 		}
 	}
 }

@@ -484,10 +484,11 @@ func TestSubtitles(t *testing.T) {
 	if len(cues) != 2 || cues[0].Text != "Hello world" || cues[0].End != 3500*time.Millisecond {
 		t.Fatalf("srt = %+v", cues)
 	}
-	if got := ActiveSubtitle(cues, 3200*time.Millisecond); got != "Hello world\n第二行" {
+	index := IndexSubtitles(cues)
+	if got := index.Active(3200 * time.Millisecond); got != "Hello world\n第二行" {
 		t.Fatalf("active overlap = %q", got)
 	}
-	if got := ActiveSubtitle(cues, 6*time.Second); got != "" {
+	if got := index.Active(6 * time.Second); got != "" {
 		t.Fatalf("active after end = %q", got)
 	}
 
@@ -533,6 +534,9 @@ func TestStorePersistence(t *testing.T) {
 		t.Fatal("second toggle should remove")
 	}
 
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
 	r := NewStore(dir)
 	st = r.LoadState()
 	if len(st.Subscriptions) != 2 || st.Subscriptions[0].Name != "改名" || st.ActiveSubID != sub.ID {

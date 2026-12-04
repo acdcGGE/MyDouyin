@@ -176,6 +176,7 @@ func TestDanmakuFilterSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	flushTestSettings(t, a)
 	b, _ := os.ReadFile(file)
 	if !strings.Contains(string(b), `"danmakuMerge": false`) || !strings.Contains(string(b), `"剧透"`) || strings.Contains(string(b), `"广告"`) {
 		t.Fatalf("written: %s", b)

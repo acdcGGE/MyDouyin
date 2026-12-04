@@ -437,7 +437,7 @@ func TestLiveQualitySettingsPersistence(t *testing.T) {
 	a.loadSettings(file)
 	a.setQuality("720P")
 	a.setLiveQuality("蓝光")
-	a.saveSettings()
+	flushTestSettings(t, a)
 
 	next := &app{}
 	next.loadSettings(file)

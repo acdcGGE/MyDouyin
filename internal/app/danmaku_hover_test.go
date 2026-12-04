@@ -112,6 +112,7 @@ func TestDanmakuHoverInPlayer(t *testing.T) {
 	s.danmaku = []dy.Danmaku{{At: 0, Text: "停下来让我看清楚这一条"}}
 	a := withRoots(&app{pages: []*page{p}})
 	tt := newTester(a)
+	a.now = tt.Now
 	tt.Frame()
 	scale := float32(tt.Image().Rect.Dx()) / 1100
 	// shown is where the layer paints, in DIPs: what differs with comments off

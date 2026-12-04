@@ -1092,6 +1092,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 					ep.Duration = dur
 				}
 				_ = h.hist.RecordProgressAsync(hp.series, ep, startPos)
+				h.trackRev++
 				hp.savedAt = time.Now()
 				a.hgRecordWatch(hp.series, ep, startPos, dur)
 			}
@@ -1153,6 +1154,7 @@ func (a *app) hgCheckpoint(force bool) {
 	hp.resume = pos
 	hp.savedAt = now
 	_ = h.hist.RecordProgressAsync(hp.series, ep, pos)
+	h.trackRev++
 	a.hgRecordWatch(hp.series, ep, pos, dur)
 	a.hgSyncProgress(hp.series, ep, pos, dur, force)
 }
@@ -1357,6 +1359,7 @@ func (a *app) hgTick(hp *hgPlayer, at, dur time.Duration) {
 		hp.finished = true
 		if ep, ok := hp.currentEpisode(); ok && h.hist != nil && hp.series.ID != "" {
 			h.hist.ClearEpisodePositionAsync(hp.series.ID, ep.ID)
+			h.trackRev++
 		}
 		if hp.epIdx+1 < len(hp.episodes) {
 			nextIdx := hp.epIdx + 1

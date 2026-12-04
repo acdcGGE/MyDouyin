@@ -239,7 +239,7 @@ func TestUIScale(t *testing.T) {
 	step(ui.Cmd, ui.KeyMinus, 1.1)
 	step(ui.Cmd, ui.Key0, 1)
 	step(ui.Cmd, ui.KeyMinus, 0.9)
-	a.saveSettings()
+	flushTestSettings(t, a)
 	again := withRoots(&app{pages: []*page{stub("推荐", 3)}})
 	again.loadSettings(file)
 	if got := again.zoomScale(); got != 0.9 {

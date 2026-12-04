@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"douyin/internal/dy"
 	"github.com/egoist/mygo"
@@ -19,7 +21,7 @@ import (
 // settings are what the app keeps between launches: the choices of the
 // settings dialog, and of the bar under the video that are the same ones
 // (连播, the bullet comments, the definition, the volume). They live beside
-// the login's cookies, and are saved as soon as one changes.
+// the login's cookies.
 type settings struct {
 	AutoNext       bool     `json:"autoNext"`
 	SkipLive       bool     `json:"skipLive,omitempty"`
@@ -252,25 +254,86 @@ func (a *app) current() settings {
 	}
 }
 
-// saveSettings writes the settings once they changed, as each frame ends.
+type settingsWriter struct {
+	mu      sync.Mutex
+	writeMu sync.Mutex
+	pending *settings
+	timer   *time.Timer
+}
+
+// saveSettings queues the latest changed settings at the end of a frame.
 func (a *app) saveSettings() {
-	s := a.current()
-	if a.settingsFile == "" || s.equal(a.saved) {
+	if a.settingsFile == "" {
 		return
 	}
+	s := a.current()
+	if s.equal(a.saved) {
+		return
+	}
+	s.DanmakuBlock = slices.Clone(s.DanmakuBlock)
+	s.KeyBindings = maps.Clone(s.KeyBindings)
 	a.saved = s
-	b, _ := json.MarshalIndent(s, "", "  ")
-	tmp := a.settingsFile + ".tmp"
-	err := os.MkdirAll(filepath.Dir(a.settingsFile), 0o755)
-	if err == nil {
-		err = os.WriteFile(tmp, b, 0o644)
+	w := &a.settingsSave
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.pending = &s
+	if w.timer == nil {
+		path, win := a.settingsFile, a.win
+		var timer *time.Timer
+		timer = time.AfterFunc(1500*time.Millisecond, func() {
+			if err := w.write(path, timer); err != nil && win != nil {
+				win.Update(func() { a.toast = "设置没存上：" + err.Error() })
+			}
+		})
+		w.timer = timer
 	}
-	if err == nil {
-		err = os.Rename(tmp, a.settingsFile)
+}
+
+func (a *app) flushSettings() error {
+	a.saveSettings()
+	return a.settingsSave.write(a.settingsFile, nil)
+}
+
+func (w *settingsWriter) write(path string, timer *time.Timer) error {
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+	w.mu.Lock()
+	if timer != nil && w.timer != timer || w.pending == nil {
+		w.mu.Unlock()
+		return nil
 	}
+	if w.timer != nil {
+		w.timer.Stop()
+		w.timer = nil
+	}
+	s := w.pending
+	w.pending = nil
+	w.mu.Unlock()
+
+	err := writeSettings(path, s)
 	if err != nil {
-		a.toast = "设置没存上：" + err.Error()
+		w.mu.Lock()
+		if w.pending == nil {
+			w.pending = s
+		}
+		w.mu.Unlock()
 	}
+	return err
+}
+
+func writeSettings(path string, s *settings) error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // qualityChoices are the settings dialog's definitions, Douyin's pick first.

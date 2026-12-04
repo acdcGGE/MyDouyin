@@ -84,6 +84,7 @@ func TestSkipLiveSettingsPersistence(t *testing.T) {
 		t.Fatal("clicking 跳过直播开关 did not enable skipLive")
 	}
 
+	flushTestSettings(t, a)
 	b, err := os.ReadFile(file)
 	if err != nil || !strings.Contains(string(b), `"skipLive": true`) {
 		t.Fatalf("settings.json missing skipLive=true: %s, err=%v", b, err)
@@ -224,6 +225,7 @@ func TestSkipLiveBarChipAndImmediateSkip(t *testing.T) {
 	if !tt.HasText("已开启跳过直播，可在「设置 → 播放」关闭") {
 		t.Fatalf("expected skip-live toast, got texts: %q", tt.Texts())
 	}
+	flushTestSettings(t, a)
 	b, err := os.ReadFile(file)
 	if err != nil || !strings.Contains(string(b), `"skipLive": true`) {
 		t.Fatalf("clicking 跳过直播 did not persist skipLive: %s, err=%v", b, err)

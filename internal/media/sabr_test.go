@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -62,20 +63,20 @@ func TestSABRWireAndUMPRoundTrip(t *testing.T) {
 	}
 
 	req := encodeSABRRequest(sabrRequestParams{
-		playerTimeMs:      300000,
-		elapsedWallMs:     1200,
-		bandwidthBps:      6_000_000,
-		enabledTrackTypes: sabrTrackVideoAndAudio,
-		video:             SABRTrack{Itag: 136, Width: 1280, Height: 720, FPS: 30, Bitrate: 2_000_000, Codecs: "avc1.4D401F"},
-		audio:             &SABRTrack{Itag: 140, Bitrate: 128_000, AudioChannels: 2, Codecs: "mp4a.40.2"},
-		videoInitialized:  true,
-		audioInitialized:  true,
-		ustreamerConfig:   []byte("cfg-bytes"),
-		clientNameID:      1,
-		clientVersion:     "2.20261125.00.00",
-		poToken:           []byte("po-token-bytes"),
-		playbackCookie:    []byte("cookie-1"),
-		sabrContexts:      map[int][]byte{2: []byte("ctx-val")},
+		playerTimeMs:       300000,
+		elapsedWallMs:      1200,
+		bandwidthBps:       6_000_000,
+		enabledTrackTypes:  sabrTrackVideoAndAudio,
+		video:              SABRTrack{Itag: 136, Width: 1280, Height: 720, FPS: 30, Bitrate: 2_000_000, Codecs: "avc1.4D401F"},
+		audio:              &SABRTrack{Itag: 140, Bitrate: 128_000, AudioChannels: 2, Codecs: "mp4a.40.2"},
+		videoInitialized:   true,
+		audioInitialized:   true,
+		ustreamerConfig:    []byte("cfg-bytes"),
+		clientNameID:       1,
+		clientVersion:      "2.20261125.00.00",
+		poToken:            []byte("po-token-bytes"),
+		playbackCookie:     []byte("cookie-1"),
+		sabrContexts:       map[int][]byte{2: []byte("ctx-val")},
 		activeContextTypes: map[int]bool{2: true},
 	})
 	fields, err := parsePBFields(req)
@@ -355,6 +356,115 @@ func TestSABRPlaysBeforeTheOpeningAnswerEnds(t *testing.T) {
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("the rest of the opening answer took %d requests in all, want 1", n)
 	}
+}
+
+func TestSABRSeekBatchSurvivesCallerCancellation(t *testing.T) {
+	batchStarted, sendAudio, batchStopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) != 1 {
+			http.Error(w, "duplicate batch", http.StatusBadRequest)
+			return
+		}
+		defer close(batchStopped)
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/vnd.yt-ump")
+		close(batchStarted)
+		select {
+		case <-sendAudio:
+		case <-r.Context().Done():
+			return
+		}
+		w.Write(writeUMPParts(buildSABRMediaParts(1, "vid", 140, false, 1, 0, 1000, []byte("audio"))))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer upstream.Close()
+	life, closePlan := context.WithTimeout(t.Context(), 3*time.Second)
+	defer closePlan()
+	makeTrack := func(itag int) *sabrTrackState {
+		track := newSABRTrackState(SABRTrack{Itag: itag})
+		track.numSegs = 1
+		track.cumDurSec = []float64{0, 1}
+		return track
+	}
+	p := &sabrPlan{life: life, client: upstream.Client(), sabrURL: upstream.URL,
+		video: makeTrack(136), audio: makeTrack(140), progress: make(chan struct{})}
+	videoCtx, cancelVideo := context.WithCancel(life)
+	defer cancelVideo()
+	video := make(chan error, 1)
+	go func() {
+		_, err := p.getSegment(videoCtx, p.video, 1)
+		video <- err
+	}()
+	select {
+	case <-batchStarted:
+	case <-life.Done():
+		t.Fatal("SABR seek did not start")
+	}
+	cancelVideo()
+	if err := <-video; !errors.Is(err, context.Canceled) {
+		t.Fatalf("video cancellation: %v", err)
+	}
+	close(sendAudio)
+	if data, err := p.getSegment(life, p.audio, 1); err != nil || string(data) != "audio" || calls.Load() != 1 {
+		t.Fatalf("sibling audio=%q err=%v batches=%d", data, err, calls.Load())
+	}
+	closePlan()
+	select {
+	case <-batchStopped:
+	case <-time.After(time.Second):
+		t.Fatal("closing the plan did not cancel the upstream batch")
+	}
+}
+
+func BenchmarkSABRBatchFirstSegment(b *testing.B) {
+	var requests, sentBytes atomic.Int64
+	payload := bytes.Repeat([]byte{0x53}, 4096)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/vnd.yt-ump")
+		for i := 1; i <= 5; i++ {
+			if i > 1 {
+				time.Sleep(3 * time.Millisecond)
+			}
+			parts := buildSABRMediaParts(byte(i), "vid", 136, false, i, int64(i-1)*1000, 1000, payload)
+			n, err := w.Write(writeUMPParts(parts))
+			sentBytes.Add(int64(n))
+			if err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+		}
+	}))
+	defer server.Close()
+	b.ReportAllocs()
+	var firstTime time.Duration
+	for range b.N {
+		b.StopTimer()
+		track := newSABRTrackState(SABRTrack{Itag: 136})
+		track.numSegs = 5
+		track.cumDurSec = []float64{0, 1, 2, 3, 4, 5}
+		plan := &sabrPlan{life: b.Context(), client: server.Client(), video: track, sabrURL: server.URL, progress: make(chan struct{})}
+		b.StartTimer()
+		start := time.Now()
+		data, err := plan.getSegment(b.Context(), track, 1)
+		firstTime += time.Since(start)
+		if err != nil || !bytes.Equal(data, payload) {
+			b.Fatalf("segment 1: len=%d err=%v", len(data), err)
+		}
+		data, err = plan.getSegment(b.Context(), track, 5)
+		if err != nil || !bytes.Equal(data, payload) {
+			b.Fatalf("segment 5: len=%d err=%v", len(data), err)
+		}
+		plan.fetchMu.Lock()
+		plan.fetchMu.Unlock()
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(requests.Load())/float64(b.N), "HTTP/op")
+	b.ReportMetric(float64(sentBytes.Load())/float64(b.N), "UMP-B/op")
+	b.ReportMetric(float64(firstTime.Microseconds())/float64(b.N), "us/first-segment")
 }
 
 func TestSABRProxyMPEGTS(t *testing.T) {

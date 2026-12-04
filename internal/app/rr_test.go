@@ -568,6 +568,7 @@ func TestRRModeSwitchPersistenceAndSuspend(t *testing.T) {
 		t.Fatalf("initCalls = %d, want 1", initCalls)
 	}
 
+	flushTestSettings(t, a)
 	reloaded := &app{}
 	reloaded.loadSettings(settingsPath)
 	if reloaded.mode != modeRenren {

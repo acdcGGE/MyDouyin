@@ -131,8 +131,10 @@ type cencPlan struct {
 
 	// Immutable for progressive MP4s; guarded by fragMu when fragmented is true.
 	fragmented bool
+	lowerHEVC  bool
 	tracks     map[uint32]*trackMeta
 
+	fragStart   uint64
 	fragMu      sync.RWMutex
 	fragScanPos uint64
 	parsedMoofs map[uint64]bool
@@ -245,6 +247,7 @@ func newCENCPlan(ctx context.Context, client *http.Client, source string, header
 				}
 			}
 		}
+		p.fragStart = p.fragScanPos
 	}
 
 	p.sortIndexLocked()
@@ -944,6 +947,7 @@ func (p *cencPlan) parseStsd(moovBuf []byte, moovOffset uint64, stsd mp4Box) ([]
 				p.hevcDiag.WriteString(lowerEntryHEVCLevel(cfg, ePayload, origFmt))
 				if !bytes.Equal(cfg, orig) {
 					infos[i].hevcLengthBytes = int(cfg[21]&3) + 1
+					p.lowerHEVC = true
 					p.patches = append(p.patches, bytePatch{offset: c.payloadOffset(), data: cfg})
 				}
 			case c.offset == sinfBox.offset:
@@ -1335,6 +1339,7 @@ func (p *cencPlan) readAuxSencEntries(
 	// Merge contiguous aux byte ranges to minimize HTTP fetches.
 	type auxRun struct {
 		start, end uint64
+		lastSample int
 		data       []byte
 	}
 	var runs []auxRun
@@ -1347,8 +1352,9 @@ func (p *cencPlan) readAuxSencEntries(
 		e := s + sz
 		if len(runs) > 0 && s == runs[len(runs)-1].end {
 			runs[len(runs)-1].end = e
+			runs[len(runs)-1].lastSample = i
 		} else {
-			runs = append(runs, auxRun{start: s, end: e})
+			runs = append(runs, auxRun{start: s, end: e, lastSample: i})
 		}
 	}
 
@@ -1369,15 +1375,7 @@ func (p *cencPlan) readAuxSencEntries(
 		}
 	}
 
-	lookupAux := func(off uint64, sz int) []byte {
-		for _, r := range runs {
-			if off >= r.start && off+uint64(sz) <= r.end {
-				return r.data[off-r.start : off-r.start+uint64(sz)]
-			}
-		}
-		return nil
-	}
-
+	runIndex := 0
 	ivSize := int(enc.perSampleIVSize)
 	entries := make([]sencEntry, n)
 	for i := range n {
@@ -1388,7 +1386,12 @@ func (p *cencPlan) readAuxSencEntries(
 			}
 			continue
 		}
-		raw := lookupAux(sampleAuxOff[i], sz)
+		for i > runs[runIndex].lastSample {
+			runIndex++
+		}
+		run := runs[runIndex]
+		offset := sampleAuxOff[i] - run.start
+		raw := run.data[offset : offset+uint64(sz)]
 		if len(raw) < ivSize {
 			return nil, errors.New("media: truncated aux info IV")
 		}
@@ -1508,6 +1511,10 @@ func (p *cencPlan) parseSIDX(buf []byte, box mp4Box) {
 	if len(data) < pos+refCount*12 {
 		return
 	}
+	total := uint64(p.totalSize)
+	if box.end() > total || firstOffset > total-box.end() {
+		return
+	}
 	cur := box.end() + firstOffset
 	entries := make([]sidxEntry, 0, refCount)
 	for range refCount {
@@ -1515,6 +1522,9 @@ func (p *cencPlan) parseSIDX(buf []byte, box mp4Box) {
 		refType := word >> 31
 		refSize := uint64(word & 0x7fffffff)
 		pos += 12
+		if refSize > total-cur {
+			return
+		}
 		if refType == 0 && refSize > 0 {
 			entries = append(entries, sidxEntry{offset: cur, size: refSize})
 		}
@@ -1547,21 +1557,38 @@ func (p *cencPlan) sortIndexLocked() {
 	})
 }
 
-// ensureRange ensures any fragmented MP4 moof boxes needed to decrypt [start, end) have been parsed.
-func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64) error {
-	if !p.fragmented {
+// ensureRange indexes any moofs covering [start, end). Headers and moofs wholly
+// contained in chunk need no separate upstream request.
+func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64, chunk []byte) error {
+	if end <= p.fragStart {
 		return nil
 	}
+	inline := func(offset, size uint64) []byte {
+		if len(chunk) == 0 || offset < start || offset >= end || size > end-offset {
+			return nil
+		}
+		return chunk[offset-start : offset-start+size]
+	}
+	total := uint64(p.totalSize)
+	header := func(pos uint64) (mp4Box, error) {
+		if data := inline(pos, min(uint64(32), total-pos)); data != nil {
+			return parseBoxHeader(data, pos, total)
+		}
+		return p.readBoxHeaderAt(ctx, pos, total)
+	}
+	first := sort.Search(len(p.sidx), func(i int) bool {
+		return p.sidx[i].offset+p.sidx[i].size > start
+	})
+	last := sort.Search(len(p.sidx), func(i int) bool { return p.sidx[i].offset >= end })
+	entries := p.sidx[first:last]
 
 	p.fragMu.RLock()
 	if len(p.sidx) > 0 {
 		allParsed := true
-		for _, se := range p.sidx {
-			if se.offset < end && se.offset+se.size > start {
-				if !p.parsedMoofs[se.offset] {
-					allParsed = false
-					break
-				}
+		for _, se := range entries {
+			if !p.parsedMoofs[se.offset] {
+				allParsed = false
+				break
 			}
 		}
 		if allParsed {
@@ -1577,23 +1604,24 @@ func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64) error {
 	p.fragMu.Lock()
 	defer p.fragMu.Unlock()
 
-	total := uint64(p.totalSize)
 	changed := false
+	defer func() {
+		if changed {
+			p.sortIndexLocked()
+		}
+	}()
 
 	if len(p.sidx) > 0 {
-		for _, se := range p.sidx {
-			if se.offset >= end || se.offset+se.size <= start {
-				continue
-			}
+		for _, se := range entries {
 			if p.parsedMoofs[se.offset] {
 				continue
 			}
-			box, err := p.readBoxHeaderAt(ctx, se.offset, total)
+			box, err := header(se.offset)
 			if err != nil {
 				return err
 			}
 			if box.typ == fourCC("moof") {
-				if err := p.loadAndParseMoofLocked(ctx, box); err != nil {
+				if err := p.loadAndParseMoofLocked(ctx, box, inline(box.offset, box.size)); err != nil {
 					return err
 				}
 				p.parsedMoofs[se.offset] = true
@@ -1602,7 +1630,7 @@ func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64) error {
 		}
 	} else {
 		for p.fragScanPos < end && p.fragScanPos < total {
-			box, err := p.readBoxHeaderAt(ctx, p.fragScanPos, total)
+			box, err := header(p.fragScanPos)
 			if err != nil {
 				return err
 			}
@@ -1610,7 +1638,7 @@ func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64) error {
 				return fmt.Errorf("media: invalid fragment box %q at %d", string(box.typ[:]), p.fragScanPos)
 			}
 			if box.typ == fourCC("moof") && !p.parsedMoofs[box.offset] {
-				if err := p.loadAndParseMoofLocked(ctx, box); err != nil {
+				if err := p.loadAndParseMoofLocked(ctx, box, inline(box.offset, box.size)); err != nil {
 					return err
 				}
 				p.parsedMoofs[box.offset] = true
@@ -1620,19 +1648,19 @@ func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64) error {
 		}
 	}
 
-	if changed {
-		p.sortIndexLocked()
-	}
 	return nil
 }
 
-func (p *cencPlan) loadAndParseMoofLocked(ctx context.Context, moof mp4Box) error {
+func (p *cencPlan) loadAndParseMoofLocked(ctx context.Context, moof mp4Box, buf []byte) error {
 	if moof.size > cencMaxMoofBytes {
 		return fmt.Errorf("media: moof too large (%d bytes)", moof.size)
 	}
-	buf, err := p.readBytes(ctx, moof.offset, moof.size)
-	if err != nil {
-		return err
+	if buf == nil {
+		var err error
+		buf, err = p.readBytes(ctx, moof.offset, moof.size)
+		if err != nil {
+			return err
+		}
 	}
 	return p.parseMoofLocked(ctx, buf, moof)
 }
@@ -1644,6 +1672,7 @@ func (p *cencPlan) parseMoofLocked(ctx context.Context, buf []byte, moof mp4Box)
 		return err
 	}
 
+	spanLen, patchLen := len(p.spans), len(p.patches)
 	prevTrafEnd := moof.offset
 	for i := range children {
 		b := children[i]
@@ -1653,6 +1682,7 @@ func (p *cencPlan) parseMoofLocked(ctx context.Context, buf []byte, moof mp4Box)
 		case fourCC("traf"):
 			nextEnd, err := p.parseTrafLocked(ctx, buf, moof.offset, b, prevTrafEnd)
 			if err != nil {
+				p.spans, p.patches = p.spans[:spanLen], p.patches[:patchLen]
 				return err
 			}
 			prevTrafEnd = nextEnd
@@ -1855,6 +1885,24 @@ func (p *cencPlan) hevcCursor(start, end uint64) hevcSampleCursor {
 	return hevcSampleCursor{samples: samples}
 }
 
+func (p *cencPlan) extendHEVCCursor(cursor *hevcSampleCursor, synced *uint64, start, end uint64) {
+	if !p.lowerHEVC {
+		return
+	}
+	p.fragMu.RLock()
+	defer p.fragMu.RUnlock()
+	from := max(*synced, start)
+	i := sort.Search(len(p.hevcSamples), func(i int) bool { return p.hevcSamples[i].end > from })
+	for ; i < len(p.hevcSamples) && p.hevcSamples[i].start < end; i++ {
+		s := p.hevcSamples[i]
+		if s.end <= *synced {
+			continue
+		}
+		cursor.samples = append(cursor.samples, s)
+		*synced = s.end
+	}
+}
+
 // transformChunk applies header patches and AES-128-CTR decryption in place to buf representing [fileOffset, fileOffset+len(buf)).
 func (p *cencPlan) transformChunk(buf []byte, fileOffset uint64) {
 	if len(buf) == 0 {
@@ -2015,11 +2063,6 @@ func (p *cencPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 	}
 
 	reqLen := end - start + 1
-	if err := p.ensureRange(ctx, uint64(start), uint64(end+1)); err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-
 	writeHeaders := func() {
 		w.Header().Set("Content-Type", "video/mp4")
 		w.Header().Set("Accept-Ranges", "bytes")
@@ -2038,53 +2081,92 @@ func (p *cencPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	cursor := p.hevcCursor(uint64(start), uint64(end+1))
+	var (
+		cursor     hevcSampleCursor
+		hevcSynced uint64
+	)
+	if p.lowerHEVC {
+		if p.fragmented && uint64(start) >= p.fragStart {
+			if err := p.ensureRange(ctx, uint64(start), uint64(start)+1, nil); err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+		}
+		cursor = p.hevcCursor(uint64(start), uint64(end+1))
+		if len(cursor.samples) > 0 {
+			hevcSynced = cursor.samples[len(cursor.samples)-1].end
+		}
+	}
 	pos := uint64(start)
 	if len(cursor.samples) > 0 {
 		pos = min(pos, cursor.samples[0].start)
 	}
-	writeChunk := func(b []byte) error {
-		p.transformChunk(b, pos)
-		cursor.lower(b, pos)
-		skip := min(uint64(len(b)), max(pos, uint64(start))-pos)
-		pos += uint64(len(b))
-		if skip == uint64(len(b)) {
-			return nil
+	var (
+		buf         [32 << 10]byte
+		headersSent bool
+	)
+	fail := func(err error) {
+		if !headersSent {
+			http.Error(w, err.Error(), http.StatusBadGateway)
 		}
-		_, err := w.Write(b[skip:])
-		return err
 	}
-	var buf [32 << 10]byte
-	// Fast path: serve any cached prefix immediately (0 ms TTFB), then fetch
-	// only the uncached tail from upstream if the request extends further.
-	prefix := p.lookupCachedPrefix(pos, uint64(end+1)-pos)
-	if len(prefix) > 0 {
-		writeHeaders()
-		remPrefix := prefix
-		for len(remPrefix) > 0 {
-			n := copy(buf[:], remPrefix)
-			if err := writeChunk(buf[:n]); err != nil {
-				return
+	writeChunk := func(chunk []byte) bool {
+		chunkEnd := pos + uint64(len(chunk))
+		if p.fragmented {
+			if err := p.ensureRange(ctx, pos, chunkEnd, chunk); err != nil {
+				fail(err)
+				return false
 			}
-			remPrefix = remPrefix[n:]
+			p.extendHEVCCursor(&cursor, &hevcSynced, pos, chunkEnd)
 		}
-		if pos > uint64(end) {
+		p.transformChunk(chunk, pos)
+		cursor.lower(chunk, pos)
+		skip := min(uint64(len(chunk)), max(pos, uint64(start))-pos)
+		pos = chunkEnd
+		if skip == uint64(len(chunk)) {
+			return true
+		}
+		first := !headersSent
+		if first {
+			headersSent = true
+			writeHeaders()
+		}
+		if _, err := w.Write(chunk[skip:]); err != nil {
+			return false
+		}
+		if first && p.fragmented && pos <= uint64(end) {
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+		}
+		return true
+	}
+
+	// The init prefix is ready before any fragment has to be indexed.
+	prefix := p.lookupCachedPrefix(pos, uint64(end+1)-pos)
+	for len(prefix) > 0 {
+		n := min(len(buf), len(prefix))
+		if p.fragmented && pos < p.fragStart {
+			n = int(min(uint64(n), p.fragStart-pos))
+		}
+		copy(buf[:n], prefix[:n])
+		if !writeChunk(buf[:n]) {
 			return
 		}
+		prefix = prefix[n:]
+	}
+	if pos > uint64(end) {
+		return
+	}
+	if headersSent && !p.fragmented {
 		if fl, ok := w.(http.Flusher); ok {
 			fl.Flush()
 		}
 	}
 
-	// After a cached prefix the headers are committed; a short body signals an error.
-	upstreamError := func(err error) {
-		if len(prefix) == 0 {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-		}
-	}
 	upReq, err := http.NewRequestWithContext(ctx, http.MethodGet, p.source, nil)
 	if err != nil {
-		upstreamError(err)
+		fail(err)
 		return
 	}
 	for k, v := range p.headers {
@@ -2093,36 +2175,27 @@ func (p *cencPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 	upReq.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", pos, end))
 	resp, err := fetch(p.client, upReq)
 	if err != nil {
-		upstreamError(err)
+		fail(err)
 		return
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
-		upstreamError(fmt.Errorf("upstream HTTP %d", resp.StatusCode))
+		fail(fmt.Errorf("upstream HTTP %d", resp.StatusCode))
 		return
 	}
 	if resp.StatusCode == http.StatusOK && pos > 0 {
 		if _, err := io.CopyN(io.Discard, resp.Body, int64(pos)); err != nil {
-			upstreamError(err)
+			fail(err)
 			return
 		}
 	}
-
-	if len(prefix) == 0 {
-		writeHeaders()
-	}
-	remaining := end + 1 - int64(pos)
-	reader := io.LimitReader(resp.Body, remaining)
-	for remaining > 0 {
-		n, rerr := reader.Read(buf[:min(int64(len(buf)), remaining)])
-		if n > 0 {
-			if werr := writeChunk(buf[:n]); werr != nil {
-				return
-			}
-			remaining -= int64(n)
+	for pos <= uint64(end) {
+		n, err := resp.Body.Read(buf[:min(uint64(len(buf)), uint64(end)-pos+1)])
+		if n > 0 && !writeChunk(buf[:n]) {
+			return
 		}
-		if rerr != nil {
+		if err != nil {
+			fail(err)
 			return
 		}
 	}

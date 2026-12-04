@@ -773,6 +773,29 @@ type dmSprite struct {
 	bakedPass   uint32
 }
 
+type danmakuShapeCache struct {
+	items map[emojiKey]*dmShaped
+	order []emojiKey
+	next  int
+}
+
+func (c *danmakuShapeCache) put(key emojiKey, shape *dmShaped) {
+	const capacity = 512
+	if c.items == nil {
+		c.items = make(map[emojiKey]*dmShaped)
+	}
+	if _, ok := c.items[key]; !ok {
+		if len(c.order) < capacity {
+			c.order = append(c.order, key)
+		} else {
+			delete(c.items, c.order[c.next])
+			c.order[c.next] = key
+			c.next = (c.next + 1) % capacity
+		}
+	}
+	c.items[key] = shape
+}
+
 type dmSpriteCache struct {
 	m         map[*dmShaped]*dmSprite
 	scale     float32
@@ -946,8 +969,8 @@ var (
 func (a *app) danmakuText(text string) *dmShaped {
 	st := a.danmakuStyle()
 	key := emojiKey{text: text, size: st.Size, weight: st.Weight}
-	if e, ok := a.emojiCache[key]; ok && e.dm != nil && e.dm.stroke == st.Stroke {
-		return e.dm
+	if shape := a.dmShapes.items[key]; shape != nil && shape.stroke == st.Stroke {
+		return shape
 	}
 	a.emojiSpans(text, st.Size, st.Weight)
 	e := a.emojiCache[key]
@@ -997,8 +1020,7 @@ func (a *app) danmakuText(text string) *dmShaped {
 	for i, r := range e.refs {
 		sh.pics[i] = r.url
 	}
-	e.dm = sh
-	a.emojiCache[key] = e
+	a.dmShapes.put(key, sh)
 	return sh
 }
 
@@ -1030,7 +1052,7 @@ func (a *app) danmakuLayer(c *ui.Context, key string, moving bool, fly func(w, h
 		var late time.Duration
 		var pt dmPointer
 		if moving {
-			late = time.Since(p.Now())
+			late = a.clockNow().Sub(p.Now())
 			pt.x, pt.y, pt.over = canvas.PointerPosition()
 		}
 		flying, next := fly(r.W, r.H, late, pt)

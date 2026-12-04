@@ -121,6 +121,7 @@ type tvPlayer struct {
 	liveList     ui.ListState
 
 	cues       []tvbox.SubtitleCue
+	cueIndex   tvbox.SubtitleIndex
 	subIdx     int // -1 off
 	subLoading bool
 	subGen     int
@@ -871,6 +872,7 @@ func (a *app) tvPlayEpisodeCore(tp *tvPlayer, routeIdx, epIdx int, resume time.D
 	tp.wantRoute, tp.wantEp = tp.detail.Routes[routeIdx].Flag, epIdx
 	tp.res, tp.streamIdx = nil, 0
 	tp.cues, tp.subIdx, tp.subLoading = nil, -1, false
+	tp.cueIndex = tvbox.SubtitleIndex{}
 	tp.subGen++
 	tp.errMsg, tp.finished, tp.paused, tp.dragging = "", false, false, false
 	tp.hintDismissed = false
@@ -1368,6 +1370,7 @@ func (a *app) tvLoadSubtitle(tp *tvPlayer, idx int) {
 	t := a.tv
 	tp.subGen++
 	tp.cues, tp.subLoading = nil, false
+	tp.cueIndex = tvbox.SubtitleIndex{}
 	if t == nil || t.svc == nil || tp.res == nil || idx < 0 || idx >= len(tp.res.Subs) {
 		tp.subIdx = -1
 		return
@@ -1380,6 +1383,7 @@ func (a *app) tvLoadSubtitle(tp *tvPlayer, idx int) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), tvRequestTimeout)
 		cues, err := svc.FetchSubtitle(ctx, track, hdrs)
+		index := tvbox.IndexSubtitles(cues)
 		cancel()
 		a.post(func() {
 			if a.tv != t || tp.subGen != gen {
@@ -1390,7 +1394,7 @@ func (a *app) tvLoadSubtitle(tp *tvPlayer, idx int) {
 				a.toast = "字幕加载失败：" + err.Error()
 				return
 			}
-			tp.cues = cues
+			tp.cues, tp.cueIndex = cues, index
 		})
 	}()
 }
@@ -1740,7 +1744,7 @@ func (a *app) tvSubtitleOverlay(c *ui.Context, tp *tvPlayer, at time.Duration, b
 	if tp.subIdx < 0 || len(tp.cues) == 0 || a.clear {
 		return
 	}
-	text := tvbox.ActiveSubtitle(tp.cues, at)
+	text := tp.cueIndex.Active(at)
 	if text == "" {
 		return
 	}

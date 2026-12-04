@@ -19,7 +19,9 @@ func TestVideoSheetKeepsReboundFullscreen(t *testing.T) {
 	previous := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	previous.loadSettings(file)
 	previous.bindKey(actFullscreen, keyCombo{0, ui.KeyF})
-	previous.saveSettings()
+	if err := previous.flushSettings(); err != nil {
+		t.Fatal(err)
+	}
 
 	p := stub("推荐", 1)
 	s := p.list[0]
@@ -95,6 +97,7 @@ func TestSettings(t *testing.T) {
 	a.setVolume(0.4, false) // as the bar's volume
 	a.setDanmakuStyle(danmakuStyle{Speed: 0.75, Size: 21, Weight: dmWeightNormal, Stroke: dmStrokeThick, Opacity: 0.75, Area: 0.75})
 	tt.Frame()
+	flushTestSettings(t, a)
 	b, err := os.ReadFile(file)
 	if err != nil || !strings.Contains(string(b), `"autoNext": true`) || !strings.Contains(string(b), `"volume": 0.4`) || !strings.Contains(string(b), `"danmakuStroke": "thick"`) || !strings.Contains(string(b), `"danmakuWeight": 500`) || !strings.Contains(string(b), `"danmakuArea": 0.75`) {
 		t.Fatalf("written: %s, %v", b, err)
@@ -129,6 +132,7 @@ func TestSeeThroughKeys(t *testing.T) {
 	if !tt.HasText("透明度 60%") {
 		t.Fatalf("past the most see-through and one back: texts %q, want 透明度 60%%", tt.Texts())
 	}
+	flushTestSettings(t, a)
 	next := &app{}
 	next.loadSettings(file)
 	if next.seeThrough != 0.6 {
@@ -196,10 +200,18 @@ func TestSeeThroughMenuAndSlider(t *testing.T) {
 	if a.seeThrough != maxSeeThrough || a.alwaysOnTop || !tt.HasText("70%") {
 		t.Fatalf("slider at its end: see-through %v, pinned %v", a.seeThrough, a.alwaysOnTop)
 	}
+	flushTestSettings(t, a)
 	next := &app{}
 	next.loadSettings(file)
 	if next.seeThrough != maxSeeThrough {
 		t.Fatalf("read back: %v", next.seeThrough)
+	}
+}
+
+func flushTestSettings(t *testing.T, a *app) {
+	t.Helper()
+	if err := a.flushSettings(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -211,7 +223,7 @@ func TestPlaybackSpeedSettings(t *testing.T) {
 	a.loadSettings(file)
 	for _, speed := range speeds {
 		a.setSpeed(speed)
-		a.saveSettings()
+		flushTestSettings(t, a)
 		next := &app{}
 		next.loadSettings(file)
 		if next.speed != speed || math.Float64frombits(next.speedBits.Load()) != speed {
@@ -244,6 +256,7 @@ func TestSpeedStepSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	flushTestSettings(t, a)
 	next := &app{}
 	next.loadSettings(file)
 	if next.playSpeedStep() != 0.5 || next.speed != 1.1 {
@@ -317,6 +330,7 @@ func TestKeyBindingSettings(t *testing.T) {
 		t.Fatalf("Esc: recording %v, 设置 open %v", a.keyRec, a.settingsOpen)
 	}
 
+	flushTestSettings(t, a)
 	next := &app{}
 	next.loadSettings(file)
 	if next.bound(actSpeedUp).name != "J" || next.bound(actClear).name != "]" || next.bound(actTheater).name != "T" {
@@ -325,6 +339,7 @@ func TestKeyBindingSettings(t *testing.T) {
 
 	tvClickScrolled(t, a, tt, "恢复默认")
 	tt.Frame()
+	flushTestSettings(t, a)
 	if b, _ := os.ReadFile(file); strings.Contains(string(b), "keyBindings") || a.bound(actSpeedUp).name != "]" {
 		t.Fatalf("after 恢复默认: %s", b)
 	}
@@ -364,6 +379,7 @@ func TestKeyBindingSettings(t *testing.T) {
 	if a.keyRec != nil || a.bound(actBoss).combos[0].accelerator() != "Ctrl+Alt+B" {
 		t.Fatalf("Ctrl+Alt+B for 老板键: %v", a.bound(actBoss).combos)
 	}
+	flushTestSettings(t, a)
 	again := &app{}
 	again.loadSettings(file)
 	if again.bound(actBoss).name != a.bound(actBoss).name {

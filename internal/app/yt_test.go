@@ -412,6 +412,7 @@ func TestYTModeSwitchLazyInitAndPersistence(t *testing.T) {
 		t.Fatalf("expected home video card rendered, texts=%q", tt.Texts())
 	}
 
+	flushTestSettings(t, a)
 	// Verify persistence of mode="youtube".
 	a2 := &app{}
 	a2.loadSettings(settingsPath)

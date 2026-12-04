@@ -752,7 +752,7 @@ func TestBiliModeSwitchLazyInitAndPersistence(t *testing.T) {
 	}
 
 	// Verify persisted mode restores cleanly.
-	a.saveSettings()
+	flushTestSettings(t, a)
 	reloaded := &app{}
 	reloaded.loadSettings(settingsPath)
 	if reloaded.mode != modeBili {

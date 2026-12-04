@@ -122,7 +122,8 @@ type AccountService struct {
 	sessionPath string
 	apiBase     string
 	passport    string
-	transport   http.RoundTripper // nil builds one from cfg
+	transport   http.RoundTripper // optional test override
+	rpcClient   *http.Client
 	device      func(ctx context.Context) (deviceIdentity, error)
 	hydrate     func(ctx context.Context, ids []string) (map[string]Series, error)
 	now         func() time.Time
@@ -151,20 +152,48 @@ func NewAccountService(c *Client) *AccountService {
 	if profilePath != "" {
 		s.sessionPath = filepath.Join(filepath.Dir(profilePath), sessionFileName)
 	}
+	var deviceMu sync.Mutex
+	var cached deviceIdentity
+	var cachedPath string
+	var cachedFile os.FileInfo
 	s.device = func(ctx context.Context) (deviceIdentity, error) {
-		if profilePath == "" {
+		deviceMu.Lock()
+		defer deviceMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return deviceIdentity{}, err
+		}
+		c.mu.RLock()
+		path, store, client := c.profilePath, c.profiles, c.sdk
+		c.mu.RUnlock()
+		if path == "" {
 			return deviceIdentity{}, ErrNoProfileDir
 		}
-		return loadDeviceIdentity(ctx, newProfileStore(profilePath), func(ctx context.Context) {
+		file, _ := os.Stat(path)
+		if cachedPath == path && sameProfileFile(cachedFile, file) {
+			return cached, nil
+		}
+		cachedFile = nil
+		id, err := loadDeviceIdentity(ctx, store, func(ctx context.Context) {
 			// Any anonymous read registers the guest device first.
-			_, _ = c.sdkClient().SearchCues(ctx)
+			_, _ = client.SearchCues(ctx)
 		})
+		if err == nil && file != nil {
+			after, _ := os.Stat(path)
+			if sameProfileFile(file, after) {
+				cached, cachedPath, cachedFile = id, path, after
+			}
+		}
+		return id, err
 	}
 	s.hydrate = func(ctx context.Context, ids []string) (map[string]Series, error) {
 		return hydrateSeries(ctx, c, ids)
 	}
 	s.loadSession()
 	return s
+}
+
+func sameProfileFile(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 func loadDeviceIdentity(ctx context.Context, store sdk.ProfileStore, register func(context.Context)) (deviceIdentity, error) {
@@ -190,21 +219,36 @@ func loadDeviceIdentity(ctx context.Context, store sdk.ProfileStore, register fu
 // Reconfigure picks up a changed direct-connection setting.
 func (s *AccountService) Reconfigure(cfg Config) {
 	s.mu.Lock()
+	var old *http.Client
+	if s.cfg.Direct != cfg.Direct && s.transport == nil {
+		old, s.rpcClient = s.rpcClient, nil
+	}
 	s.cfg = cfg
 	s.mu.Unlock()
+	if old != nil {
+		old.CloseIdleConnections()
+	}
 }
 
-func (s *AccountService) roundTripper() http.RoundTripper {
+func (s *AccountService) httpClient() *http.Client {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.transport != nil {
-		return s.transport
+	if s.rpcClient == nil {
+		tr := s.transport
+		if tr == nil {
+			built := cloneDefaultHTTPTransport()
+			if s.cfg.Direct {
+				built.Proxy = nil
+			}
+			tr = built
+		}
+		s.rpcClient = &http.Client{
+			Timeout:       20 * time.Second,
+			Transport:     tr,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 	}
-	tr := cloneDefaultHTTPTransport()
-	if s.cfg.Direct {
-		tr.Proxy = nil
-	}
-	return tr
+	return s.rpcClient
 }
 
 func (s *AccountService) LoggedIn() bool {
@@ -303,13 +347,9 @@ func (s *AccountService) QRGenerate(ctx context.Context) (QRCode, error) {
 		return QRCode{}, ErrNoProfileDir
 	}
 	jar, _ := cookiejar.New(nil)
-	client := &http.Client{
-		Timeout:       20 * time.Second,
-		Transport:     s.roundTripper(),
-		Jar:           jar,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	attempt := &qrAttempt{jar: jar, client: client}
+	client := *s.httpClient()
+	client.Jar = jar
+	attempt := &qrAttempt{jar: jar, client: &client}
 	data, err := s.passportGET(ctx, attempt, "/passport/web/get_qrcode/")
 	if err != nil {
 		return QRCode{}, err

@@ -81,6 +81,8 @@ type hgAuth struct {
 	resvLoading    bool
 	resvErr        string
 	reserveBusy    map[string]bool
+	trackRev       uint64
+	resRev         uint64
 
 	upBusy    bool
 	upPending []hg.CloudProgress
@@ -185,6 +187,7 @@ func (a *app) hgRefreshCloud() {
 				au.favErr = errText(err)
 				if err == nil {
 					au.favs, au.favLoaded = favs, true
+					au.trackRev++
 				}
 			})
 		}()
@@ -207,6 +210,7 @@ func (a *app) hgRefreshCloud() {
 				au.resvErr = errText(err)
 				if err == nil {
 					au.resvUpcoming, au.resvOnline, au.resvLoaded = upcoming, online, true
+					au.resRev++
 					a.hgApplyCloudOnlineReservations(h, online)
 				}
 			})
@@ -251,6 +255,7 @@ func hgReadCloudHistory(ctx context.Context, api hgAccountAPI) ([]hg.CloudProgre
 
 func (au *hgAuth) setCloudHistory(items []hg.CloudProgress) {
 	au.hist, au.histLoaded = items, true
+	au.trackRev++
 	au.histBy = make(map[string]hg.CloudProgress, len(items))
 	for _, p := range items {
 		au.histBy[p.Series.ID] = p
@@ -554,6 +559,7 @@ func (a *app) hgSendProgress(p hg.CloudProgress) {
 				au.histBy[p.Series.ID] = p
 				au.hist = slices.DeleteFunc(au.hist, func(x hg.CloudProgress) bool { return x.Series.ID == p.Series.ID })
 				au.hist = slices.Insert(au.hist, 0, p)
+				au.trackRev++
 			}
 			if len(au.upPending) > 0 {
 				next := au.upPending[0]
@@ -576,6 +582,7 @@ func (a *app) hgSyncFavorite(series hg.Series, add bool) {
 	before := au.favs
 	if !add {
 		au.favs = slices.DeleteFunc(slices.Clone(au.favs), func(f hg.CloudFavorite) bool { return f.Series.ID == series.ID })
+		au.trackRev++
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
@@ -589,10 +596,12 @@ func (a *app) hgSyncFavorite(series hg.Series, add bool) {
 				a.toast = "红果账号追剧没同步上：" + err.Error()
 				if !add {
 					au.favs = before
+					au.trackRev++
 				}
 				return
 			}
 			au.favs, au.favLoaded, au.favErr = favs, true, ""
+			au.trackRev++
 		})
 	}()
 }
@@ -630,6 +639,7 @@ func (a *app) hgReserve(series hg.Series) {
 				a.toast = "红果已接受预约请求，尚未在账号列表确认"
 			default:
 				au.resvUpcoming, au.resvLoaded = upcoming, true
+				au.resRev++
 				a.toast = onOff(hgCloudReservedIn(au, series.ID), "已预约「"+series.Title+"」", "红果已接受预约请求，尚未在账号列表确认")
 			}
 		})

@@ -593,7 +593,7 @@ func TestTVPosterLongPressSearchesTitle(t *testing.T) {
 			x, y := r.X+r.W/2, r.Y+r.H/2
 			tt.Press(x, y)
 			tvFrames(a, tt, 1)
-			tv.posterPress.since = time.Now().Add(-tvLongPressDelay) // the half-second hold
+			tt.Advance(tvLongPressDelay)
 			tvFrames(a, tt, 1)
 			tt.Release(x, y)
 		}
