@@ -1517,6 +1517,7 @@ func (a *app) acfunOpenStream(d *acfunApp) {
 	wantQuality := dp.quality
 	go func() {
 		pctx, pcancel := context.WithTimeout(ctx, 25*time.Second)
+		defer pcancel()
 		var play acfun.Play
 		var err error
 		if bangumiID != "" {
@@ -1527,7 +1528,11 @@ func (a *app) acfunOpenStream(d *acfunApp) {
 				// author / liked-collected-bananaed state are all zero.
 				// Fire a plain Play() for the same videoID to fill those
 				// metadata fields, then merge over the theater URL/sources.
-				if meta, merr := d.svc.Play(pctx, itemVideoID); merr == nil {
+				// Use a *separate* 10s context so a slow TheaterPlay cannot
+				// starve the metadata call of its remaining budget.
+				mctx, mcancel := context.WithTimeout(ctx, 10*time.Second)
+				defer mcancel()
+				if meta, merr := d.svc.Play(mctx, itemVideoID); merr == nil {
 					if play.Title == "" {
 						play.Title = meta.Title
 					}
