@@ -215,3 +215,50 @@ func TestCastPlayReportsUPnPError(t *testing.T) {
 		t.Fatalf("Play sent after a failed SetAVTransportURI: %+v", got)
 	}
 }
+
+func TestDiscoverCastDevicesRejectsSpoofedHostAndBoundsFlood(t *testing.T) {
+	var hits int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		fmt.Fprint(w, nestedRendererXML)
+	}))
+	defer srv.Close()
+
+	// 1. Spoofed host / metadata IP from loopback sender is rejected with 0 HTTP hits.
+	fakeSSDP(t, "http://169.254.169.254/latest/meta-data/", "http://192.168.1.99:8080/desc.xml")
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	devs, err := DiscoverCastDevices(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devs) != 0 {
+		t.Fatalf("expected 0 devices for spoofed hosts, got %+v", devs)
+	}
+
+	// 2. parseCastDescription rejects cross-host URLBase / controlURL.
+	if _, err := parseCastDescription("http://192.168.1.10:8080/desc.xml", []byte(urlBaseRendererXML("http://127.0.0.1:9000/"))); err == nil {
+		t.Fatal("parseCastDescription accepted cross-host URLBase")
+	}
+
+	// 3. Burst of >64 unique locations is strictly capped at maxCastLocations.
+	locs := make([]string, maxCastLocations+40)
+	for i := range locs {
+		locs[i] = fmt.Sprintf("%s/dev/%d.xml", srv.URL, i)
+	}
+	fakeSSDP(t, locs...)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel2()
+	if _, err := DiscoverCastDevices(ctx2); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	gotHits := hits
+	mu.Unlock()
+	if gotHits > maxCastLocations {
+		t.Fatalf("describeCastDevice hit %d times, want <= %d", gotHits, maxCastLocations)
+	}
+}

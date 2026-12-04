@@ -374,6 +374,20 @@ func (yp *ytPlayer) duration() time.Duration {
 	return 0
 }
 
+func (yp *ytPlayer) resolveLivePos(pos time.Duration, liveSeeking bool) time.Duration {
+	if yp.seeking {
+		if !liveSeeking {
+			yp.seeking = false
+		} else {
+			return yp.seekTo
+		}
+	}
+	if pos > 0 {
+		return pos
+	}
+	return yp.resume
+}
+
 func (yp *ytPlayer) at() time.Duration {
 	if yp == nil {
 		return 0
@@ -383,17 +397,7 @@ func (yp *ytPlayer) at() time.Duration {
 			if sp, ok := yp.pl.vp.(*streamPlayer); ok {
 				sp.update()
 			}
-			pos := yp.pl.live.Position()
-			if yp.seeking {
-				if !yp.pl.live.Seeking() && (pos-yp.seekTo).Abs() < 2*time.Second {
-					yp.seeking = false
-				} else {
-					return yp.seekTo
-				}
-			}
-			if pos > 0 {
-				return pos
-			}
+			return yp.resolveLivePos(yp.pl.live.Position(), yp.pl.live.Seeking())
 		} else if cp, ok := yp.pl.vp.(hgClockPlayer); ok {
 			if pos := cp.Position(); pos > 0 {
 				return pos
