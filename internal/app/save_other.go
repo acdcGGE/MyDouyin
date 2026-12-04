@@ -383,9 +383,19 @@ func (a *app) tvDownload(tp *tvPlayer) {
 	}()
 }
 
-// probeHLSPlaylist fetches the .m3u8 playlist, returns (playlistText, isVOD, error).
-// isVOD == true means #EXT-X-ENDLIST is present — all segments known up-front.
+// probeHLSPlaylist fetches the .m3u8 playlist, returns (effectivePlaylist,
+// isVOD, error).  It follows up to 3 levels of master-playlist nesting
+// (where the top playlist only contains #EXT-X-STREAM-INF entries and no
+// #EXT-X-ENDLIST).  isVOD == true means the effective playlist has
+// #EXT-X-ENDLIST — all segments known up-front, safe to download.
 func probeHLSPlaylist(client *http.Client, headers map[string]string, rawURL string) (string, bool, error) {
+	return probeHLSPlaylistDepth(client, headers, rawURL, 0)
+}
+
+func probeHLSPlaylistDepth(client *http.Client, headers map[string]string, rawURL string, depth int) (string, bool, error) {
+	if depth > 3 {
+		return "", false, fmt.Errorf("HLS 播放列表嵌套超过 3 层")
+	}
 	if client == nil {
 		client = http.DefaultClient
 	}
@@ -411,8 +421,50 @@ func probeHLSPlaylist(client *http.Client, headers map[string]string, rawURL str
 		return "", false, err
 	}
 	text := string(b)
-	isVOD := strings.Contains(text, "#EXT-X-ENDLIST")
-	return text, isVOD, nil
+	if strings.Contains(text, "#EXT-X-ENDLIST") {
+		return text, true, nil
+	}
+	// Master playlist: find first media-playlist URL and recurse.
+	mediaURL, ok := firstMediaPlaylistURL(rawURL, text)
+	if !ok {
+		return text, false, nil // no ENDLIST, no stream entries — real live
+	}
+	return probeHLSPlaylistDepth(client, headers, mediaURL, depth+1)
+}
+
+// firstMediaPlaylistURL scans a master-playlist body and returns the URL of
+// the first child media playlist referenced after any #EXT-X-STREAM-INF.
+// Relative URLs are resolved against base.
+func firstMediaPlaylistURL(base, body string) (string, bool) {
+	baseURL, _ := url.Parse(base)
+	lines := strings.Split(body, "\n")
+	for i := 0; i < len(lines); i++ {
+		ln := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(ln, "#EXT-X-STREAM-INF:") {
+			// Next non-empty, non-comment line should be the URL.
+			for j := i + 1; j < len(lines); j++ {
+				nxt := strings.TrimSpace(lines[j])
+				if nxt == "" || strings.HasPrefix(nxt, "#") {
+					continue
+				}
+				return resolveURL(baseURL, nxt), true
+			}
+		}
+		// Also tolerate #EXT-X-MEDIA:TYPE=SUBTITLES,URI="..." — skip those,
+		// we only want video+audio renditions.
+	}
+	return "", false
+}
+
+func resolveURL(base *url.URL, ref string) string {
+	if base == nil {
+		return ref
+	}
+	u, err := url.Parse(ref)
+	if err != nil {
+		return ref
+	}
+	return base.ResolveReference(u).String()
 }
 
 // runFFmpegHLS runs ffmpeg to download all HLS segments and remux to .mp4.
