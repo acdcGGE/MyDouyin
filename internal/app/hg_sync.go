@@ -29,6 +29,12 @@ const (
 const (
 	hgWebLoginDomain = "hongguoduanju.com"
 	hgWebLoginURL    = "https://" + hgWebLoginDomain + "/"
+
+	hgWebLoginScrollableDialog = `document.addEventListener("DOMContentLoaded", () => {
+	const style = document.createElement("style");
+	style.textContent = '[role="dialog"]{overflow-x:hidden!important;overflow-y:auto!important;overscroll-behavior:contain}';
+	document.head.appendChild(style);
+});`
 )
 
 var (
@@ -74,6 +80,7 @@ type hgAccountAPI interface {
 	SetCloudFavorite(ctx context.Context, seriesID string, add bool) ([]hg.CloudFavorite, error)
 	CloudReservations(ctx context.Context, online bool) ([]hg.CloudReservation, error)
 	CloudReserve(ctx context.Context, seriesID string) error
+	SendDanmaku(ctx context.Context, seriesID, episodeID string, at time.Duration, text string) (hg.Danmaku, error)
 }
 
 // hgAuth is the signed-in account state. Logout replaces it wholesale, so
@@ -929,7 +936,7 @@ func (a *app) hgOpenWebLogin() {
 	if a.win != nil {
 		v, err := a.win.NewWebView(mygo.WebViewOptions{
 			URL:             "about:blank",
-			Page:            mygo.PageOptions{UserAgentSuffix: safariUA},
+			Page:            mygo.PageOptions{UserAgentSuffix: safariUA, PreloadScript: hgWebLoginScrollableDialog},
 			BackgroundColor: onOff(pal.dark, "#1b1c23", "#ffffff"),
 		})
 		if err != nil {

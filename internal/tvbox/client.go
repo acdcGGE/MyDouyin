@@ -304,15 +304,15 @@ type slowSwitchReader struct {
 	origStart int64
 	origEnd   int64 // -1 means open-ended
 
-	mu          sync.Mutex
-	cur         io.ReadCloser
-	read        int64
-	startedAt   time.Time
-	settled     bool
-	needSwitch  bool
-	stalled     bool
-	closed      bool
-	stallTimer  *time.Timer
+	mu         sync.Mutex
+	cur        io.ReadCloser
+	read       int64
+	startedAt  time.Time
+	settled    bool
+	needSwitch bool
+	stalled    bool
+	closed     bool
+	stallTimer *time.Timer
 }
 
 func newSlowSwitchReader(c *Client, req *http.Request, resp *http.Response) *slowSwitchReader {
@@ -758,12 +758,23 @@ func isImageMagic(b []byte) bool {
 }
 
 // fetchSource reads an http(s) URL (following redirects; the final URL is
-// returned) or a local file path / file:// URL.
-func (c *Client) fetchSource(ctx context.Context, src string, headers map[string]string, limit int64) ([]byte, string, error) {
+// returned) or, when allowLocal is true, a local file path / file:// URL.
+// Windows UNC / network share paths are always rejected.
+func (c *Client) fetchSource(ctx context.Context, src string, headers map[string]string, limit int64, allowLocal bool) ([]byte, string, error) {
+	src = strings.TrimSpace(src)
 	if isHTTP(src) {
 		return c.do(ctx, http.MethodGet, src, nil, headers, c.ua, limit)
 	}
+	if !allowLocal {
+		return nil, "", fmt.Errorf("tvbox: refusing to read non-http source %q", src)
+	}
+	if isUNCPath(src) {
+		return nil, "", fmt.Errorf("tvbox: refusing to open UNC/network path %q", src)
+	}
 	p := localPath(src)
+	if isUNCPath(p) {
+		return nil, "", fmt.Errorf("tvbox: refusing to open UNC/network path %q", src)
+	}
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, "", fmt.Errorf("tvbox: open %s: %w", p, err)
@@ -1593,13 +1604,11 @@ func isHeaderChar(b byte) bool {
 }
 
 func (c *Client) FetchSubtitle(ctx context.Context, track SubtitleTrack, headers map[string]string) ([]SubtitleCue, error) {
-	var data []byte
-	var err error
-	if isHTTP(track.URL) {
-		data, _, err = c.do(ctx, http.MethodGet, track.URL, nil, headers, DefaultUserAgent, maxSubtitleBytes)
-	} else {
-		data, _, err = c.fetchSource(ctx, track.URL, nil, maxSubtitleBytes)
+	u := strings.TrimSpace(track.URL)
+	if !isHTTP(u) {
+		return nil, fmt.Errorf("tvbox: refusing to fetch non-http subtitle %q", track.URL)
 	}
+	data, _, err := c.do(ctx, http.MethodGet, u, nil, headers, DefaultUserAgent, maxSubtitleBytes)
 	if err != nil {
 		return nil, err
 	}

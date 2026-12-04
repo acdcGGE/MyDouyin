@@ -929,7 +929,7 @@ func TestPlayEncodesRawMediaPaths(t *testing.T) {
 			t.Errorf("safeMediaURL(%q) = %q, want %q", raw, got, want)
 		}
 	}
-	if chs := parseLiveTXT("央视,http://live/CCTV1 高清.m3u8$线路1#rtmp://r/央视", nil); len(chs) != 1 ||
+	if chs := parseLiveTXT("央视,http://live/CCTV1 高清.m3u8$线路1#rtmp://r/央视", nil, true); len(chs) != 1 ||
 		!reflect.DeepEqual(chs[0].URLs, []string{"http://live/CCTV1%20%E9%AB%98%E6%B8%85.m3u8", "rtmp://r/央视"}) {
 		t.Fatalf("live txt = %+v", chs)
 	}

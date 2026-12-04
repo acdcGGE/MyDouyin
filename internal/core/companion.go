@@ -27,6 +27,10 @@ type companionState struct {
 	mu       sync.Mutex
 	caps     []string
 	syncTime *time.Timer // a pending history sync
+
+	// syncMu runs one desktop sync at a time, export through import, so a
+	// sync that exported an older snapshot cannot land after a newer one.
+	syncMu sync.Mutex
 }
 
 // externalEngine is MyTV's hook for the desktop's TVBox T3 engine.
@@ -69,15 +73,21 @@ func (s *companionState) built(m Mode, a adapter) {
 	}
 }
 
+func (s *companionState) updateEngine() {
+	s.c.profileMu.RLock()
+	defer s.c.profileMu.RUnlock()
+	if a := s.c.modes[ModeTVBox].loaded(); a != nil {
+		s.built(ModeTVBox, a)
+	}
+}
+
 func (s *companionState) onStatus(online bool) {
 	peer, paired := s.client.Paired()
 	s.c.env.events.Emit(EvCompanionStatus, map[string]any{"paired": paired, "online": online, "peerName": peer.Name})
 	if !online {
 		return
 	}
-	if a := s.c.modes[ModeTVBox].loaded(); a != nil {
-		s.built(ModeTVBox, a)
-	}
+	s.updateEngine()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -214,11 +224,7 @@ func (c *Core) compUnpair(*http.Request) (any, error) {
 		return nil, err
 	}
 	c.env.events.Emit(EvCompanionStatus, map[string]any{"paired": false, "online": false, "peerName": ""})
-	if a := c.modes[ModeTVBox].loaded(); a != nil {
-		if e, ok := a.(externalEngine); ok {
-			_ = e.SetExternalEngine("")
-		}
-	}
+	c.comp.updateEngine()
 	return map[string]bool{"ok": true}, nil
 }
 
@@ -258,6 +264,8 @@ func (r syncResult) summary() string {
 // using them are rebuilt, and its proxy, TikTok region and blocked words
 // go into the TV's settings.
 func (c *Core) syncCompanion(ctx context.Context) (syncResult, error) {
+	c.comp.syncMu.Lock()
+	defer c.comp.syncMu.Unlock()
 	exp, err := c.comp.client.Export(ctx, companion.PartConfig, companion.PartSessions)
 	if err != nil {
 		return syncResult{}, err
@@ -278,6 +286,12 @@ func (c *Core) importFiles(files []companion.File) (int, error) {
 		if !ok {
 			continue
 		}
+		if n == 0 {
+			// Close may flush local state. Do it before the first importable file.
+			c.profileMu.Lock()
+			defer c.profileMu.Unlock()
+			c.resetModes()
+		}
 		if rel == "Douyin/settings.json" {
 			if err := c.importDesktopSettings(f.Data); err != nil {
 				return n, err
@@ -289,11 +303,6 @@ func (c *Core) importFiles(files []companion.File) (int, error) {
 			return n, err
 		}
 		n++
-	}
-	if n > 0 {
-		for _, l := range c.modes {
-			l.reset()
-		}
 	}
 	return n, nil
 }

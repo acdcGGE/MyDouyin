@@ -371,6 +371,8 @@ type app struct {
 
 	quality     string  // the definition chosen, "" or "智能" for Douyin's pick
 	liveQuality string  // the live room definition chosen, "" or "智能" for live default
+	ytQuality   int     // MyYouTube's 固定画质: the height each video starts at, 0 for 自动 (#128)
+	ytTheater   bool    // MyYouTube opens videos in 剧场, as its 剧场 button last left it (#130)
 	volume      float64 // 0 to 1
 	muted       bool
 	clear       bool    // 清屏: the video alone, without its text, rail or bullet comments
@@ -425,14 +427,14 @@ type app struct {
 	shareOpen    bool
 	shareQuery   string
 	shareBox     ui.Handle
-	shareFriends []dy.User
+	shareFriends []dy.Sharee
 	shareLoading bool
 	shareMsg     string
 	shared       map[string]string
 	// friendsToShare and sendShare are dy's ShareFriends and ShareTo; a test
 	// puts its own.
-	friendsToShare func() ([]dy.User, error)
-	sendShare      func(v dy.Video, u dy.User) error
+	friendsToShare func() ([]dy.Sharee, error)
+	sendShare      func(v dy.Video, u dy.Sharee) error
 
 	markNotInterested func(id string) error
 	setRecommended    func(id string, on bool) error
@@ -485,9 +487,10 @@ type app struct {
 	saved        settings     // latest settings queued for disk
 	settingsSave settingsWriter
 
-	hub    *hub.Log   // the cross-mode watch timeline and recent searches (hub_ui.go)
-	hubUI  hubUIState // its 历史 / 全部来源搜索 panel
-	hubRev int        // counts what was recorded, so the panel reloads after one
+	hub     *hub.Log   // the cross-mode watch timeline and recent searches (hub_ui.go)
+	hubUI   hubUIState // its 历史 / 全部来源搜索 panel
+	hubRev  int        // counts what was recorded, so the panel reloads after one
+	hubLast hub.Item   // the item recorded last, which a relaunch for an update opens again (#131)
 
 	mode          appMode
 	brandMenuOpen bool
@@ -525,6 +528,7 @@ type app struct {
 	hgSignerToken        string
 	hgFeedScope          string // what 红果刷剧 plays, one of hgFeedScopes' values (#62)
 	hgFeedEpisodes       bool   // 刷剧's wheel and ↑/↓ go to another episode before another drama (#62)
+	hgSourceReader       bool   // Media Engine here rejected 红果's HEVC: open episodes with Source Reader (#52)
 	hgSignerURLBox       ui.Handle
 	hgSignerTokenBox     ui.Handle
 	hgSignerURLFocused   bool
@@ -1046,7 +1050,7 @@ func (a *app) loadShareFriends() {
 
 // shareTo sends v to u in a direct message, the panel's button showing how
 // it goes; one that fails can be tried again, and says why.
-func (a *app) shareTo(v dy.Video, u dy.User) {
+func (a *app) shareTo(v dy.Video, u dy.Sharee) {
 	if a.sendShare == nil {
 		return
 	}
@@ -3728,7 +3732,7 @@ func Run() error {
 	a.publishComment, a.uploadCommentImage = c.PublishComment, c.UploadCommentImage
 	a.replies = c.Replies
 	a.friendsToShare = c.ShareFriends
-	a.sendShare = func(v dy.Video, u dy.User) error { return c.ShareTo(v, u, false) }
+	a.sendShare = func(v dy.Video, u dy.Sharee) error { return c.ShareTo(v, u, false) }
 	a.markNotInterested, a.setRecommended = c.MarkNotInterested, c.SetRecommended
 	a.setLater = c.SetWatchLater
 	a.sendWatched = c.Watched
@@ -3862,6 +3866,7 @@ func Run() error {
 		if launchNotice != "" {
 			a.hgOpenReleaseNotice(launchNotice)
 		}
+		a.resumeLaunch(os.Args[1:])
 		a.watchUpdates()
 		if f := stallFile(); f != "" {
 			go watchMainThread(context.Background(), func(fn func()) { go mygo.RunOnMain(fn) }, f, mainStallAfter)

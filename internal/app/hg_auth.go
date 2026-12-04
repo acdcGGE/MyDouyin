@@ -90,7 +90,7 @@ func (a *app) hgLoginDialog(c *ui.Context) {
 		}
 		if au.loginMode == hgLoginWeb {
 			w, h := c.Size()
-			panel.Width(min(920, max(360, w-48))).Height(min(680, max(420, h-48))).
+			panel.Width(min(920, max(360, w-48))).Height(min(720, max(420, h-48))).
 				Padding(14, 16).Gap(10).Radius(16).Clip()
 			a.hgWebLoginBody(c, au)
 		} else {

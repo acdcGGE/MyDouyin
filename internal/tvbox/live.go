@@ -3,11 +3,27 @@ package tvbox
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 )
 
 const maxLiveBytes = 16 << 20
+
+func allowLiveChannelURL(raw string, allowLocal bool) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || isUNCPath(s) {
+		return false
+	}
+	if allowLocal {
+		return true
+	}
+	u, err := url.Parse(s)
+	if err != nil || len(u.Scheme) <= 1 || strings.EqualFold(u.Scheme, "file") {
+		return false
+	}
+	return true
+}
 
 // LoadLive returns the grouped channels of a live source: its inline
 // channels, or the M3U / TVBox TXT playlist at src.URL (http(s) or local).
@@ -18,11 +34,27 @@ func (c *Client) LoadLive(ctx context.Context, src LiveSource) ([]LiveGroup, err
 		if u == "" {
 			return nil, fmt.Errorf("tvbox: live source %q has no url", src.Name)
 		}
-		data, _, err := c.fetchSource(ctx, u, src.Headers, maxLiveBytes)
+		allowLocal := !src.Remote && !isHTTP(u)
+		data, _, err := c.fetchSource(ctx, u, src.Headers, maxLiveBytes, allowLocal)
 		if err != nil {
 			return nil, err
 		}
-		channels = parsePlaylist(decodeConfigText(string(data)), src.Headers)
+		channels = parsePlaylist(decodeConfigText(string(data)), src.Headers, allowLocal)
+	} else if src.Remote {
+		filtered := make([]LiveChannel, 0, len(channels))
+		for _, ch := range channels {
+			var urls []string
+			for _, u := range ch.URLs {
+				if allowLiveChannelURL(u, false) {
+					urls = append(urls, u)
+				}
+			}
+			if len(urls) > 0 {
+				ch.URLs = urls
+				filtered = append(filtered, ch)
+			}
+		}
+		channels = filtered
 	}
 	groups := groupChannels(channels)
 	if len(groups) == 0 {
@@ -35,15 +67,24 @@ var m3uAttrRe = regexp.MustCompile(`([\w-]+)="([^"]*)"`)
 
 // parsePlaylist parses #EXTM3U or TVBox TXT ("分组,#genre#" / "名称,地址1#地址2")
 // playlists; defaults are copied into each channel's headers.
-func parsePlaylist(text string, defaults map[string]string) []LiveChannel {
+func parsePlaylist(text string, defaults map[string]string, allowLocal bool) []LiveChannel {
 	text = strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r\n", "\n")
-	if strings.HasPrefix(strings.TrimSpace(text), "#EXTM3U") {
-		return parseM3U(text, defaults)
+	if isM3U(text) {
+		return parseM3U(text, defaults, allowLocal)
 	}
-	return parseLiveTXT(text, defaults)
+	return parseLiveTXT(text, defaults, allowLocal)
 }
 
-func parseM3U(text string, defaults map[string]string) []LiveChannel {
+// isM3U reports an M3U playlist by its header anywhere on the first line
+// (published lists ship stray bytes such as "&#EXTM3U") or by an #EXTINF
+// line, which a TVBox TXT playlist never has.
+func isM3U(text string) bool {
+	text = strings.TrimSpace(text)
+	first, _, _ := strings.Cut(text, "\n")
+	return strings.Contains(first, "#EXTM3U") || strings.HasPrefix(text, "#EXTINF") || strings.Contains(text, "\n#EXTINF")
+}
+
+func parseM3U(text string, defaults map[string]string, allowLocal bool) []LiveChannel {
 	var out []LiveChannel
 	var cur *LiveChannel
 	for _, line := range strings.Split(text, "\n") {
@@ -90,18 +131,20 @@ func parseM3U(text string, defaults map[string]string) []LiveChannel {
 			if cur == nil {
 				continue
 			}
-			cur.URLs = []string{safeMediaURL(line)}
-			if cur.Name == "" {
-				cur.Name = line
+			if allowLiveChannelURL(line, allowLocal) {
+				cur.URLs = []string{safeMediaURL(line)}
+				if cur.Name == "" {
+					cur.Name = line
+				}
+				out = append(out, *cur)
 			}
-			out = append(out, *cur)
 			cur = nil
 		}
 	}
 	return out
 }
 
-func parseLiveTXT(text string, defaults map[string]string) []LiveChannel {
+func parseLiveTXT(text string, defaults map[string]string, allowLocal bool) []LiveChannel {
 	var out []LiveChannel
 	group := ""
 	for _, line := range strings.Split(text, "\n") {
@@ -123,7 +166,7 @@ func parseLiveTXT(text string, defaults map[string]string) []LiveChannel {
 			if i := strings.Index(u, "$"); i >= 0 {
 				u = u[:i] // "url$线路名"
 			}
-			if u = strings.TrimSpace(u); u != "" {
+			if u = strings.TrimSpace(u); u != "" && allowLiveChannelURL(u, allowLocal) {
 				urls = append(urls, safeMediaURL(u))
 			}
 		}

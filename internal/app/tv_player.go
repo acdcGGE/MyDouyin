@@ -1476,10 +1476,6 @@ func (a *app) tvHandoff(tp *tvPlayer, auto bool) {
 	if auto {
 		tp.releasePlayer()
 		tp.loading, tp.errMsg, tp.status = true, "", "正在交给 "+player.Name+"…"
-	} else if tp.pl.vp != nil && !tp.paused {
-		tp.paused = true
-		a.tvCheckpoint(true)
-		tp.pauseMedia()
 	}
 	gen, res := tp.loadGen, tp.res
 	headers := tp.headers()
@@ -1524,6 +1520,11 @@ func (a *app) tvHandoff(tp *tvPlayer, auto bool) {
 			}
 			t.releaseExtProxy()
 			t.extProxyRelease = release
+			if !auto && current && tp.pl.vp != nil && !tp.paused {
+				tp.paused = true
+				a.tvCheckpoint(true)
+				tp.pauseMedia()
+			}
 			a.toast = "已用 " + player.Name + " 打开"
 			// Leaving MyTV mid-launch bumps loadGen, but the player did open this
 			// address, so the episode is still marked handed and not relaunched.

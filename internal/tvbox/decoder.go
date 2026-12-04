@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -34,7 +35,8 @@ func (c *Client) LoadConfig(ctx context.Context, subURL string, depotURL string)
 	if IsBuiltinCineFlowURL(subURL) {
 		return c.useConfig(BuiltinCineFlowConfig(), nil)
 	}
-	return c.useConfig(c.loadConfig(ctx, subURL, strings.TrimSpace(depotURL), 0))
+	allowLocal := !isHTTP(subURL)
+	return c.useConfig(c.loadConfig(ctx, subURL, strings.TrimSpace(depotURL), 0, allowLocal))
 }
 
 // ParseTextConfig parses pasted config text: a TVBox JSON config, a JSON array
@@ -44,7 +46,7 @@ func (c *Client) ParseTextConfig(ctx context.Context, rawText string) (*LoadedCo
 	if text == "" {
 		return nil, ErrEmptySubscription
 	}
-	return c.useConfig(c.parseConfig(ctx, text, "", "", "", 0))
+	return c.useConfig(c.parseConfig(ctx, text, "", "", "", 0, false))
 }
 
 // useConfig makes cfg's parse rules the ones Play uses.
@@ -58,8 +60,8 @@ func (c *Client) useConfig(cfg *LoadedConfig, err error) (*LoadedConfig, error) 
 	return cfg, nil
 }
 
-func (c *Client) loadConfig(ctx context.Context, subURL, depotURL string, depth int) (*LoadedConfig, error) {
-	body, finalURL, err := c.fetchSource(ctx, subURL, nil, maxConfigBytes)
+func (c *Client) loadConfig(ctx context.Context, subURL, depotURL string, depth int, allowLocal bool) (*LoadedConfig, error) {
+	body, finalURL, err := c.fetchSource(ctx, subURL, nil, maxConfigBytes, allowLocal)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +72,7 @@ func (c *Client) loadConfig(ctx context.Context, subURL, depotURL string, depth 
 	if isHTTP(finalURL) && strings.HasPrefix(text, "{") {
 		text = fixRelativeRefs(finalURL, text)
 	}
-	return c.parseConfig(ctx, text, subURL, finalURL, depotURL, depth)
+	return c.parseConfig(ctx, text, subURL, finalURL, depotURL, depth, allowLocal && !isHTTP(finalURL))
 }
 
 // jsURIRe is FongMi's JS_URI kept inside one quoted string: its ".+?" can
@@ -97,12 +99,12 @@ func fixRelativeRefs(base, data string) string {
 
 // parseConfig parses decoded config text fetched from finalURL (empty for
 // pasted text, where relative references stay as written).
-func (c *Client) parseConfig(ctx context.Context, text, subURL, finalURL, depotURL string, depth int) (*LoadedConfig, error) {
+func (c *Client) parseConfig(ctx context.Context, text, subURL, finalURL, depotURL string, depth int, allowLocal bool) (*LoadedConfig, error) {
 	if isLivePlaylist(text) {
 		name := firstNonEmpty(pathBase(finalURL), "直播")
 		return &LoadedConfig{
 			SourceURL: finalURL,
-			Lives:     []LiveSource{{Name: name, URL: finalURL, Channels: parsePlaylist(text, nil)}},
+			Lives:     []LiveSource{{Name: name, URL: finalURL, Channels: parsePlaylist(text, nil, allowLocal)}},
 		}, nil
 	}
 
@@ -125,11 +127,21 @@ func (c *Client) parseConfig(ctx context.Context, text, subURL, finalURL, depotU
 	}
 
 	if len(rc.URLs) > 0 && len(rc.Sites) == 0 {
+		childAllowLocal := allowLocal && !isHTTP(finalURL)
 		depots := make([]Depot, 0, len(rc.URLs))
 		for _, d := range rc.URLs {
-			if u := strings.TrimSpace(string(d.URL)); u != "" {
-				depots = append(depots, Depot{Name: strings.TrimSpace(string(d.Name)), URL: resolveRef(finalURL, u)})
+			u := strings.TrimSpace(string(d.URL))
+			if u == "" {
+				continue
 			}
+			resolved := resolveRef(finalURL, u)
+			if isUNCPath(u) || isUNCPath(resolved) {
+				continue
+			}
+			if !childAllowLocal && !isHTTP(resolved) {
+				continue
+			}
+			depots = append(depots, Depot{Name: strings.TrimSpace(string(d.Name)), URL: resolved})
 		}
 		if len(depots) == 0 {
 			return nil, fmt.Errorf("tvbox: multi-repo subscription has no depot urls")
@@ -138,10 +150,10 @@ func (c *Client) parseConfig(ctx context.Context, text, subURL, finalURL, depotU
 			return nil, fmt.Errorf("tvbox: multi-repo nesting deeper than %d", maxDepotDepth)
 		}
 		active := depots[0].URL
-		if depotURL != "" {
+		if depotURL != "" && slices.ContainsFunc(depots, func(d Depot) bool { return d.URL == depotURL }) {
 			active = depotURL
 		}
-		child, err := c.loadConfig(ctx, active, "", depth+1)
+		child, err := c.loadConfig(ctx, active, "", depth+1, childAllowLocal)
 		if err != nil {
 			return nil, fmt.Errorf("tvbox: load depot %s: %w", active, err)
 		}
@@ -158,11 +170,18 @@ func (c *Client) parseConfig(ctx context.Context, text, subURL, finalURL, depotU
 		Flags:     rc.Flags,
 	}
 
-	// A bare T4 endpoint (e.g. alist-tvbox /t4/{t4token}) answers with home
-	// content instead of a config; treat the subscription URL as one T4 site.
+	// A bare site endpoint answers with home content instead of a config;
+	// treat the subscription URL as that one site. A 苹果CMS API (e.g.
+	// .../api.php/provide/vod) wraps its list in code and msg ("数据列表"),
+	// which T4 (e.g. alist-tvbox /t4/{t4token}) has not: asked as T4 to play,
+	// it would answer that list again and the episode not play (#123).
 	if len(rc.Sites) == 0 && len(rc.Lives) == 0 && (rc.Class != nil || rc.List != nil) {
+		key, t := "t4", SiteT4
+		if rc.Code != nil && rc.Msg != nil {
+			key, t = "cms", SiteCMSJSON
+		}
 		cfg.Sites = []Site{{
-			Key: "t4", Name: t4SiteName(finalURL), Type: SiteT4, API: finalURL,
+			Key: key, Name: bareSiteName(t, finalURL), Type: t, API: finalURL,
 			Searchable: 1, QuickSearch: 1, Filterable: 1, Changeable: 1,
 		}}
 		cfg.Diag = LoadDiagnostics{TotalSites: 1, SupportedSites: 1}
@@ -219,7 +238,7 @@ func (c *Client) parseConfig(ctx context.Context, text, subURL, finalURL, depotU
 	}
 	cfg.Diag.SupportedSites = len(cfg.Sites)
 
-	cfg.Lives = parseLives(rc.Lives, finalURL)
+	cfg.Lives = parseLives(rc.Lives, finalURL, allowLocal && !isHTTP(finalURL))
 	for _, p := range rc.Parses {
 		u := strings.TrimSpace(string(p.URL))
 		if u == "" {
@@ -305,11 +324,11 @@ func diagHint(d LoadDiagnostics) string {
 	return ""
 }
 
-func t4SiteName(rawURL string) string {
+func bareSiteName(t SiteType, rawURL string) string {
 	if u, err := url.Parse(rawURL); err == nil && u.Host != "" {
-		return "T4 · " + u.Host
+		return t.Label() + " · " + u.Host
 	}
-	return "T4"
+	return t.Label()
 }
 
 // rawConfig mirrors the subset of a TVBox config MyDouyin understands.
@@ -325,6 +344,8 @@ type rawConfig struct {
 	Spider    flexString        `json:"spider"`
 	Class     json.RawMessage   `json:"class"`
 	List      json.RawMessage   `json:"list"`
+	Code      json.RawMessage   `json:"code"` // with msg, a 苹果CMS API's envelope
+	Msg       json.RawMessage   `json:"msg"`
 }
 
 type rawDepot struct {
@@ -464,7 +485,7 @@ func parseHeaderValue(b json.RawMessage) map[string]string {
 	return out
 }
 
-func parseLives(items []json.RawMessage, base string) []LiveSource {
+func parseLives(items []json.RawMessage, base string, allowLocal bool) []LiveSource {
 	var out []LiveSource
 	var inline []LiveChannel
 	for _, raw := range items {
@@ -497,9 +518,13 @@ func parseLives(items []json.RawMessage, base string) []LiveSource {
 			}
 		}
 		if u := strings.TrimSpace(firstNonEmpty(string(l.URL), string(l.API))); u != "" {
+			resolved := unwrapLocalProxyURL(resolveRef(base, u))
+			if isUNCPath(u) || isUNCPath(resolved) || (!allowLocal && !isHTTP(resolved)) {
+				continue
+			}
 			out = append(out, LiveSource{
-				Name: firstNonEmpty(string(l.Name), string(l.Group), "直播"), URL: unwrapLocalProxyURL(resolveRef(base, u)),
-				Type: l.Type.v, EPG: string(l.EPG), Headers: headers,
+				Name: firstNonEmpty(string(l.Name), string(l.Group), "直播"), URL: resolved,
+				Type: l.Type.v, EPG: string(l.EPG), Headers: headers, Remote: !allowLocal,
 			})
 			continue
 		}
@@ -510,9 +535,13 @@ func parseLives(items []json.RawMessage, base string) []LiveSource {
 			for _, u := range ch.URLs {
 				u := strings.TrimSpace(string(u))
 				if target := legacyLiveProxyTarget(u); target != "" {
-					out = append(out, LiveSource{Name: firstNonEmpty(string(ch.Name), group), URL: unwrapLocalProxyURL(resolveRef(base, target)), Headers: headers})
-				} else if u != "" {
-					direct = append(direct, u)
+					resolved := unwrapLocalProxyURL(resolveRef(base, target))
+					if isUNCPath(target) || isUNCPath(resolved) || (!allowLocal && !isHTTP(resolved)) {
+						continue
+					}
+					out = append(out, LiveSource{Name: firstNonEmpty(string(ch.Name), group), URL: resolved, Headers: headers, Remote: !allowLocal})
+				} else if u != "" && allowLiveChannelURL(u, allowLocal) {
+					direct = append(direct, safeMediaURL(u))
 				}
 			}
 			if len(direct) > 0 {
@@ -686,7 +715,7 @@ func stripJSONComments(s string) string {
 }
 
 func isLivePlaylist(text string) bool {
-	return strings.HasPrefix(text, "#EXTM3U") || strings.Contains(text, "#genre#")
+	return isM3U(text) || strings.Contains(text, "#genre#")
 }
 
 // resolveRef resolves "./" and "../" references against the config location
@@ -834,6 +863,29 @@ func unwrapLocalProxyURL(raw string) string {
 		return raw
 	}
 	return inner
+}
+
+// isUNCPath reports whether s is a Windows UNC / network share path
+// (\\host\share, //host/share, or mixed slashes) or a file:// URI targeting
+// a remote host.
+func isUNCPath(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && (s[0] == '\\' || s[0] == '/') && (s[1] == '\\' || s[1] == '/') {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(s), "file://") {
+		if u, err := url.Parse(s); err == nil {
+			host := strings.TrimSpace(u.Host)
+			isDrive := len(host) == 2 && host[1] == ':' && ((host[0] >= 'A' && host[0] <= 'Z') || (host[0] >= 'a' && host[0] <= 'z'))
+			if host != "" && !strings.EqualFold(host, "localhost") && !isDrive {
+				return true
+			}
+			if len(u.Path) >= 2 && (u.Path[0] == '\\' || u.Path[0] == '/') && (u.Path[1] == '\\' || u.Path[1] == '/') {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // localPath converts file:// URLs and ~/ paths into filesystem paths.

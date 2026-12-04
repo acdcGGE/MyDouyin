@@ -857,10 +857,14 @@ func (a *app) indicatorElsewhere(c *ui.Context) {
 }
 
 // toggleTheater fills the window with the video (网页全屏), or not; out of
-// full screen either way.
+// full screen either way. MyYouTube opens its next video as this left it
+// (#130); Escape only leaves it.
 func (a *app) toggleTheater() {
 	if a.fullScreen() {
 		a.win.SetFullScreen(false)
 	}
 	a.theater = !a.theater || a.fullScreen()
+	if a.ytPlaying() {
+		a.ytTheater = a.theater
+	}
 }

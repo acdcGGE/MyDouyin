@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -20,43 +21,63 @@ import (
 
 const version = "tvcore-1"
 
+const maxBody = 4 << 20
+
+type endpoint func(*http.Request) (any, error)
+
+// usingModes keeps the adapters a request uses alive until it finishes.
+// The body is read first, so a slow upload does not hold up an import.
+func (c *Core) usingModes(fn endpoint) endpoint {
+	return func(r *http.Request) (any, error) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxBody))
+		if err != nil {
+			return nil, errBadRequest("请求没有传完：" + err.Error())
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		c.profileMu.RLock()
+		defer c.profileMu.RUnlock()
+		return fn(r)
+	}
+}
+
 // routes is the API of contract §6.
 func (c *Core) routes() http.Handler {
 	mux := http.NewServeMux()
-	h := func(pattern string, fn func(r *http.Request) (any, error)) {
+	h := func(pattern string, fn endpoint) {
 		mux.HandleFunc(pattern, c.handle(fn))
 	}
+	mode := func(pattern string, fn endpoint) { h(pattern, c.usingModes(fn)) }
 	h("GET /api/v1/health", c.health)
-	h("GET /api/v1/modes", c.listModes)
+	mode("GET /api/v1/modes", c.listModes)
 	mux.HandleFunc("GET /api/v1/image", c.image)
-	h("GET /api/v1/modes/{mode}/channels", c.channels)
-	h("GET /api/v1/modes/{mode}/feed", c.feed)
-	h("GET /api/v1/modes/{mode}/detail", c.detail)
-	h("GET /api/v1/modes/{mode}/comments", c.comments)
+	mode("GET /api/v1/modes/{mode}/channels", c.channels)
+	mode("GET /api/v1/modes/{mode}/feed", c.feed)
+	mode("GET /api/v1/modes/{mode}/detail", c.detail)
+	mode("GET /api/v1/modes/{mode}/comments", c.comments)
 	h("GET /api/v1/search", c.search)
-	h("GET /api/v1/search/suggest", c.suggest)
+	mode("GET /api/v1/search/suggest", c.suggest)
 	h("DELETE /api/v1/search/recent", c.forgetSearch)
-	h("POST /api/v1/play", c.play)
+	mode("POST /api/v1/play", c.play)
 	h("POST /api/v1/play/progress", c.progress)
-	h("POST /api/v1/play/interact", c.interact)
-	h("GET /api/v1/danmaku", c.danmaku)
+	mode("POST /api/v1/play/interact", c.interact)
+	mode("GET /api/v1/danmaku", c.danmaku)
 	mux.HandleFunc("GET /api/v1/subtitle", c.subtitle)
 	mux.HandleFunc("GET /api/v1/danmaku/ws", c.liveDanmaku)
-	h("GET /api/v1/hub/history", c.history)
+	mode("GET /api/v1/hub/history", c.history)
 	h("DELETE /api/v1/hub/history", c.deleteHistory)
-	h("GET /api/v1/tvbox/sources", c.tvSources)
-	h("POST /api/v1/tvbox/sources", c.tvAddSource)
-	h("DELETE /api/v1/tvbox/sources/{id}", c.tvRemoveSource)
-	h("POST /api/v1/tvbox/sources/{id}/activate", c.tvActivate)
-	h("GET /api/v1/tvbox/disk/list", c.tvDiskList)
-	h("GET /api/v1/tvbox/live/groups", c.tvLiveGroups)
-	h("GET /api/v1/auth/status", c.authStatus)
-	h("POST /api/v1/auth/{mode}/qr/start", c.qrStart)
-	h("GET /api/v1/auth/{mode}/qr/poll", c.qrPoll)
-	h("POST /api/v1/auth/{mode}/import", c.authImport)
-	h("POST /api/v1/auth/{mode}/logout", c.logout)
+	mode("GET /api/v1/tvbox/sources", c.tvSources)
+	mode("POST /api/v1/tvbox/sources", c.tvAddSource)
+	mode("DELETE /api/v1/tvbox/sources/{id}", c.tvRemoveSource)
+	mode("POST /api/v1/tvbox/sources/{id}/activate", c.tvActivate)
+	mode("GET /api/v1/tvbox/disk/list", c.tvDiskList)
+	mode("GET /api/v1/tvbox/live/groups", c.tvLiveGroups)
+	mode("GET /api/v1/auth/status", c.authStatus)
+	mode("POST /api/v1/auth/{mode}/qr/start", c.qrStart)
+	mode("GET /api/v1/auth/{mode}/qr/poll", c.qrPoll)
+	mode("POST /api/v1/auth/{mode}/import", c.authImport)
+	mode("POST /api/v1/auth/{mode}/logout", c.logout)
 	h("GET /api/v1/settings", c.getSettings)
-	h("PUT /api/v1/settings", c.putSettings)
+	mode("PUT /api/v1/settings", c.putSettings)
 	h("POST /api/v1/native/proxy", c.nativeProxy)
 	h("GET /api/v1/companion/discover", c.compDiscover)
 	h("POST /api/v1/companion/pair", c.compPair)
@@ -79,7 +100,7 @@ func (c *Core) auth(next http.Handler) http.Handler {
 }
 
 // handle adapts a handler that returns a value or an error.
-func (c *Core) handle(fn func(r *http.Request) (any, error)) http.HandlerFunc {
+func (c *Core) handle(fn endpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, err := fn(r)
 		if err != nil {
@@ -111,7 +132,7 @@ func (c *Core) ws(serve func(context.Context, *websocket.Conn)) http.HandlerFunc
 }
 
 func decodeBody(r *http.Request, v any) error {
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(v); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxBody)).Decode(v); err != nil {
 		return errBadRequest("请求格式不对：" + err.Error())
 	}
 	return nil
@@ -122,7 +143,7 @@ func (c *Core) pathMode(r *http.Request) (Mode, adapter, error) {
 	if !ok {
 		return "", nil, errNotFound("未知模式：" + r.PathValue("mode"))
 	}
-	a, err := c.mode(m)
+	a, err := c.modeLocked(m)
 	return m, a, err
 }
 
@@ -277,8 +298,10 @@ func searchSource(mode string) hub.Source {
 
 func (c *Core) searchMode(ctx context.Context, m Mode, q, cursor string) SearchSection {
 	sec := SearchSection{Source: m, Label: modeMeta[m].Label}
-	a, err := c.mode(m)
+	c.profileMu.RLock()
+	a, err := c.modeLocked(m)
 	if err != nil {
+		c.profileMu.RUnlock()
 		sec.Error = err.Error()
 		return sec
 	}
@@ -288,6 +311,7 @@ func (c *Core) searchMode(ctx context.Context, m Mode, q, cursor string) SearchS
 	}
 	got := make(chan answer, 1)
 	go func() {
+		defer c.profileMu.RUnlock() // Search can outlive the request timeout.
 		s, err := a.Search(ctx, q, cursor)
 		got <- answer{s, err}
 	}()
@@ -318,7 +342,7 @@ func (c *Core) suggest(r *http.Request) (any, error) {
 	for _, s := range c.env.hub.Searches(20) {
 		out["recent"] = append(out["recent"], s.Text)
 	}
-	a, err := c.mode(m)
+	a, err := c.modeLocked(m)
 	if err != nil {
 		return out, nil
 	}
@@ -344,7 +368,7 @@ func (c *Core) play(r *http.Request) (any, error) {
 	if err := decodeBody(r, &req); err != nil {
 		return nil, err
 	}
-	a, err := c.mode(req.Source)
+	a, err := c.modeLocked(req.Source)
 	if err != nil {
 		return nil, err
 	}
@@ -386,12 +410,16 @@ func (c *Core) progress(r *http.Request) (any, error) {
 		Progress: time.Duration(p.PositionSec) * time.Second, WatchedAt: time.Now(),
 	}
 	c.env.hub.Record(it)
+	c.profileMu.RLock()
 	if a := c.modes[p.Source].loaded(); a != nil {
 		go func() {
+			defer c.profileMu.RUnlock()
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			_ = a.Report(ctx, p)
 		}()
+	} else {
+		c.profileMu.RUnlock()
 	}
 	c.comp.historyChanged()
 	return map[string]bool{"ok": true}, nil
@@ -414,7 +442,7 @@ func (c *Core) interact(r *http.Request) (any, error) {
 	if err := decodeBody(r, &in); err != nil {
 		return nil, err
 	}
-	a, err := c.mode(in.Source)
+	a, err := c.modeLocked(in.Source)
 	if err != nil {
 		return nil, err
 	}
@@ -427,7 +455,7 @@ func (c *Core) danmaku(r *http.Request) (any, error) {
 	if !ok {
 		return nil, errBadRequest("缺少 source")
 	}
-	a, err := c.mode(m)
+	a, err := c.modeLocked(m)
 	if err != nil {
 		return nil, err
 	}
@@ -474,7 +502,12 @@ func (c *Core) liveDanmaku(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errBadRequest("缺少 source"))
 		return
 	}
-	a, err := c.mode(m)
+	// Connecting may persist device credentials. Release the profile once
+	// connected so an open live stream does not hold up companion sync.
+	c.profileMu.RLock()
+	connected := sync.OnceFunc(c.profileMu.RUnlock)
+	defer connected()
+	a, err := c.modeLocked(m)
 	if err != nil {
 		writeError(w, asError(err))
 		return
@@ -484,7 +517,7 @@ func (c *Core) liveDanmaku(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := conn.CloseRead(r.Context())
-	err = a.LiveDanmaku(ctx, q.Get("roomId"), func(it DanmakuItem) {
+	err = a.LiveDanmaku(ctx, q.Get("roomId"), connected, func(it DanmakuItem) {
 		wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		_ = wsjson.Write(wctx, conn, it)
 		cancel()

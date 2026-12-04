@@ -571,7 +571,7 @@ func (a *app) tvEnsureActiveLoaded() {
 		go func() {
 			ps := tvbox.DetectExternalPlayers(t.state.CustomPlayerPath)
 			a.post(func() {
-				if a.tv == t {
+				if a.tv == t && len(t.extPlayers) == 0 {
 					t.extPlayers = ps
 				}
 			})

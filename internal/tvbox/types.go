@@ -115,6 +115,7 @@ type LiveSource struct {
 	EPG      string            `json:"epg,omitempty"`
 	Headers  map[string]string `json:"headers,omitempty"`
 	Channels []LiveChannel     `json:"channels,omitempty"`
+	Remote   bool              `json:"-"`
 }
 
 // ParseRule is one entry from a TVBox config's "parses" array.

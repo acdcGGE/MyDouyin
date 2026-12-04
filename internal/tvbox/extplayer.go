@@ -83,6 +83,30 @@ func DetectExternalPlayers(custom string) []ExternalPlayer {
 	return out
 }
 
+func validateExternalStreamURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", ErrNoPlayableURL
+	}
+	if strings.ContainsAny(s, "\r\n\x00") {
+		return "", fmt.Errorf("tvbox: invalid stream URL")
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("tvbox: unsupported external player URL scheme")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "rtmp", "rtmps":
+	default:
+		return "", fmt.Errorf("tvbox: unsupported external player URL scheme")
+	}
+	return s, nil
+}
+
+func cleanCLIValue(s string) string {
+	return strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(strings.TrimSpace(s))
+}
+
 // BuildExternalPlayerArgs returns the command that opens streamURL in player.
 // macOS .app bundles go through `open -a`; mpv, VLC and PotPlayer binaries get
 // title and header flags; any other binary gets just the URL.
@@ -90,15 +114,20 @@ func BuildExternalPlayerArgs(player ExternalPlayer, streamURL, title string, hea
 	if strings.TrimSpace(player.Path) == "" {
 		return "", nil, ErrNoExternalPlayer
 	}
-	if strings.TrimSpace(streamURL) == "" {
-		return "", nil, ErrNoPlayableURL
+	streamURL, err := validateExternalStreamURL(streamURL)
+	if err != nil {
+		return "", nil, err
 	}
 	if strings.HasSuffix(strings.TrimRight(player.Path, "/"), ".app") {
 		return "open", []string{"-a", player.Path, streamURL}, nil
 	}
+	title = cleanCLIValue(title)
 	ua, referer := "", ""
 	var other []string
 	for k, v := range headers {
+		if strings.TrimSpace(k) == "" || strings.ContainsAny(k, "\r\n\x00:") || strings.ContainsAny(v, "\r\n\x00") {
+			continue
+		}
 		switch {
 		case strings.EqualFold(k, "User-Agent"):
 			ua = v
@@ -135,7 +164,7 @@ func BuildExternalPlayerArgs(player ExternalPlayer, streamURL, title string, hea
 		if referer != "" {
 			args = append(args, "--http-referrer="+referer)
 		}
-		args = append(args, streamURL)
+		args = append(args, "--", streamURL)
 	case "potplayer":
 		args = append(args, streamURL)
 		if ua != "" {

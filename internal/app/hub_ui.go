@@ -42,6 +42,7 @@ func (a *app) recordItem(it hub.Item) {
 	}
 	a.hub.Record(it)
 	a.hubRev++
+	a.hubLast = it
 }
 
 // currentHubSource is the hub source the active mode stands for.

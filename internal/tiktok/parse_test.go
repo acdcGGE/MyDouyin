@@ -27,3 +27,30 @@ func TestParseItemsLoudness(t *testing.T) {
 		}
 	}
 }
+
+// A definition TikTok has only in HEVC is offered only where HEVC decodes:
+// Windows without a decoder fails it with 0xc00d5212 (#127).
+func TestPickTikTokPlayURLHidesHEVCOnlyDefinitions(t *testing.T) {
+	var it ttItem
+	if err := json.Unmarshal([]byte(`{"video":{"width":1080,"height":1920,"bitrateInfo":[
+		{"GearName":"adapt_2160_1","CodecType":"bytevc1","PlayAddr":{"DataSize":9000000,"Width":2160,"Height":3840,"UrlList":["https://v16.tiktokcdn.com/4k_hevc.mp4"]}},
+		{"GearName":"normal_1080_0","CodecType":"h264","PlayAddr":{"DataSize":1800000,"Width":1080,"Height":1920,"UrlList":["https://v16.tiktokcdn.com/1080_h264.mp4"]}}]}}`), &it); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		hevc bool
+		want []string
+	}{{true, []string{"4K", "1080P"}}, {false, []string{"1080P"}}} {
+		u, _, _, _, qs := pickTikTokPlayURL(it, tc.hevc)
+		if u != "https://v16.tiktokcdn.com/1080_h264.mp4" {
+			t.Fatalf("hevc=%v: smart pick %s", tc.hevc, u)
+		}
+		var names []string
+		for _, q := range qs {
+			names = append(names, q.Name)
+		}
+		if len(names) != len(tc.want) || names[0] != tc.want[0] {
+			t.Fatalf("hevc=%v: qualities %v, want %v", tc.hevc, names, tc.want)
+		}
+	}
+}

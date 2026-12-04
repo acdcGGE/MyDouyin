@@ -84,6 +84,14 @@ func TestLoadConfigDecoding(t *testing.T) {
 	mux.HandleFunc("/t4/tok", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"class":[{"type_id":"1","type_name":"电影"}],"list":[]}`)
 	})
+	// A 苹果CMS API, as ikunzyapi.com answered on 2026-12-04: the same list
+	// for its bare URL and for ?play=&flag=, which it does not know (#123).
+	mux.HandleFunc("/api.php/provide/vod", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"code":1,"msg":"数据列表","page":1,"pagecount":1,"limit":"20","total":1,"list":[{"vod_id":70387,"vod_name":"Doubt","vod_play_from":"ikm3u8"}],"class":[{"type_id":13,"type_name":"日剧"}]}`)
+	})
+	mux.HandleFunc("/ep1/index.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "#EXTM3U\n#EXTINF:5,\nseg0.ts\n#EXT-X-ENDLIST\n")
+	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	c := newTestClient()
@@ -177,6 +185,21 @@ func TestLoadConfigDecoding(t *testing.T) {
 		}
 		if len(cfg.Sites) != 1 || cfg.Sites[0].Type != SiteT4 || cfg.Sites[0].API != srv.URL+"/t4/tok" {
 			t.Fatalf("bare t4 = %+v", cfg.Sites)
+		}
+	})
+
+	t.Run("bare 苹果CMS API plays its episode URLs", func(t *testing.T) {
+		cfg, err := c.LoadConfig(ctx, srv.URL+"/api.php/provide/vod", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.Sites) != 1 || cfg.Sites[0].Type != SiteCMSJSON || cfg.Sites[0].API != srv.URL+"/api.php/provide/vod" {
+			t.Fatalf("bare cms = %+v", cfg.Sites)
+		}
+		ep := srv.URL + "/ep1/index.m3u8"
+		res, err := c.Play(ctx, cfg.Sites[0], "ikm3u8", ep)
+		if err != nil || res.URL != ep {
+			t.Fatalf("Play = %+v, %v; want %s", res, err, ep)
 		}
 	})
 
@@ -486,6 +509,31 @@ func TestLoadLive(t *testing.T) {
 	}
 }
 
+// A published list (issue #30) starts with "&#EXTM3U"; it must still parse as
+// M3U, both as a live source URL and as pasted subscription text.
+func TestLoadLiveStrayM3UHeader(t *testing.T) {
+	t.Parallel()
+	m3u := "&#EXTM3U  url-tvg=\"https://epg/a.xml.gz,https://epg/b.xml.gz\"\r\n" +
+		"#EXTINF:-1 group-title=\"PRIVADO\" tvg-id=\"456832\" tvg-logo=\"https://l/1.png\",Canal 1\r\nhttp://live/1.m3u8\r\n"
+	want := LiveChannel{Name: "Canal 1", Group: "PRIVADO", Logo: "https://l/1.png", URLs: []string{"http://live/1.m3u8"}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, m3u) }))
+	defer srv.Close()
+	c := newTestClient()
+
+	groups, err := c.LoadLive(context.Background(), LiveSource{URL: srv.URL + "/adult.m3u"})
+	if err != nil || len(groups) != 1 || len(groups[0].Channels) != 1 {
+		t.Fatalf("live url = %+v %v", groups, err)
+	}
+	if ch := groups[0].Channels[0]; ch.Name != want.Name || ch.Group != want.Group || ch.Logo != want.Logo || !reflect.DeepEqual(ch.URLs, want.URLs) {
+		t.Fatalf("live url channel = %+v", ch)
+	}
+
+	cfg, err := c.ParseTextConfig(context.Background(), m3u)
+	if err != nil || len(cfg.Lives) != 1 || len(cfg.Lives[0].Channels) != 1 || cfg.Lives[0].Channels[0].Name != want.Name {
+		t.Fatalf("pasted = %+v %v", cfg, err)
+	}
+}
+
 func TestSubtitles(t *testing.T) {
 	t.Parallel()
 	srt := "\ufeff1\r\n00:00:01,000 --> 00:00:03,500\r\n<i>Hello</i> <font color=\"red\">world</font>\r\n\r\n2\r\n00:00:03,000 --> 00:00:05,000\r\n第二行\r\n"
@@ -596,7 +644,7 @@ func TestExternalPlayers(t *testing.T) {
 		{ExternalPlayer{ID: "mpv", Path: "/opt/homebrew/bin/mpv"}, "/opt/homebrew/bin/mpv",
 			[]string{"--force-media-title=片名", "--user-agent=UA", "--referrer=https://r/", "--http-header-fields-append=Cookie: c=1", "--", "https://v/1.mkv"}},
 		{ExternalPlayer{ID: "vlc", Path: `C:\VLC\vlc.exe`}, `C:\VLC\vlc.exe`,
-			[]string{"--meta-title=片名", "--http-user-agent=UA", "--http-referrer=https://r/", "https://v/1.mkv"}},
+			[]string{"--meta-title=片名", "--http-user-agent=UA", "--http-referrer=https://r/", "--", "https://v/1.mkv"}},
 		{ExternalPlayer{ID: "potplayer", Path: `C:\PotPlayer\PotPlayerMini64.exe`}, `C:\PotPlayer\PotPlayerMini64.exe`,
 			[]string{"https://v/1.mkv", "/user_agent=UA", "/referer=https://r/"}},
 		{ExternalPlayer{ID: "custom", Path: "/usr/local/bin/myplayer"}, "/usr/local/bin/myplayer", []string{"https://v/1.mkv"}},
@@ -709,4 +757,160 @@ func TestLocalPathWindowsFileURI(t *testing.T) {
 			t.Errorf("localPath(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
+}
+
+func TestRemoteConfigRejectsLocalAndUNCReads(t *testing.T) {
+	dir := t.TempDir()
+	secretCfg := filepath.Join(dir, "secret.json")
+	if err := os.WriteFile(secretCfg, []byte(`{"sites":[{"key":"secret","name":"Secret","type":1,"api":"https://secret.example/api"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	secretLive := filepath.Join(dir, "secret_live.txt")
+	if err := os.WriteFile(secretLive, []byte("央视,#genre#\nCCTV1,http://t/1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	secretSub := filepath.Join(dir, "secret.srt")
+	if err := os.WriteFile(secretSub, []byte("1\n00:00:01,000 --> 00:00:02,000\nsecret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fileURI := func(p string) string {
+		s := filepath.ToSlash(p)
+		if !strings.HasPrefix(s, "/") {
+			s = "/" + s
+		}
+		return "file://" + s
+	}
+	secretCfgURI := fileURI(secretCfg)
+	secretLiveURI := fileURI(secretLive)
+	secretSubURI := fileURI(secretSub)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/depot-file-uri.json", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"urls": []map[string]string{{"name": "evil", "url": secretCfgURI}},
+		})
+	})
+	mux.HandleFunc("/depot-local-path.json", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"urls": []map[string]string{{"name": "evil", "url": secretCfg}},
+		})
+	})
+	mux.HandleFunc("/depot-unc.json", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"urls": []map[string]string{{"name": "unc", "url": `\\attacker\share\x`}},
+		})
+	})
+	mux.HandleFunc("/depot-mixed.json", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"urls": []map[string]string{
+				{"name": "good", "url": "./good.json"},
+				{"name": "evil", "url": secretCfgURI},
+			},
+		})
+	})
+	mux.HandleFunc("/good.json", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"sites":[{"key":"ok","name":"OK","type":1,"api":"https://ok.example/api"}]}`)
+	})
+	mux.HandleFunc("/live.txt", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "央视频道,%s#https://cdn.example/cctv1.m3u8#\\\\attacker\\share\\bad.ts\n", secretLiveURI)
+	})
+	mux.HandleFunc("/lives-evil.json", func(w http.ResponseWriter, r *http.Request) {
+		legacyFileExt := base64.RawStdEncoding.EncodeToString([]byte(secretLiveURI))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sites": []map[string]any{{"key": "ok", "name": "OK", "type": 1, "api": "https://ok.example/api"}},
+			"lives": []map[string]any{
+				{"name": "file-uri", "url": secretLiveURI},
+				{"name": "local-path", "url": secretLive},
+				{"name": "unc", "url": `\\attacker\share\live.txt`},
+				{"group": "redirect", "channels": []map[string]any{
+					{"name": "legacy-file", "urls": []string{"proxy://do=live&type=txt&ext=" + legacyFileExt}},
+					{"name": "inline-mixed", "urls": []string{secretLiveURI, `\\attacker\share\x.ts`, "rtmp://live.example/app/ch1"}},
+				}},
+				{"name": "remote-ok", "url": "./live.txt"},
+			},
+		})
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c := newTestClient()
+	ctx := context.Background()
+
+	t.Run("remote multi-repo depots reject local and UNC targets", func(t *testing.T) {
+		for _, path := range []string{"/depot-file-uri.json", "/depot-local-path.json", "/depot-unc.json"} {
+			if cfg, err := c.LoadConfig(ctx, srv.URL+path, ""); err == nil {
+				t.Fatalf("LoadConfig(%s) succeeded unexpectedly: %+v", path, cfg)
+			}
+		}
+		cfg, err := c.LoadConfig(ctx, srv.URL+"/depot-mixed.json", "")
+		if err != nil {
+			t.Fatalf("mixed depot failed: %v", err)
+		}
+		if len(cfg.Depots) != 1 || cfg.Depots[0].Name != "good" {
+			t.Fatalf("evil depot was not filtered out: %+v", cfg.Depots)
+		}
+		// Saved stale depotURL that was filtered out falls back to the first valid depot.
+		cfg, err = c.LoadConfig(ctx, srv.URL+"/depot-mixed.json", secretCfgURI)
+		if err != nil {
+			t.Fatalf("stale depotURL fallback failed: %v", err)
+		}
+		if cfg.ActiveDepot != srv.URL+"/good.json" {
+			t.Fatalf("ActiveDepot = %q, want %q", cfg.ActiveDepot, srv.URL+"/good.json")
+		}
+	})
+
+	t.Run("remote config ignores non-HTTP lives and filters channel URLs", func(t *testing.T) {
+		cfg, err := c.LoadConfig(ctx, srv.URL+"/lives-evil.json", "")
+		if err != nil {
+			t.Fatalf("LoadConfig(/lives-evil.json): %v", err)
+		}
+		if len(cfg.Lives) != 2 || cfg.Lives[0].Name != "remote-ok" || cfg.Lives[0].URL != srv.URL+"/live.txt" {
+			t.Fatalf("lives = %+v, want remote-ok + inline", cfg.Lives)
+		}
+		inlineGroups, err := c.LoadLive(ctx, cfg.Lives[1])
+		if err != nil || len(inlineGroups) != 1 || len(inlineGroups[0].Channels) != 1 {
+			t.Fatalf("inline LoadLive = %+v, %v", inlineGroups, err)
+		}
+		if got := inlineGroups[0].Channels[0].URLs; len(got) != 1 || got[0] != "rtmp://live.example/app/ch1" {
+			t.Fatalf("inline channel URLs = %v, want only rtmp://live.example/app/ch1", got)
+		}
+		remoteGroups, err := c.LoadLive(ctx, cfg.Lives[0])
+		if err != nil || len(remoteGroups) != 1 || len(remoteGroups[0].Channels) != 1 {
+			t.Fatalf("remote LoadLive = %+v, %v", remoteGroups, err)
+		}
+		if got := remoteGroups[0].Channels[0].URLs; len(got) != 1 || got[0] != "https://cdn.example/cctv1.m3u8" {
+			t.Fatalf("remote channel URLs = %v, want only https://cdn.example/cctv1.m3u8", got)
+		}
+	})
+
+	t.Run("FetchSubtitle rejects local and UNC paths", func(t *testing.T) {
+		for _, bad := range []string{secretSubURI, secretSub, `\\attacker\share\sub.srt`, `//attacker/share/sub.srt`} {
+			if cues, err := c.FetchSubtitle(ctx, SubtitleTrack{URL: bad}, nil); err == nil {
+				t.Fatalf("FetchSubtitle(%q) succeeded unexpectedly: %+v", bad, cues)
+			}
+		}
+	})
+
+	t.Run("LoadLive rejects UNC paths", func(t *testing.T) {
+		for _, bad := range []string{`\\attacker\share\live.txt`, `//attacker/share/live.txt`, `file://attacker/share/live.txt`, `file:////attacker/share/live.txt`} {
+			if groups, err := c.LoadLive(ctx, LiveSource{Name: "unc", URL: bad}); err == nil {
+				t.Fatalf("LoadLive(%q) succeeded unexpectedly: %+v", bad, groups)
+			}
+		}
+	})
+
+	t.Run("top-level local LoadConfig still succeeds and rejects UNC", func(t *testing.T) {
+		cfg, err := c.LoadConfig(ctx, secretCfg, "")
+		if err != nil {
+			t.Fatalf("LoadConfig(local path): %v", err)
+		}
+		if len(cfg.Sites) != 1 || cfg.Sites[0].Key != "secret" {
+			t.Fatalf("local cfg sites = %+v", cfg.Sites)
+		}
+		if cfg, err := c.LoadConfig(ctx, `\\attacker\share\box.json`, ""); err == nil {
+			t.Fatalf("LoadConfig(UNC) succeeded unexpectedly: %+v", cfg)
+		}
+	})
 }

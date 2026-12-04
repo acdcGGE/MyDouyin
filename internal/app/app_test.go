@@ -1181,6 +1181,29 @@ func TestDMs(t *testing.T) {
 	}
 }
 
+// A group chat lists as the group, its last message after who sent it; in
+// the chat, a message not the user's says who sent it, once for a run of
+// theirs.
+func TestDMGroupChat(t *testing.T) {
+	t.Parallel()
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	a.dms = &dms{open: -1, chats: []dy.Chat{{ID: "g", Group: true, Peer: dy.User{Name: "羽毛球群"}, Msgs: []dy.Message{
+		{Sender: dy.User{ID: "x", Name: "小周"}, Text: "几点"},
+		{Sender: dy.User{ID: "x", Name: "小周"}, Text: "在哪"},
+		{Mine: true, Text: "八点"},
+		{Sender: dy.User{ID: "y", Name: "老王"}, Text: "收到"},
+	}}}}
+	tt := newTester(a)
+	if !tt.HasText("羽毛球群") || !tt.HasText("老王：收到") {
+		t.Fatalf("list shows %q", tt.Texts())
+	}
+	tt.Click("羽毛球群")
+	tt.Frame()
+	if n := strings.Count(strings.Join(tt.Texts(), "|"), "小周"); n != 1 || !tt.HasText("老王") || !tt.HasText("在哪") {
+		t.Fatalf("chat shows %q (小周 %d times)", tt.Texts(), n)
+	}
+}
+
 // A video shared in a chat, and the one a notification is about, open on a
 // page of their own when clicked (#68). Live: the video is read from Douyin.
 func TestSharedVideosOpen(t *testing.T) {
@@ -1623,12 +1646,12 @@ func TestSharePanel(t *testing.T) {
 	ready(t, p.list[0])
 	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8),
 		follows: []dy.User{{ID: "z", Name: "只关注没聊过"}}})
-	a.friendsToShare = func() ([]dy.User, error) {
-		return []dy.User{{ID: "a", Name: "甲"}, {ID: "b", Name: "乙 丙"}}, nil
+	a.friendsToShare = func() ([]dy.Sharee, error) {
+		return []dy.Sharee{{ID: "a", Name: "甲"}, {ID: "b", Name: "乙 丙"}, {ID: "77", Name: "羽毛球群", Group: true}}, nil
 	}
 	answer := make(chan error)
 	var sent []string
-	a.sendShare = func(v dy.Video, u dy.User) error { sent = append(sent, v.ID+" "+u.Name); return <-answer }
+	a.sendShare = func(v dy.Video, u dy.Sharee) error { sent = append(sent, v.ID+" "+u.Name); return <-answer }
 	tt := newTester(a)
 	if err := tt.Click("分享"); err != nil {
 		t.Fatal(err)
@@ -1637,9 +1660,9 @@ func TestSharePanel(t *testing.T) {
 	if !tt.HasText("载入中…") {
 		t.Fatalf("before the friends come: %q", tt.Texts())
 	}
-	waitFor(t, a, tt, func() bool { return len(a.shareFriends) == 2 })
+	waitFor(t, a, tt, func() bool { return len(a.shareFriends) == 3 })
 	tt.Frame()
-	if tt.HasText("只关注没聊过") || !tt.HasText("甲") || !tt.HasText("乙 丙") || !tt.HasText("分享给朋友") {
+	if tt.HasText("只关注没聊过") || !tt.HasText("甲") || !tt.HasText("乙 丙") || !tt.HasText("分享给朋友") || !tt.HasText("羽毛球群") || !tt.HasText("群聊") {
 		t.Fatalf("panel shows %q", tt.Texts())
 	}
 	tt.Click("搜索朋友")
