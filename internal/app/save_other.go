@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -249,9 +248,10 @@ func (a *app) hgDownload(hp *hgPlayer) {
 
 // --- AcFun ---
 
-// acfunDownload saves d's playing video to Downloads as a .ts file. AcFun
-// serves HLS, so the playlist is re-resolved for a fresh signed address and
-// its segments are joined.
+// acfunDownload saves d's playing video to Downloads as a .ts file (or .mp4
+// via ffmpeg remux when the system has ffmpeg). It mirrors the resolution the
+// player is currently showing — dp.sources + dp.quality — and only re-resolves
+// the Play endpoint as a fallback when the player has no sources cached.
 func (a *app) acfunDownload(d *acfunApp, dp *acfunPlayer) {
 	if d == nil || dp == nil {
 		return
@@ -265,34 +265,66 @@ func (a *app) acfunDownload(d *acfunApp, dp *acfunPlayer) {
 	if author == "" {
 		author = "AcFun"
 	}
-	name := strings.TrimSuffix(fileName("AcFun", dy.Video{Author: author, ID: dp.video.ID}), ".mp4") + ".ts"
-	dst := filepath.Join(dir, name)
-	id := "acfun-save:" + dst
+	id := "acfun-save:" + fileName("AcFun", dy.Video{Author: author, ID: dp.video.ID})
 	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "解析下载地址…", Timeout: -1})
 
-	videoID := dp.video.ID
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		play, err := d.svc.Play(ctx, videoID)
-		cancel()
-		if err == nil && strings.TrimSpace(play.URL) == "" {
-			err = errors.New("没有可下载的视频地址")
+	// Pick the URL matching dp.quality from the already-cached sources the
+	// player opened with. This keeps the download on the same resolution the
+	// user chose in the UI.
+	wantURL := ""
+	quality := dp.quality
+	for _, s := range dp.sources {
+		if quality != "" && s.Label == quality {
+			wantURL = s.URL
+			break
 		}
-		if err != nil {
+	}
+	// Fallback: no cached sources (e.g. player errored before populating them);
+	// re-resolve and let acfunPickSource prefer the matching label, defaulting
+	// to the page's best.
+	if wantURL == "" {
+		videoID := dp.video.ID
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		play, perr := d.svc.Play(ctx, videoID)
+		cancel()
+		if perr != nil {
 			a.post(func() {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载失败：" + err.Error()})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载失败：" + perr.Error()})
 			})
 			return
 		}
-		a.post(func() {
-			a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载中…", Timeout: -1})
-		})
-		headers := map[string]string{
-			"User-Agent": "Mozilla/5.0",
-			"Referer":    acfun.BaseURL + "/",
+		wantURL = acfunPickSource(play, quality)
+		if strings.TrimSpace(wantURL) == "" {
+			a.post(func() {
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "没有可下载的视频地址"})
+			})
+			return
 		}
+	}
+
+	// Pick output file: ffmpeg → remux to .mp4; otherwise join HLS segments as .ts.
+	ffmpegPath, _ := exec.LookPath("ffmpeg")
+	ext := ".ts"
+	if ffmpegPath != "" {
+		ext = ".mp4"
+	}
+	dst := filepath.Join(dir, strings.TrimSuffix(fileName("AcFun", dy.Video{Author: author, ID: dp.video.ID}), ".mp4")+ext)
+
+	a.post(func() {
+		a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载中…", Timeout: -1})
+	})
+	headers := map[string]string{
+		"User-Agent": "Mozilla/5.0",
+		"Referer":    acfun.BaseURL + "/",
+	}
+
+	if ffmpegPath != "" {
+		go a.runFFmpegHLS(ffmpegPath, headers, wantURL, dst, id)
+		return
+	}
+	go func() {
 		shown := ""
-		err = downloadHLS(http.DefaultClient, headers, play.URL, dst, func(done, total int64) {
+		err = downloadHLS(http.DefaultClient, headers, wantURL, dst, func(done, total int64) {
 			t := downloadProgress(done, total)
 			if t != shown {
 				shown = t
