@@ -774,6 +774,14 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 	if dp.finished && dp.loop && !dp.live {
 		a.acfunOpenStream(d)
 	}
+	// Theater auto-next: if the user flipped "连播" in settings and the
+	// current player is inside a theater series, hand off to the next
+	// episode instead of just sitting on "播放完毕".
+	if dp.finished && !dp.live && a.autoNext && d.series != nil {
+		a.post(func() {
+			a.acfunStepTheater(d, 1)
+		})
+	}
 
 	ui.Column(c.Key("acfun-player")).Fill().Children(func() {
 		ui.Row(c.Key("acfun-watch")).Fill().AlignItems(ui.Stretch).Children(func() {
@@ -1295,6 +1303,10 @@ func (a *app) acfunLiveRail(c *ui.Context, d *acfunApp) {
 }
 
 // acfunLiveChats is the scrolling chat list under the live rail's tabs.
+//
+// Each chat line may be a regular danmaku, a like, an enter-room notice,
+// a follow, a gift, a join-club or a share event — this function styles
+// them differently so the room feels lively like the AcFun web chat.
 func (a *app) acfunLiveChats(c *ui.Context, d *acfunApp) {
 	dp := d.player
 	if dp == nil {
@@ -1314,12 +1326,118 @@ func (a *app) acfunLiveChats(c *ui.Context, d *acfunApp) {
 		}
 		m := dp.liveChat[i]
 		ui.Row(c).Padding(9, 12, 4, 12).Gap(6).AlignItems(ui.Start).Children(func() {
-			ui.Text(c, m.User+":").FontSize(12).FontWeight(600).TextColor(pal.accent).SingleLine()
-			ui.Column(c).Grow(1).Children(func() {
-				ui.Text(c, m.Text).FontSize(12.5).TextColor(pal.strong).MaxLines(3)
-			})
+			a.acfunLiveChatDecor(c, &m)
+			a.acfunLiveChatBody(c, &m)
 		})
 	}).Grow(1).MinHeight(0)
+}
+
+// acfunLiveChatDecor renders medals (level circle + club name), manager badge,
+// and the user nickname with the kind-appropriate color weight.
+func (a *app) acfunLiveChatDecor(c *ui.Context, m *acfunLiveChat) {
+	kindColor := pal.accent
+	kindWeight := 600
+	switch m.Kind {
+	case acfunLiveChatDanmaku:
+		kindColor = pal.accent
+	case acfunLiveChatLike:
+		kindColor = ui.Hex("#fe7a97") // soft pink for 点赞 ❤️
+	case acfunLiveChatEnter:
+		kindColor = pal.muted
+		kindWeight = 500
+	case acfunLiveChatFollow:
+		kindColor = ui.Hex("#ffc857") // gold for 关注
+	case acfunLiveChatGift:
+		kindColor = ui.Hex("#ff9f43") // warm orange for 礼物
+	case acfunLiveChatJoinClub:
+		kindColor = ui.Hex("#a78bfa") // purple for 守护团
+	case acfunLiveChatShare:
+		kindColor = pal.muted
+		kindWeight = 500
+	}
+
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+		// Medal level circle + club name (web shows these before the nickname).
+		if m.MedalClub != "" || m.MedalLevel > 0 {
+			if m.MedalLevel > 0 {
+				// Small circled-number "tag" like ⑰.
+				ui.Text(c, circledNumber(m.MedalLevel)).
+					FontSize(11).FontWeight(700).
+					TextColor(ui.Hex("#ffffff")).
+					Background(ui.Hex("#4a90e2")).
+					Padding(0, 5).Radius(5).
+					SingleLine()
+			}
+			if m.MedalClub != "" {
+				ui.Text(c, m.MedalClub).
+					FontSize(10.5).FontWeight(600).
+					TextColor(ui.Hex("#ffffff")).
+					Background(ui.Hex("#e74c3c")).
+					Padding(0, 5).Radius(5).
+					SingleLine()
+			}
+		}
+		// Manager badge — small 房管 tag before the name.
+		if m.Manager {
+			ui.Text(c, "房管").
+				FontSize(10).FontWeight(700).
+				TextColor(ui.Hex("#ffffff")).
+				Background(ui.Hex("#2ecc71")).
+				Padding(0, 5).Radius(5).
+				SingleLine()
+		}
+		// The nickname itself.
+		name := m.User
+		colon := ":"
+		switch m.Kind {
+		case acfunLiveChatLike:
+			colon = ""
+		case acfunLiveChatEnter:
+			colon = ""
+		case acfunLiveChatFollow:
+			colon = ""
+		case acfunLiveChatGift:
+			colon = ""
+		case acfunLiveChatJoinClub:
+			colon = ""
+		case acfunLiveChatShare:
+			colon = ""
+		}
+		ui.Text(c, name+colon).
+			FontSize(12).FontWeight(kindWeight).
+			TextColor(kindColor).
+			SingleLine()
+	})
+}
+
+// acfunLiveChatBody renders the event-specific text after the nickname.
+func (a *app) acfunLiveChatBody(c *ui.Context, m *acfunLiveChat) {
+	bodyColor := pal.strong
+	bodyWeight := 400
+	switch m.Kind {
+	case acfunLiveChatDanmaku:
+		bodyColor = pal.strong
+		bodyWeight = 400
+	case acfunLiveChatLike:
+		bodyColor = ui.Hex("#fe7a97")
+	case acfunLiveChatEnter:
+		bodyColor = pal.muted
+	case acfunLiveChatFollow:
+		bodyColor = ui.Hex("#ffc857")
+	case acfunLiveChatGift:
+		bodyColor = ui.Hex("#ff9f43")
+	case acfunLiveChatJoinClub:
+		bodyColor = ui.Hex("#a78bfa")
+	case acfunLiveChatShare:
+		bodyColor = pal.muted
+	}
+
+	ui.Column(c).Grow(1).Children(func() {
+		ui.Text(c, m.Text).
+			FontSize(12.5).FontWeight(bodyWeight).
+			TextColor(bodyColor).
+			MaxLines(3)
+	})
 }
 
 // acfunLiveRankList is one audience or rank tab.
@@ -1356,6 +1474,19 @@ func (a *app) acfunLiveRankList(c *ui.Context, d *acfunApp, users []acfunLiveUse
 			if av.Clicked() && u.ID != "" {
 				a.acfunOpenUser(d, acfunAuthor{ID: u.ID, Name: u.Name, Avatar: u.Avatar})
 			}
+			// Medal decoration — level circle + club name, same style as chat rail.
+			if u.MedalLevel > 0 || u.MedalClub != "" {
+				if u.MedalLevel > 0 {
+					ui.Text(c, circledNumber(u.MedalLevel)).FontSize(9.5).FontWeight(700).
+						TextColor(ui.Hex("#ffffff")).Background(ui.Hex("#4a90e2")).
+						Padding(0, 4).Radius(4).SingleLine()
+				}
+				if u.MedalClub != "" {
+					ui.Text(c, u.MedalClub).FontSize(9).FontWeight(600).
+						TextColor(ui.Hex("#ffffff")).Background(ui.Hex("#e74c3c")).
+						Padding(0, 4).Radius(4).SingleLine()
+				}
+			}
 			nameBtn := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-live-user-name:%d", i))).Height(18).PaddingX(2).
 				FocusRing(false).Cursor(ui.CursorPointer).Label(u.Name)
 			nameBtn.Children(func() {
@@ -1366,7 +1497,13 @@ func (a *app) acfunLiveRankList(c *ui.Context, d *acfunApp, users []acfunLiveUse
 			}
 			ui.Box(c).Grow(1)
 			if u.Note != "" {
-				ui.Text(c, u.Note).FontSize(10.5).TextColor(pal.faint).SingleLine()
+				// Guards tab: Note is "亲密度 N" → keep it slightly dimmer.
+				// Viewers/contributors: Note is "128AC币" → slightly warmer.
+				noteColor := pal.faint
+				if strings.HasSuffix(u.Note, "AC币") {
+					noteColor = ui.Hex("#ff9f43")
+				}
+				ui.Text(c, u.Note).FontSize(10.5).TextColor(noteColor).SingleLine()
 			}
 		})
 	}).Grow(1).MinHeight(0)

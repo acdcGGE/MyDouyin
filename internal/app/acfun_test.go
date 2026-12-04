@@ -112,6 +112,12 @@ func (f *fakeAcfunService) Comments(_ context.Context, id string, page int) (acf
 	}}, nil
 }
 
+func (f *fakeAcfunService) CommentsWithSource(_ context.Context, sourceID, sourceType string, page int) (acfun.CommentPage, error) {
+	return acfun.CommentPage{Items: []acfun.Comment{
+		{ID: 11, User: "评论者甲", Text: "测试评论内容", Date: "刚刚", Likes: 3},
+	}}, nil
+}
+
 func (f *fakeAcfunService) UserVideos(_ context.Context, userID string, page int) (acfun.Page, error) {
 	return acfun.Page{Items: []acfun.Video{
 		{ID: "4001", Title: "UP主作品", Author: "阿婆主甲"},
@@ -159,6 +165,13 @@ func (f *fakeAcfunService) TheaterSeries(_ context.Context, bangumiID string) (a
 
 func (f *fakeAcfunService) TheaterPlay(_ context.Context, videoID, bangumiID, mkey string) (acfun.Play, error) {
 	return acfun.Play{URL: "https://example.invalid/theater.m3u8", Quality: "1080P", VideoID: videoID}, nil
+}
+
+func (f *fakeAcfunService) BangumiEpisodeInfo(_ context.Context, bangumiID, videoID string) (acfun.Play, error) {
+	return acfun.Play{
+		VideoID: videoID, Views: 12345, Danmakus: 67, CommentCount: 42,
+		Favorites: 333, Bananas: 88, Title: "第1集",
+	}, nil
 }
 
 func (f *fakeAcfunService) Follow(_ context.Context, userID string, follow bool) error {

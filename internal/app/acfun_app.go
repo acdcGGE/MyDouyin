@@ -187,10 +187,35 @@ type acfunStats struct {
 	views, danmakus, likes, favorites, bananas int64
 }
 
-// acfunLiveChat is one live-room comment shown in the danmaku rail.
+// acfunLiveChat is one live-room message shown in the chat rail.
+//
+// The web UI distinguishes several event kinds — regular danmaku, likes,
+// enters, follows, gifts, club joins and shares — and also decorates each
+// message with the sender's fan-club medal (level tag + club name) and
+// manager badge. We carry all of that here so the renderer can style it.
+type acfunLiveChatKind int
+
+const (
+	acfunLiveChatDanmaku   acfunLiveChatKind = iota // regular comment/弹幕
+	acfunLiveChatLike                                // 点赞 ❤️
+	acfunLiveChatEnter                               // 进入直播间
+	acfunLiveChatFollow                              // 关注主播
+	acfunLiveChatGift                                // 礼物 🎁
+	acfunLiveChatJoinClub                            // 加入守护团
+	acfunLiveChatShare                               // 分享直播间
+)
+
 type acfunLiveChat struct {
-	User string
-	Text string
+	Kind          acfunLiveChatKind
+	User          string
+	Text          string
+	// Decoration fields — come from acfundanmu.UserInfo.
+	MedalClub     string // e.g. "ACER", "布狸"; empty if no medal
+	MedalLevel    int    // e.g. 17 → web shows tag "⑰"
+	Manager       bool   // true if the sender is a room manager
+	// Gift-only fields.
+	GiftName      string
+	GiftCount     int
 }
 
 // acfunLiveSide is the live rail's profile, viewers, ranks and gifts.
@@ -214,6 +239,11 @@ type acfunLiveSide struct {
 // acfunLiveUser is one entry of a live rank or the audience list.
 type acfunLiveUser struct {
 	ID, Name, Avatar, Note string
+	// Medal decoration — populated by GetMedalRankList (ClubName/Level)
+	// and by WatchingUser.UserInfo.Medal for live viewers.
+	MedalClub   string
+	MedalLevel  int
+	Friendship  int // 亲密度 — for guards tab only
 }
 
 // acfunLiveGift is one gift the room offers.
@@ -1082,8 +1112,12 @@ func (a *app) acfunLoadLiveSide(d *acfunApp, dp *acfunPlayer, ac *acfundanmu.AcF
 			if ws, err := ac.GetWatchingList(liveID); err == nil {
 				for _, w := range ws {
 					side.viewers = append(side.viewers, acfunLiveUser{
-						ID: strconv.FormatInt(w.UserID, 10), Name: w.Nickname,
-						Avatar: w.Avatar, Note: w.DisplaySendAmount,
+						ID:         strconv.FormatInt(w.UserID, 10),
+						Name:       w.Nickname,
+						Avatar:     w.Avatar,
+						Note:       w.DisplaySendAmount,
+						MedalClub:  w.Medal.ClubName,
+						MedalLevel: w.Medal.Level,
 					})
 				}
 			}
@@ -1109,8 +1143,13 @@ func (a *app) acfunLoadLiveSide(d *acfunApp, dp *acfunPlayer, ac *acfundanmu.AcF
 		if ml, err := ac.GetMedalRankList(uid); err == nil && ml != nil {
 			for _, m := range ml.RankList {
 				side.guards = append(side.guards, acfunLiveUser{
-					ID: strconv.FormatInt(m.UserID, 10), Name: m.Nickname,
-					Avatar: m.Avatar, Note: fmt.Sprintf("Lv.%d", m.Level),
+					ID:         strconv.FormatInt(m.UserID, 10),
+					Name:       m.Nickname,
+					Avatar:     m.Avatar,
+					Note:       fmt.Sprintf("亲密度 %d", m.FriendshipDegree),
+					MedalClub:  ml.ClubName,
+					MedalLevel: m.Level,
+					Friendship: m.FriendshipDegree,
 				})
 			}
 		}
@@ -1340,9 +1379,16 @@ func (a *app) acfunLoadComments(d *acfunApp, page int) {
 	gen := dp.comments.gen
 	dp.comments.loading = true
 	videoID := dp.video.ID
+	// Bangumi theater episodes have no standalone comments endpoint — the
+	// whole bangumi series shares one pool.  Use bangumiID + sourceType "2".
+	// Regular standalone videos keep videoID + sourceType "3".
+	sourceID, sourceType := videoID, "3"
+	if dp.bangumiID != "" {
+		sourceID, sourceType = dp.bangumiID, "2"
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		p, err := d.svc.Comments(ctx, videoID, page)
+		p, err := d.svc.CommentsWithSource(ctx, sourceID, sourceType, page)
 		cancel()
 		a.post(func() {
 			if d.player != dp || dp.comments.gen != gen {
@@ -1523,38 +1569,31 @@ func (a *app) acfunOpenStream(d *acfunApp) {
 		if bangumiID != "" {
 			play, err = d.svc.TheaterPlay(pctx, itemVideoID, bangumiID, mkey)
 			if err == nil {
-				// TheaterPlay returns only the stream URL + Sources (theater
-				// playlist needs mkey auth). Likes / favorites / views /
-				// author / liked-collected-bananaed state are all zero.
-				// Fire a plain Play() for the same videoID to fill those
-				// metadata fields, then merge over the theater URL/sources.
-				// Use a *separate* 10s context so a slow TheaterPlay cannot
-				// starve the metadata call of its remaining budget.
+				// Bangumi episodes have no standalone /v/ac page, so plain
+				// Play() 404s.  Grab metadata directly from the bangumi
+				// series page (which requires full browser headers — see
+				// BangumiEpisodeInfo in client.go).
 				mctx, mcancel := context.WithTimeout(ctx, 10*time.Second)
 				defer mcancel()
-				if meta, merr := d.svc.Play(mctx, itemVideoID); merr == nil {
+				meta, merr := d.svc.BangumiEpisodeInfo(mctx, bangumiID, itemVideoID)
+				if merr == nil {
+					fmt.Printf("[AcFun DEBUG] BangumiEpisodeInfo: Title=%q Views=%d Danmakus=%d CommentCount=%d Favorites=%d Bananas=%d\n",
+						meta.Title, meta.Views, meta.Danmakus, meta.CommentCount, meta.Favorites, meta.Bananas)
 					if play.Title == "" {
 						play.Title = meta.Title
-					}
-					if play.Author == "" {
-						play.Author = meta.Author
-						play.AuthorID = meta.AuthorID
-						play.AuthorAvatar = meta.AuthorAvatar
-						play.AuthorFans = meta.AuthorFans
-						play.AuthorFollowing = meta.AuthorFollowing
-					}
-					if play.CommentCount == 0 {
-						play.CommentCount = meta.CommentCount
 					}
 					play.UploadTime = meta.UploadTime
 					play.Views = meta.Views
 					play.Danmakus = meta.Danmakus
-					play.Likes = meta.Likes
+					play.CommentCount = meta.CommentCount
 					play.Favorites = meta.Favorites
+					play.Likes = meta.Likes
 					play.Bananas = meta.Bananas
 					play.Liked = meta.Liked
 					play.Collected = meta.Collected
 					play.Bananaed = meta.Bananaed
+				} else {
+					fmt.Printf("[AcFun DEBUG] BangumiEpisodeInfo FAILED: %v\n", merr)
 				}
 			}
 		} else if dp.live {
@@ -1711,9 +1750,31 @@ func (a *app) acfunStartLiveDanmaku(d *acfunApp, dp *acfunPlayer) {
 					}
 					if watching != "" {
 						dp.side.watching = watching
+						dp.online = watching
 					}
 					if likes != "" {
 						dp.side.likes = likes
+					}
+				})
+			})
+			ac.OnRecentComment(func(_ *acfundanmu.AcFunLive, cm []acfundanmu.Comment) {
+				if len(cm) == 0 {
+					return
+				}
+				a.post(func() {
+					if d.player != dp || ctx.Err() != nil {
+						return
+					}
+					for _, c := range cm {
+						nick := strings.TrimSpace(c.Nickname)
+						text := strings.TrimSpace(c.Content)
+						if nick == "" || text == "" {
+							continue
+						}
+						dp.liveChat = append(dp.liveChat, buildLiveChatDanmaku(nick, text, &c.UserInfo))
+					}
+					if len(dp.liveChat) > 300 {
+						dp.liveChat = dp.liveChat[len(dp.liveChat)-300:]
 					}
 				})
 			})
@@ -1730,7 +1791,8 @@ func (a *app) acfunStartLiveDanmaku(d *acfunApp, dp *acfunPlayer) {
 					if d.player != dp || ctx.Err() != nil {
 						return
 					}
-					dp.liveChat = append(dp.liveChat, acfunLiveChat{User: user, Text: text})
+					chat := buildLiveChatDanmaku(user, text, &cm.UserInfo)
+					dp.liveChat = append(dp.liveChat, chat)
 					if len(dp.liveChat) > 300 {
 						dp.liveChat = dp.liveChat[len(dp.liveChat)-300:]
 					}
@@ -1743,13 +1805,242 @@ func (a *app) acfunStartLiveDanmaku(d *acfunApp, dp *acfunPlayer) {
 					if len(dp.danmaku.items) > 300 {
 						dp.danmaku.items = dp.danmaku.items[len(dp.danmaku.items)-300:]
 					}
-					if info := ac.GetLiveInfo(); info != nil {
-						if info.WatchingCount != "" {
-							dp.side.watching = info.WatchingCount
+				})
+			})
+			ac.OnLike(func(_ *acfundanmu.AcFunLive, lk *acfundanmu.Like) {
+				if lk == nil {
+					return
+				}
+				user := strings.TrimSpace(lk.Nickname)
+				if user == "" {
+					return
+				}
+				a.post(func() {
+					if d.player != dp || ctx.Err() != nil {
+						return
+					}
+					dp.liveChat = append(dp.liveChat, acfunLiveChat{
+						Kind:       acfunLiveChatLike,
+						User:       user,
+						Text:       "点赞了 ❤️",
+						MedalClub:  lk.Medal.ClubName,
+						MedalLevel: lk.Medal.Level,
+						Manager:    lk.ManagerType == acfundanmu.NormalManager,
+					})
+					if len(dp.liveChat) > 300 {
+						dp.liveChat = dp.liveChat[len(dp.liveChat)-300:]
+					}
+				})
+			})
+			ac.OnEnterRoom(func(_ *acfundanmu.AcFunLive, en *acfundanmu.EnterRoom) {
+				if en == nil {
+					return
+				}
+				user := strings.TrimSpace(en.Nickname)
+				if user == "" {
+					return
+				}
+				a.post(func() {
+					if d.player != dp || ctx.Err() != nil {
+						return
+					}
+					dp.liveChat = append(dp.liveChat, acfunLiveChat{
+						Kind:       acfunLiveChatEnter,
+						User:       user,
+						Text:       "进入直播间",
+						MedalClub:  en.Medal.ClubName,
+						MedalLevel: en.Medal.Level,
+						Manager:    en.ManagerType == acfundanmu.NormalManager,
+					})
+					if len(dp.liveChat) > 300 {
+						dp.liveChat = dp.liveChat[len(dp.liveChat)-300:]
+					}
+				})
+			})
+			ac.OnFollowAuthor(func(_ *acfundanmu.AcFunLive, fo *acfundanmu.FollowAuthor) {
+				if fo == nil {
+					return
+				}
+				user := strings.TrimSpace(fo.Nickname)
+				if user == "" {
+					return
+				}
+				a.post(func() {
+					if d.player != dp || ctx.Err() != nil {
+						return
+					}
+					dp.liveChat = append(dp.liveChat, acfunLiveChat{
+						Kind:       acfunLiveChatFollow,
+						User:       user,
+						Text:       "关注了主播",
+						MedalClub:  fo.Medal.ClubName,
+						MedalLevel: fo.Medal.Level,
+						Manager:    fo.ManagerType == acfundanmu.NormalManager,
+					})
+					if len(dp.liveChat) > 300 {
+						dp.liveChat = dp.liveChat[len(dp.liveChat)-300:]
+					}
+				})
+			})
+			ac.OnGift(func(_ *acfundanmu.AcFunLive, gt *acfundanmu.Gift) {
+				if gt == nil {
+					return
+				}
+				user := strings.TrimSpace(gt.Nickname)
+				name := strings.TrimSpace(gt.GiftName)
+				if user == "" || name == "" {
+					return
+				}
+				a.post(func() {
+					if d.player != dp || ctx.Err() != nil {
+						return
+					}
+					count := int(gt.Count)
+					if count == 0 {
+						count = 1
+					}
+					dp.liveChat = append(dp.liveChat, acfunLiveChat{
+						Kind:       acfunLiveChatGift,
+						User:       user,
+						Text:       fmt.Sprintf("送出 %s ×%d", name, count),
+						MedalClub:  gt.Medal.ClubName,
+						MedalLevel: gt.Medal.Level,
+						Manager:    gt.ManagerType == acfundanmu.NormalManager,
+						GiftName:   name,
+						GiftCount:  count,
+					})
+					if len(dp.liveChat) > 300 {
+						dp.liveChat = dp.liveChat[len(dp.liveChat)-300:]
+					}
+				})
+			})
+			ac.OnJoinClub(func(_ *acfundanmu.AcFunLive, jc *acfundanmu.JoinClub) {
+				if jc == nil {
+					return
+				}
+				user := strings.TrimSpace(jc.FansInfo.Nickname)
+				if user == "" {
+					return
+				}
+				a.post(func() {
+					if d.player != dp || ctx.Err() != nil {
+						return
+					}
+					dp.liveChat = append(dp.liveChat, acfunLiveChat{
+						Kind: acfunLiveChatJoinClub,
+						User: user,
+						Text: "加入了主播的守护团",
+					})
+					if len(dp.liveChat) > 300 {
+						dp.liveChat = dp.liveChat[len(dp.liveChat)-300:]
+					}
+				})
+			})
+			ac.OnShareLive(func(_ *acfundanmu.AcFunLive, sh *acfundanmu.ShareLive) {
+				if sh == nil {
+					return
+				}
+				user := strings.TrimSpace(sh.Nickname)
+				if user == "" {
+					return
+				}
+				a.post(func() {
+					if d.player != dp || ctx.Err() != nil {
+						return
+					}
+					dp.liveChat = append(dp.liveChat, acfunLiveChat{
+						Kind: acfunLiveChatShare,
+						User: user,
+						Text: "分享了直播间",
+					})
+					if len(dp.liveChat) > 300 {
+						dp.liveChat = dp.liveChat[len(dp.liveChat)-300:]
+					}
+				})
+			})
+			// OnTopUsers pushes the donation leaderboard (usually top 3),
+			// but we already loaded the full top-50 list once via
+			// GetWatchingList. Instead of clobbering it down to 3 entries,
+			// we only refresh each matching viewer's Note (AC-coin count).
+			// Users that appear in the stream but aren't in our list yet
+			// get appended up to a cap of 50.
+			ac.OnTopUsers(func(_ *acfundanmu.AcFunLive, top []acfundanmu.TopUser) {
+				a.post(func() {
+					if d.player != dp || ctx.Err() != nil {
+						return
+					}
+					for _, t := range top {
+						uid := strconv.FormatInt(t.UserID, 10)
+						name := strings.TrimSpace(t.Nickname)
+						if uid == "" {
+							continue
 						}
-						if info.LikeCount != "" {
-							dp.side.likes = info.LikeCount
+						found := false
+						for i, v := range dp.side.viewers {
+							if v.ID == uid {
+								if t.DisplaySendAmount != "" {
+									dp.side.viewers[i].Note = t.DisplaySendAmount
+								}
+								found = true
+								break
+							}
 						}
+						if !found && name != "" && len(dp.side.viewers) < 50 {
+							dp.side.viewers = append(dp.side.viewers, acfunLiveUser{
+								ID: uid, Name: name, Avatar: t.Avatar, Note: t.DisplaySendAmount,
+							})
+						}
+					}
+				})
+			})
+			// OnGift also drives the "贡献" tab. We accumulate AC-coin
+			// values into a per-user map and re-sort the list each time a
+			// gift happens, so the contributor ranking reflects the current
+			// session, not a stale once-at-join snapshot.
+			ac.OnGift(func(_ *acfundanmu.AcFunLive, gt *acfundanmu.Gift) {
+				if gt == nil {
+					return
+				}
+				uid := strconv.FormatInt(gt.UserID, 10)
+				name := strings.TrimSpace(gt.Nickname)
+				if uid == "" || name == "" {
+					return
+				}
+				// AcFun bills gifts at Value * Count * Combo AC coins,
+				// with Value given in AC币×1000 for paid gifts.
+				coins := gt.Value * int64(gt.Count) * int64(gt.Combo) / 1000
+				if coins < 1 {
+					coins = 1
+				}
+				a.post(func() {
+					if d.player != dp || ctx.Err() != nil {
+						return
+					}
+					// Merge or append.
+					found := false
+					for i, u := range dp.side.contributors {
+						if u.ID == uid {
+							if acfunCoinValue(u.Note)+coins >= acfunCoinValue(u.Note) {
+								dp.side.contributors[i].Note = formatAcCoins(acfunCoinValue(u.Note) + coins)
+							}
+							found = true
+							break
+						}
+					}
+					if !found {
+						dp.side.contributors = append(dp.side.contributors, acfunLiveUser{
+							ID: uid, Name: name, Avatar: gt.Avatar,
+							Note: formatAcCoins(coins),
+						})
+					}
+					// Re-sort descending by coin count.
+					sort.SliceStable(dp.side.contributors, func(i, j int) bool {
+						return acfunCoinValue(dp.side.contributors[i].Note) >
+							acfunCoinValue(dp.side.contributors[j].Note)
+					})
+					// Trim to the top 50 so the list never grows unbounded.
+					if len(dp.side.contributors) > 50 {
+						dp.side.contributors = dp.side.contributors[:50]
 					}
 				})
 			})
@@ -2036,4 +2327,71 @@ func (a *app) acfunTitle(d *acfunApp) string {
 		return "剧场"
 	}
 	return "AcFun"
+}
+
+// buildLiveChatDanmaku constructs a regular chat-line from a plain
+// nickname/content pair and an optional UserInfo that supplies medal and
+// manager decoration. Passing nil for info is valid — decoration fields are
+// then left zero-valued.
+func buildLiveChatDanmaku(user, text string, info *acfundanmu.UserInfo) acfunLiveChat {
+	chat := acfunLiveChat{
+		Kind: acfunLiveChatDanmaku,
+		User: user,
+		Text: text,
+	}
+	if info != nil {
+		chat.MedalClub = info.Medal.ClubName
+		chat.MedalLevel = info.Medal.Level
+		chat.Manager = info.ManagerType == acfundanmu.NormalManager
+	}
+	return chat
+}
+
+// circledNumber returns the level as a plain Arabic numeral string.
+// Historically we used Unicode circled digits (⑰) but the user prefers
+// plain numbers — which is also easier to read at small font sizes in UI
+// lists, and avoids any font/ICU rendering surprises on older systems.
+func circledNumber(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strconv.Itoa(n)
+}
+
+// acfunCoinValue parses an AcFun "DisplaySendAmount" string (e.g. "128AC币",
+// "2.5万AC币", "66") into an integer coin count. Returns 0 on any failure —
+// that lets callers safely fall back without branching on errors.
+func acfunCoinValue(s string) int64 {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	// Strip non-digit trailing/leading noise except the decimal dot and 万.
+	s = strings.ReplaceAll(s, ",", "")
+	var hasWan bool
+	if strings.Contains(s, "万") {
+		hasWan = true
+		s = strings.ReplaceAll(s, "万", "")
+	}
+	s = strings.TrimFunc(s, func(r rune) bool { return !((r >= '0' && r <= '9') || r == '.') })
+	if s == "" || s == "." {
+		return 0
+	}
+	var v float64
+	if _, err := fmt.Sscanf(s, "%f", &v); err != nil {
+		return 0
+	}
+	if hasWan {
+		v *= 10000
+	}
+	return int64(v)
+}
+
+// formatAcCoins produces the same shape as AcFun's "DisplaySendAmount":
+// raw integers under 10000, "X.X万" above, with "AC币" suffix.
+func formatAcCoins(c int64) string {
+	if c < 10000 {
+		return strconv.FormatInt(c, 10) + "AC币"
+	}
+	return fmt.Sprintf("%.1f万AC币", float64(c)/10000)
 }

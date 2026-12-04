@@ -45,6 +45,7 @@ type Service interface {
 	Related(ctx context.Context, videoID string) ([]Video, error)
 	Danmakus(ctx context.Context, videoID string) ([]Danmaku, error)
 	Comments(ctx context.Context, videoID string, page int) (CommentPage, error)
+	CommentsWithSource(ctx context.Context, sourceID, sourceType string, page int) (CommentPage, error)
 	UserVideos(ctx context.Context, userID string, page int) (Page, error)
 	UserInfo(ctx context.Context, userID string) (Profile, error)
 	Follow(ctx context.Context, userID string, follow bool) error
@@ -65,6 +66,7 @@ type Service interface {
 	Theaters(ctx context.Context, kind string, page int) ([]Theater, error)
 	TheaterSeries(ctx context.Context, bangumiID string) (TheaterSeries, error)
 	TheaterPlay(ctx context.Context, videoID, bangumiID, mkey string) (Play, error)
+	BangumiEpisodeInfo(ctx context.Context, bangumiID, videoID string) (Play, error)
 }
 
 // AuthService is the signed-in surface: what the app saves after the login
@@ -98,6 +100,25 @@ func (c *Client) headers(req *http.Request) {
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
 	req.Header.Set("Referer", BaseURL+"/")
 	req.Header.Set("Accept", "application/json, text/plain, */*")
+	if cookie := c.cookieHeader(); cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	}
+}
+
+// browserHeaders adds the full set of headers a real browser sends on document
+// navigation.  AcFun's bangumi pages return an SSR __INITIAL_STATE__ shell
+// (with zero episode metadata) unless the request looks like a real browser
+// — a lightweight Client.headers() is not enough.
+func (c *Client) browserHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36")
+	req.Header.Set("Referer", BaseURL+"/")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	req.Header.Set("Sec-Fetch-Site", "none")
+	req.Header.Set("Sec-Fetch-User", "?1")
+	req.Header.Set("Upgrade-Insecure-Requests", "1")
 	if cookie := c.cookieHeader(); cookie != "" {
 		req.Header.Set("Cookie", cookie)
 	}
@@ -870,11 +891,52 @@ func (c *Client) Play(ctx context.Context, videoID string) (Play, error) {
 	if err != nil {
 		return Play{}, err
 	}
-	if id := info.DougaID.String(); id != "" && id != videoID {
+	// Identify which id in pageInfo represents the video we asked for:
+	//   - Regular standalone /v/ac{videoID} pages: dougaId == videoID,
+	//     currentVideoId may be the internal stream id (different).
+	//   - Bangumi/剧场 episode pages: dougaId is the bangumi series id,
+	//     currentVideoId == episode videoID.
+	dougaMatches := info.DougaID.String() == videoID
+	currentMatches := info.CurrentVideoID.String() == videoID
+	if !dougaMatches && !currentMatches {
 		return Play{}, errors.New("acfun: page does not match request")
 	}
 	if strings.TrimSpace(info.CurrentVideoInfo.KsPlayJson) == "" {
-		return Play{}, errors.New("acfun: 该视频需要登录或使用客户端观看")
+		// bangumi/剧场 standalone pages don't always include a playable
+		// ksPlayJson; for those we only need the metadata that pageInfo
+		// carries, and callers that already have a stream URL (theater mode)
+		// merge this Play on top.
+		vid := strings.TrimSpace(info.CurrentVideoInfo.ID.String())
+		if vid == "" {
+			// bangumiData pages often put the video id at the top level
+			// under dougaId (or leave it blank entirely); fall back to
+			// dougaId so callers still have something to key danmaku by.
+			vid = strings.TrimSpace(info.DougaID.String())
+		}
+		if vid == "" {
+			vid = strings.TrimSpace(info.CurrentVideoID.String())
+		}
+		return Play{
+			Title:           plainText(info.Title),
+			Author:          plainText(info.User.Name),
+			VideoID:         vid,
+			ChannelID:       strings.TrimSpace(info.Channel.ParentID.String()),
+			ChannelName:     plainText(info.Channel.ParentName),
+			AuthorID:        strings.TrimSpace(info.User.Href.String()),
+			AuthorAvatar:    cleanCover(info.User.HeadURL),
+			AuthorFans:      strings.TrimSpace(info.User.FanCount),
+			AuthorFollowing: info.User.IsFollowing,
+			CommentCount:    info.CommentCount,
+			UploadTime:      strings.TrimSpace(string(info.CreateTime)),
+			Views:           countOf(info.ViewCount),
+			Danmakus:        countOf(info.DanmakuCount),
+			Likes:           countOf(info.LikeCount),
+			Favorites:       countOf(info.StowCount),
+			Bananas:         countOf(info.BananaCount),
+			Liked:           info.IsLike,
+			Collected:       info.IsFavorite,
+			Bananaed:        info.IsThrowBanana,
+		}, nil
 	}
 	var ks ksPlay
 	if err := json.Unmarshal([]byte(info.CurrentVideoInfo.KsPlayJson), &ks); err != nil {
@@ -1033,19 +1095,32 @@ type acfunPageInfo struct {
 	} `json:"user"`
 }
 
-var pageInfoPrefix = []byte("window.pageInfo = window.videoInfo = ")
+// pageInfoPrefixes lists the two page-in JSON shapes AcFun uses: regular
+// videos assign pageInfo = videoInfo, while bangumi/剧场 episodes on their
+// own standalone video page assign pageInfo = bangumiData instead.
+var pageInfoPrefixes = [][]byte{
+	[]byte("window.pageInfo = window.videoInfo = "),
+	[]byte("window.pageInfo = window.bangumiData = "),
+}
 
 // pageInfo extracts the JSON object assigned to window.pageInfo on a video page.
 func pageInfo(html []byte) (acfunPageInfo, error) {
-	var info acfunPageInfo
-	i := bytes.Index(html, pageInfoPrefix)
-	if i < 0 {
-		return info, errors.New("acfun: no page data")
+	var start int
+	var prefix []byte
+	for _, p := range pageInfoPrefixes {
+		i := bytes.Index(html, p)
+		if i >= 0 {
+			start = i + len(p)
+			prefix = p
+			break
+		}
 	}
-	i += len(pageInfoPrefix)
+	if prefix == nil {
+		return acfunPageInfo{}, errors.New("acfun: no page data")
+	}
 	depth, inString, escaped := 0, false, false
 	end := -1
-	for j := i; j < len(html); j++ {
+	for j := start; j < len(html); j++ {
 		ch := html[j]
 		if inString {
 			switch {
@@ -1074,9 +1149,10 @@ func pageInfo(html []byte) (acfunPageInfo, error) {
 		}
 	}
 	if end < 0 {
-		return info, errors.New("acfun: truncated page data")
+		return acfunPageInfo{}, errors.New("acfun: truncated page data")
 	}
-	if err := json.Unmarshal(html[i:end], &info); err != nil {
+	var info acfunPageInfo
+	if err := json.Unmarshal(html[start:end], &info); err != nil {
 		return info, err
 	}
 	return info, nil
@@ -1241,19 +1317,29 @@ func (c *Client) Danmakus(ctx context.Context, videoID string) ([]Danmaku, error
 	return out, nil
 }
 
-// Comments lists the comments under a video; page starts at 1.
+// Comments lists the comments under a standalone video; page starts at 1.
 func (c *Client) Comments(ctx context.Context, videoID string, page int) (CommentPage, error) {
-	videoID = strings.TrimSpace(videoID)
-	if !videoIDRe.MatchString(videoID) {
-		return CommentPage{}, errors.New("acfun: invalid video id")
+	return c.CommentsWithSource(ctx, videoID, "3", page)
+}
+
+// CommentsWithSource lists comments for an arbitrary source/sourceType.
+// Useful for bangumi theater episodes which use different source types:
+//   - sourceType "2" → bangumi-series level (use bangumiID)
+//   - sourceType "3" → standalone video (use videoID)
+//   - sourceType "4" → bangumi episode item level (use itemId)
+func (c *Client) CommentsWithSource(ctx context.Context, sourceID, sourceType string, page int) (CommentPage, error) {
+	sourceID = strings.TrimSpace(sourceID)
+	sourceType = strings.TrimSpace(sourceType)
+	if sourceID == "" || sourceType == "" {
+		return CommentPage{}, errors.New("acfun: missing comment source")
 	}
 	if page < 1 {
 		page = 1
 	}
 	p := strconv.Itoa(page)
 	raw, err := c.getJSON(ctx, "/rest/pc-direct/comment/list", url.Values{
-		"sourceId":   {videoID},
-		"sourceType": {"3"},
+		"sourceId":   {sourceID},
+		"sourceType": {sourceType},
 		"page":       {p},
 		"pCursor":    {p},
 		"sortType":   {"1"},
@@ -1838,6 +1924,138 @@ func (c *Client) TheaterPlay(ctx context.Context, videoID, bangumiID, mkey strin
 		return Play{}, errors.New("acfun: no play address")
 	}
 	return Play{URL: link, Quality: quality, VideoID: videoID, Sources: streamSources(parsed.AdaptationSet)}, nil
+}
+
+// BangumiEpisodeInfo scrapes the bangumi series page (with real-browser
+// headers so AcFun serves the window.bangumiData blob) and returns the
+// metadata for a specific episode identified by videoID.  Regular Play()
+// won't work here because bangumi episodes don't have standalone /v/ac
+// pages — they only exist inside the bangumi container.
+func (c *Client) BangumiEpisodeInfo(ctx context.Context, bangumiID, videoID string) (Play, error) {
+	bangumiID = strings.TrimSpace(bangumiID)
+	videoID = strings.TrimSpace(videoID)
+	if bangumiID == "" || videoID == "" {
+		return Play{}, errors.New("acfun: bangumiID and videoID are both required")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, BaseURL+"/bangumi/aa"+bangumiID, nil)
+	if err != nil {
+		return Play{}, err
+	}
+	c.browserHeaders(req)
+	resp, err := c.client().Do(req)
+	if err != nil {
+		return Play{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Play{}, fmt.Errorf("acfun: bangumi page HTTP %d", resp.StatusCode)
+	}
+	html, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return Play{}, err
+	}
+
+	// Parse bangumiData (the current-episode window variable that carries
+	// full counters: playCount, commentCount, stowCount, bananaCount,
+	// isLike, isFavorite, isThrowBanana, etc.).
+	bangumiDataPrefix := []byte("window.pageInfo = window.bangumiData = ")
+	start := bytes.Index(html, bangumiDataPrefix)
+	if start < 0 {
+		return Play{}, errors.New("acfun: bangumi page did not include bangumiData (anti-bot?)")
+	}
+	start += len(bangumiDataPrefix)
+	depth, inString, escaped, end := 0, false, false, -1
+	for j := start; j < len(html); j++ {
+		ch := html[j]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			inString = !inString
+			continue
+		}
+		if inString {
+			continue
+		}
+		switch ch {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				end = j + 1
+			}
+		}
+		if end > 0 {
+			break
+		}
+	}
+	if end < 0 {
+		return Play{}, errors.New("acfun: truncated bangumi data")
+	}
+	var raw struct {
+		VideoID        flexString `json:"videoId"`
+		ItemID         flexString `json:"itemId"`
+		Title          string     `json:"title"`
+		EpisodeName    string     `json:"episodeName"`
+		BangumiTitle   string     `json:"bangumiTitle"`
+		Introduction   string     `json:"introduction"`
+		PlayCount      flexString `json:"playCount"`
+		CommentCount   int        `json:"commentCount"`
+		StowCount      flexString `json:"stowCount"`
+		BananaCount    flexString `json:"bananaCount"`
+		IsLike         bool       `json:"isLike"`
+		IsFavorite     bool       `json:"isFavorite"`
+		IsThrowBanana  bool       `json:"isThrowBanana"`
+		Online         flexString `json:"online"`
+		// bangumi-series level counters — these are what AcFun's web UI
+		// shows on the theater page; per-episode like/banana counters are
+		// absent or tiny, so prefer the series-level values.
+		BangumiLikeCount  flexString `json:"bangumiLikeCount"`
+		BangumiBananaCount flexString `json:"bangumiBananaCount"`
+		BangumiIsLike     bool       `json:"bangumiIsLike"`
+		CurrentVideoInfo struct {
+			UploadTime       flexString `json:"uploadTime"`
+			DanmakuCountShow flexString `json:"danmakuCountShow"`
+		} `json:"currentVideoInfo"`
+	}
+	if err := json.Unmarshal(html[start:end], &raw); err != nil {
+		return Play{}, err
+	}
+
+	// Prefer bangumi-series banana/like counters over per-episode ones,
+	// because AcFun exposes per-episode values sparsely or with tiny
+	// numbers while bangumiBananaCount / bangumiLikeCount are the
+	// always-populated totals the web theater UI shows.
+	bananaCount := countOf(raw.BananaCount)
+	if v := countOf(raw.BangumiBananaCount); v > bananaCount {
+		bananaCount = v
+	}
+	likeCount := countOf(raw.BangumiLikeCount)
+	isLike := raw.BangumiIsLike
+
+	// If the bangumiData's current video id doesn't match, we still have
+	// what we need because bangumiData always mirrors the latest-played
+	// episode's counters; callers only use this Play for metadata, not URL.
+	return Play{
+		Title:          firstNonEmpty(strings.TrimSpace(raw.EpisodeName), strings.TrimSpace(raw.Title)),
+		VideoID:        strings.TrimSpace(raw.VideoID.String()),
+		Views:          countOf(raw.PlayCount),
+		Danmakus:       countOf(raw.CurrentVideoInfo.DanmakuCountShow),
+		CommentCount:   raw.CommentCount,
+		Favorites:      countOf(raw.StowCount),
+		Likes:          likeCount,
+		Bananas:        bananaCount,
+		Liked:          isLike,
+		Collected:      raw.IsFavorite,
+		Bananaed:       raw.IsThrowBanana,
+		UploadTime:     strings.TrimSpace(raw.CurrentVideoInfo.UploadTime.String()),
+	}, nil
 }
 
 func firstNonEmpty(values ...string) string {
