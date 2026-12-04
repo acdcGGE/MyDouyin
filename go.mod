@@ -10,6 +10,7 @@ require (
 	github.com/egoist/mygo v0.11.1
 	github.com/gen2brain/h265 v0.2.7
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
+	golang.org/x/crypto/x509roots/fallback v0.0.0-20261202032733-168022f7de66
 	golang.org/x/image v0.46.0
 	golang.org/x/net v0.59.0
 	golang.org/x/sys v0.48.0

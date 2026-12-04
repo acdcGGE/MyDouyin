@@ -133,16 +133,11 @@ func (c *Core) health(*http.Request) (any, error) {
 	}, nil
 }
 
-// modeInfo is m's card; building its client is what tells whether it is
-// signed in, so an unbuilt mode answers from its static card only.
-func (c *Core) modeInfo(ctx context.Context, m Mode, build bool) ModeInfo {
+// modeInfo is m's card; its client tells whether it is signed in, so a mode
+// neither built nor with a saved login answers from its static card only.
+func (c *Core) modeInfo(ctx context.Context, m Mode) ModeInfo {
 	info := modeMeta[m]
-	var a adapter
-	if build {
-		a, _ = c.mode(m)
-	} else {
-		a = c.modes[m].loaded()
-	}
+	a := c.signInMode(m)
 	if a == nil {
 		info.Ready = true
 		info.NeedsProxy = m == ModeYouTube || m == ModeTikTok
@@ -156,7 +151,7 @@ func (c *Core) modeInfo(ctx context.Context, m Mode, build bool) ModeInfo {
 func (c *Core) listModes(r *http.Request) (any, error) {
 	out := make([]ModeInfo, 0, len(modes))
 	for _, m := range modes {
-		out = append(out, c.modeInfo(r.Context(), m, false))
+		out = append(out, c.modeInfo(r.Context(), m))
 	}
 	return map[string]any{"modes": out}, nil
 }
@@ -596,7 +591,7 @@ func (c *Core) deleteHistory(r *http.Request) (any, error) {
 func (c *Core) authStatus(r *http.Request) (any, error) {
 	out := map[Mode]AuthState{}
 	for _, m := range modes {
-		if a := c.modes[m].loaded(); a != nil {
+		if a := c.signInMode(m); a != nil {
 			out[m] = a.Auth(r.Context())
 		} else {
 			out[m] = AuthState{}

@@ -12,6 +12,58 @@ import (
 	"time"
 )
 
+// The player needs bytes just past the probe while the rest of the first
+// 2 MiB block is still in flight. Both tracks must see those bytes.
+func TestMP4SplitStartsOnPreflightConnection(t *testing.T) {
+	data, _ := mp4SplitFixture("mp4a", false, 3<<20)
+	var hits atomic.Int32
+	gate := make(chan struct{})
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		from, to := 0, len(data)-1
+		if r.Header.Get("Range") != "bytes=0-" {
+			fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &from, &to)
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to, len(data)))
+		w.Header().Set("Content-Length", fmt.Sprint(to-from+1))
+		w.WriteHeader(http.StatusPartialContent)
+		cut := min(to+1, vodHeadCacheSize+(64<<10))
+		w.Write(data[from:cut])
+		w.(http.Flusher).Flush()
+		select {
+		case <-gate:
+			w.Write(data[cut : to+1])
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(cdn.Close)
+	proxyURL, route := openMP4SplitTestRoute(t, cdn)
+	route.mp4.active.Store(true)
+	base := strings.TrimSuffix(proxyURL, "stream.mp4")
+	// Bound the old implementation's wait so the failing run also finishes.
+	timer := time.AfterFunc(500*time.Millisecond, func() { close(gate) })
+	defer func() {
+		if timer.Stop() {
+			close(gate)
+		}
+	}()
+	start := time.Now()
+	for _, leaf := range []string{mp4SplitVideo, mp4SplitAudio} {
+		if got := readMP4ProxyRange(t, base+leaf, vodHeadCacheSize, vodHeadCacheSize+4095); !bytes.Equal(got, data[vodHeadCacheSize:vodHeadCacheSize+4096]) {
+			t.Fatal("wrong startup bytes")
+		}
+	}
+	t.Logf("both track reads in %v, upstream requests %d", time.Since(start), hits.Load())
+	select {
+	case <-gate:
+		t.Error("first samples waited for the entire block")
+	default:
+	}
+	if hits.Load() != 1 {
+		t.Error("did not continue the preflight response")
+	}
+}
+
 func TestMP4SplitSharesRanges(t *testing.T) {
 	data, soundType := mp4SplitFixture("mp4a", false, 2*(mp4SplitBlock+vodHeadCacheSize))
 	var chunks atomic.Int32

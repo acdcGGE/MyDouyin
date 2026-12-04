@@ -238,6 +238,9 @@ func OpenVideo(ctx context.Context, source string, headers map[string]string) (*
 	return openStreamOptions(ctx, source, StreamOptions{Headers: headers}, true)
 }
 func OpenVideoWithOptions(ctx context.Context, source string, opts StreamOptions) (*Live, error) {
+	if opts.SourceReader {
+		return openSourceReaderStream(ctx, source, opts)
+	}
 	return openStreamOptions(ctx, source, opts, true)
 }
 func OpenNativeWithOptions(ctx context.Context, source string, opts StreamOptions, vod bool) (*Live, error) {
@@ -894,6 +897,7 @@ type VideoDecoder struct {
 	rows   int // the rows of each in its buffer, the decoder's padding with them
 	stride int32
 	at     time.Duration
+	queued ui.VideoFrame
 	closed bool
 }
 
@@ -975,6 +979,8 @@ func (v *VideoDecoder) seekLocked(at time.Duration) error {
 	return nil
 }
 
+func (v *VideoDecoder) Duration() time.Duration { return v.f.Duration }
+
 func (v *VideoDecoder) Rewind() error { return v.RewindTo(0) }
 
 func (v *VideoDecoder) RewindTo(at time.Duration) error {
@@ -983,11 +989,33 @@ func (v *VideoDecoder) RewindTo(at time.Duration) error {
 	if v.closed {
 		return io.ErrClosedPipe
 	}
+	v.queued = ui.VideoFrame{}
 	v.at = max(0, at)
 	if v.reader != 0 {
 		return v.seekLocked(v.at)
 	}
 	return nil
+}
+
+// Seek positions the Source Reader at the preceding keyframe, then selects
+// the frame covering at by its presentation timestamp. MyGo asks Next for
+// that frame immediately after Seek.
+func (v *VideoDecoder) Seek(at time.Duration) (time.Duration, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed {
+		return 0, io.ErrClosedPipe
+	}
+	v.queued = ui.VideoFrame{}
+	if err := v.openLocked(); err != nil {
+		return 0, err
+	}
+	if err := v.seekLocked(at); err != nil {
+		return 0, err
+	}
+	f, ts, err := v.readFrameLocked(at)
+	v.queued = f
+	return ts, err
 }
 
 func (v *VideoDecoder) Next() (ui.VideoFrame, error) {
@@ -996,9 +1024,24 @@ func (v *VideoDecoder) Next() (ui.VideoFrame, error) {
 	if v.closed {
 		return ui.VideoFrame{}, io.EOF
 	}
+	if v.queued.Image != nil {
+		f := v.queued
+		v.queued = ui.VideoFrame{}
+		return f, nil
+	}
 	if err := v.openLocked(); err != nil {
 		return ui.VideoFrame{}, err
 	}
+	f, _, err := v.readFrameLocked(0)
+	return f, err
+}
+
+func (v *VideoDecoder) readFrameLocked(target time.Duration) (ui.VideoFrame, time.Duration, error) {
+	// Keep just the last pre-target sample in case the video track ends
+	// before the requested position (the audio track can be longer).
+	var last uintptr
+	var lastAt, lastDur time.Duration
+	defer mfRelease(&last)
 	for {
 		var streamIdx, flags uint32
 		var ts int64
@@ -1009,28 +1052,38 @@ func (v *VideoDecoder) Next() (ui.VideoFrame, error) {
 			uintptr(unsafe.Pointer(&ts)),
 			uintptr(unsafe.Pointer(&sample)))
 		if mfFailed(hr) {
-			return ui.VideoFrame{}, fmt.Errorf("media: ReadSample failed (%#x)", uint32(hr))
+			return ui.VideoFrame{}, 0, fmt.Errorf("media: ReadSample failed (%#x)", uint32(hr))
 		}
 		if flags&mfStreamFlagError != 0 { // the reader stops: no sample comes again
 			mfRelease(&sample)
-			return ui.VideoFrame{}, errors.New("media: the video stream failed to decode")
+			return ui.VideoFrame{}, 0, errors.New("media: the video stream failed to decode")
 		}
 		if flags&(mfStreamFlagNativeTypeChanged|mfStreamFlagCurrentTypeChanged) != 0 {
+			mfRelease(&last)
 			v.refreshFormatLocked()
 		}
-		if flags&mfStreamFlagEOS != 0 {
-			mfRelease(&sample)
-			return ui.VideoFrame{}, io.EOF
-		}
-		if sample == 0 {
+		if sample == 0 && flags&mfStreamFlagEOS == 0 {
 			continue
 		}
 
-		var dur100 int64
-		_ = mfCall(sample, vtSampleGetDuration, uintptr(unsafe.Pointer(&dur100)))
-		dur := time.Duration(dur100) * 100
-		if dur <= 0 {
-			dur = time.Duration(float64(time.Second) / v.f.fps)
+		at, dur := time.Duration(ts)*100, time.Duration(0)
+		if sample != 0 {
+			var dur100 int64
+			_ = mfCall(sample, vtSampleGetDuration, uintptr(unsafe.Pointer(&dur100)))
+			dur = time.Duration(dur100) * 100
+			if dur <= 0 {
+				dur = time.Duration(float64(time.Second) / v.f.fps)
+			}
+			if flags&mfStreamFlagEOS == 0 && target > 0 && at+dur <= target {
+				mfRelease(&last)
+				last, lastAt, lastDur = sample, at, dur
+				continue
+			}
+		} else if last != 0 {
+			sample, at, dur = last, lastAt, lastDur
+			last = 0
+		} else {
+			return ui.VideoFrame{}, 0, io.EOF
 		}
 
 		var buf uintptr
@@ -1080,7 +1133,7 @@ func (v *VideoDecoder) Next() (ui.VideoFrame, error) {
 		}
 		mfCall(buf, vtBufUnlock)
 		mfRelease(&buf)
-		return ui.VideoFrame{Image: img, Duration: dur}, nil
+		return ui.VideoFrame{Image: img, Duration: dur}, at, nil
 	}
 }
 

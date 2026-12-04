@@ -3,11 +3,15 @@ package app
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
+	mygonetproxy "github.com/egoist/mygo/netproxy"
 	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/netproxy"
 )
 
 // MyDouyin updates itself with MyGo's signed updates: mygo build signs each
@@ -49,6 +53,7 @@ func (a *app) watchUpdates() {
 	if !mygo.Updater.Enabled() {
 		return
 	}
+	mygo.Updater.SetHTTPClient(&http.Client{Transport: netproxy.WithReleaseMirror(mygonetproxy.Transport().Clone())})
 	a.upd.check = func(ctx context.Context) (*release, error) {
 		u, err := mygo.Updater.Check(ctx)
 		if err != nil || u == nil {

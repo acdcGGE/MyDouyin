@@ -466,6 +466,7 @@ func (a *app) rrStopPlayer() {
 		}
 		a.rr.player = nil
 	}
+	a.clearDanmakuCanvases()
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
 	if a.theater || a.fullScreen() {
@@ -600,7 +601,7 @@ func (a *app) rrTogglePlay() {
 	}
 	if rp.finished {
 		rp.finished = false
-		rp.jump(0)
+		a.rrSeek(rp, 0)
 		rp.paused = false
 		rp.playMedia(a.loudness(), a.muted)
 		return
@@ -1854,6 +1855,9 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 			top, height := biliPictureBand(rp.pl.vp, bounds)
 			ui.Box(c.Key("rr-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, "rr-danmaku-layer", !rp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+					if rp.seeking && rp.isSeeking() {
+						return nil, seekPollEvery
+					}
 					if overBar || rp.hud.overlayHovered {
 						pt = dmPointer{}
 					}

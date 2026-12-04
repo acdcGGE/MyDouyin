@@ -35,10 +35,11 @@ func BenchmarkColdImagePost(b *testing.B) {
 		i++
 		url := fmt.Sprintf("https://fixture.test/%d.jpg", i)
 		p := &picture{loading: true}
+		im.m[url] = p
 		im.slots <- struct{}{}
 		b.StartTimer()
 		go func() {
-			im.load(url, p, coverEdge)
+			im.load(url, url, p, coverEdge)
 			loaded <- struct{}{}
 		}()
 		fn := <-done
@@ -48,6 +49,7 @@ func BenchmarkColdImagePost(b *testing.B) {
 		if p.failed || p.bmp == nil || p.bytes != 160*100*4 {
 			b.Fatal("bitmap not delivered")
 		}
+		im.clear()
 		b.StartTimer()
 	}
 	if fetches.Load() != int64(b.N) {

@@ -81,6 +81,13 @@ func (a *app) view(c *ui.Context) {
 	if m := a.collectFolders; m != nil && (a.mode != modeDouyin || !p.plays() || a.clear || p.idx >= len(p.list) || p.list[p.idx] != m.slot) {
 		a.collectFolders = nil
 	}
+	if confirm := a.followConfirmation; confirm.slot != nil {
+		if left := confirm.until.Sub(a.clockNow()); left > 0 && a.signedIn && a.mode == modeDouyin && a.shownVideo() == confirm.slot {
+			c.After(left)
+		} else {
+			a.followConfirmation = followConfirmation{}
+		}
+	}
 	giftOpen := a.isShortVideo() && a.liveChat != nil && a.liveChat.gifts.open
 	a.mainVideo.begin(a.win)
 	defer a.mainVideo.end()
@@ -1871,6 +1878,7 @@ func (a *app) pipView(c *ui.Context) {
 			a.albumPicture(c, s, &a.pipVideo, 0)
 		} else {
 			a.pipVideo.video(c, s.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+			a.switchStream(s)
 		}
 		if box.Hovered() || a.paused {
 			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Height(40).PaddingX(8).Gap(4).AlignItems(ui.Center).
@@ -2513,7 +2521,8 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 	col.Children(func() {
 		avatarSize := icon + 16
 		canFollow := s.v.AuthorID != "" && s.v.AuthorID != a.me.ID
-		ui.Box(c.Key("author-wrap")).Size(avatarSize, avatarSize+onOff(canFollow, float32(10), float32(0))).Margin(0, 0, 2, 0).Children(func() {
+		author := ui.Box(c.Key("author-wrap")).Size(avatarSize, avatarSize+onOff(canFollow, float32(10), float32(0))).Margin(0, 0, 2, 0)
+		author.Children(func() {
 			// The avatar opens TA的作品 beside the video (#29); the name
 			// opens the author's page.
 			works := s.v.Live == nil && a.tabShows(sheetTabAuthor, s.v)
@@ -2528,28 +2537,45 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 					a.toggleVideoSheet(s, sheetTabAuthor)
 				}
 			}
-			if canFollow {
-				status := a.followStatus(s.v.AuthorID, s.v.AuthorFollow)
-				busy := a.followBusy[s.v.AuthorID]
-				followed := status > 0
-				const badge = float32(22)
-				fb := ui.ButtonBase(c.Key("follow:"+s.v.AuthorID)).Absolute().
-					Left((avatarSize-badge)/2).Bottom(0).Size(badge, badge).Radius(badge / 2).
-					Center().FocusRing(false).Label(onOff(followed, "取消关注作者", "关注作者"))
-				if followed {
-					fb.Background(ui.RGBA(34, 38, 48, 0.94)).Border(1.5, ui.RGBA(255, 255, 255, 0.75)).Children(func() {
-						ui.Icon(c, iconCheck).Size(12, 12).TextColor(white)
-					})
-				} else {
-					fb.Background(vid.accent).Border(1.5, white).Children(func() {
-						ui.Icon(c, iconPlus).Size(12, 12).TextColor(white)
-					})
+			if !canFollow {
+				return
+			}
+			busy := a.followBusy[s.v.AuthorID]
+			followed := a.followStatus(s.v.AuthorID, s.v.AuthorFollow) > 0
+			isTT := a.isTikTok()
+			const badge = float32(22)
+			left := (avatarSize - badge) / 2
+			badgeBG, badgeBorder := ui.RGBA(34, 38, 48, 0.94), ui.RGBA(255, 255, 255, 0.75)
+			if followed && !busy && a.followConfirmation.slot == s {
+				ui.Box(c.Key("follow-confirmed")).Absolute().Left(left).Bottom(0).Size(badge, badge).Radius(badge/2).
+					Center().PassThrough().Role(ui.RoleStatus).Label("关注成功").Background(badgeBG).Border(1.5, badgeBorder).Children(func() {
+					ui.Icon(c, iconCheck).Size(12, 12).TextColor(white)
+				})
+				return
+			}
+			unfollow := followed && (isTT || !busy)
+			label := onOff(unfollow, "取消关注作者", "关注作者")
+			fb := ui.ButtonBase(c.Key("follow:"+s.v.AuthorID)).Absolute().
+				Left(left).Bottom(0).Size(badge, badge).Radius(badge / 2).Center().FocusRing(false).Label(label)
+			if unfollow && !isTT && !author.Hovered() && !ab.FocusVisible() && !fb.FocusVisible() {
+				fb.Hidden(true)
+				return
+			}
+			ic := iconPlus
+			if unfollow {
+				ic = onOff(isTT, iconCheck, iconMinus)
+				fb.Background(badgeBG).Border(1.5, badgeBorder)
+				if !isTT {
+					fb.Tooltip(label)
 				}
-				if busy {
-					fb.Opacity(0.55)
-				} else if fb.Clicked() {
-					a.toggleFollow(s.v.AuthorID, s.v.AuthorUID, s.v.Author, s.v.AuthorFollow)
-				}
+			} else {
+				fb.Background(vid.accent).Border(1.5, white)
+			}
+			fb.Children(func() { ui.Icon(c, ic).Size(12, 12).TextColor(white) })
+			if busy {
+				fb.Opacity(0.55)
+			} else if fb.Clicked() {
+				a.toggleFollow(s.v.AuthorID, s.v.AuthorUID, s.v.Author, s.v.AuthorFollow)
 			}
 		})
 		under := func(text string) {
@@ -4024,6 +4050,7 @@ var (
 	iconNextEp      = fillIcon(`<path d="M17 5h2v14h-2z"/><path d="M4 5v14l11-7z"/>`)
 	iconDownload    = strokeIcon(`<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>`)
 	iconCheck       = strokeIcon(`<path d="M20 6 9 17l-5-5"/>`)
+	iconMinus       = strokeIcon(`<path d="M5 12h14"/>`)
 	iconCompass     = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/>`)
 	iconFollow      = strokeIcon(`<circle cx="9" cy="8" r="4"/><path d="M2 20c0-3.5 3-6 7-6 1.3 0 2.5.3 3.5.8"/><path d="m15 17 2 2 4-4"/>`)
 	iconFriends     = strokeIcon(`<circle cx="9" cy="8" r="4"/><path d="M2 20c0-3.5 3-6 7-6s7 2.5 7 6"/><path d="M16 4.2a4 4 0 0 1 0 7.6"/><path d="M19 14.5c1.8.9 3 2.9 3 5.5"/>`)

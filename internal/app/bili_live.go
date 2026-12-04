@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,17 +95,17 @@ type biliLivePlayer struct {
 	followBusy bool
 
 	// Real-time WebSocket danmaku & live chat
-	startedAt  time.Time
-	wsStop     func()
-	wsGen      int
-	wsOnline   bool
-	msgSeq     int64
-	messages   []biliLiveMsg
-	screenDMs  []bili.Danmaku // live bullets fed to GPU danmakuLayer
-	dm         dmField
-	chatList   ui.ListState
-	chatDraft  string
-	chatBox    ui.Handle
+	startedAt   time.Time
+	wsStop      func()
+	wsGen       int
+	wsOnline    bool
+	msgSeq      int64
+	messages    []biliLiveMsg
+	screenDMs   []bili.Danmaku // live bullets fed to GPU danmakuLayer
+	dm          dmField
+	chatList    ui.ListState
+	chatDraft   string
+	chatBox     ui.Handle
 	chatSending bool
 }
 
@@ -163,6 +164,7 @@ func (a *app) biliStopLive() {
 		a.bili.live.closeAll()
 		a.bili.live = nil
 	}
+	a.clearDanmakuCanvases()
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
 	if a.theater || a.fullScreen() {
@@ -497,8 +499,21 @@ func (a *app) biliHandleLiveEvent(lp *biliLivePlayer, ev bili.LiveEvent) {
 			Color: ev.Color,
 			Text:  ev.Text,
 		})
-		if len(lp.screenDMs) > biliLiveMaxMessages {
-			lp.screenDMs = lp.screenDMs[len(lp.screenDMs)-biliLiveMaxMessages:]
+		if drop := len(lp.screenDMs) - biliLiveMaxMessages; drop > 0 {
+			for _, old := range lp.screenDMs[:drop] {
+				d := dy.Danmaku{At: old.At, Text: old.Text}
+				if lp.dm.held[d] != nil {
+					continue
+				}
+				delete(lp.dm.lane, d)
+				delete(lp.dm.group, d)
+			}
+			lp.screenDMs = slices.Delete(lp.screenDMs, 0, drop)
+			flightDur := lp.dm.flight
+			if flightDur <= 0 {
+				flightDur = a.dmVideoFlight()
+			}
+			lp.dm.prune(at, flightDur)
 		}
 	}
 }
@@ -657,7 +672,7 @@ func (a *app) biliLiveCard(c *ui.Context, b *biliApp, r bili.LiveRoom) ui.Elemen
 	return ui.Column(c).AlignItems(ui.Stretch).Gap(6).Children(func() {
 		mainBtn := ui.ButtonBase(c.Key("blive-main")).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(r.Title)
 		mainBtn.Children(func() {
-			cover := ui.Box(c).AspectRatio(16.0 / 9.0).Radius(6).Clip().Background(pal.well).
+			cover := ui.Box(c).AspectRatio(16.0/9.0).Radius(6).Clip().Background(pal.well).
 				Border(1, onOff(mainBtn.Hovered(), pal.cardHoverBd, pal.cardBorder))
 			cover.Children(func() {
 				if bmp := b.img.getSized(bili.ResizeImageURL(r.Cover, 640, 360), coverEdge); bmp != nil {

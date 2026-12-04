@@ -62,6 +62,9 @@ var authCookieNames = map[string]bool{
 
 var sessionCookieNames = []string{"sessionid", "sessionid_ss", "sid_tt", "sid_guard", "sid_ucp_v1", "ssid_ucp_v1", "tt_sessionid"}
 
+// IsSessionCookie reports whether name identifies a Hongguo login session.
+func IsSessionCookie(name string) bool { return slices.Contains(sessionCookieNames, name) }
+
 type Account struct {
 	UserID    string `json:"user_id"`
 	BizUserID string `json:"biz_user_id"`
@@ -452,7 +455,25 @@ func (s *AccountService) QRComplete(ctx context.Context, attemptID string) (Acco
 	if attempt == nil || attempt.cand == nil {
 		return Account{}, ErrQRAttemptGone
 	}
-	cand := attempt.cand
+	return s.verifyAndSaveLogin(ctx, attempt.cand, attempt.gen)
+}
+
+// CompleteCookieLogin verifies and saves a session from the official web login.
+func (s *AccountService) CompleteCookieLogin(ctx context.Context, cookies map[string]string) (Account, error) {
+	if s.sessionPath == "" {
+		return Account{}, ErrNoProfileDir
+	}
+	s.mu.Lock()
+	gen := s.gen
+	s.mu.Unlock()
+	cand, err := buildCookieSession(cookies, "")
+	if err != nil {
+		return Account{}, err
+	}
+	return s.verifyAndSaveLogin(ctx, cand, gen)
+}
+
+func (s *AccountService) verifyAndSaveLogin(ctx context.Context, cand *accountSession, gen uint64) (Account, error) {
 	acc, err := s.fetchProfile(ctx, cand)
 	if err != nil {
 		return Account{}, err
@@ -461,8 +482,11 @@ func (s *AccountService) QRComplete(ctx context.Context, attemptID string) (Acco
 	cand.SavedAt = s.now().Unix()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.gen != attempt.gen {
-		return Account{}, errors.New("账号状态已变化，已取消这次扫码登录")
+	if s.gen != gen {
+		return Account{}, errors.New("账号状态已变化，已取消这次登录")
+	}
+	if err := ctx.Err(); err != nil {
+		return Account{}, err
 	}
 	if err := writeSessionFile(s.sessionPath, cand); err != nil {
 		return Account{}, fmt.Errorf("保存红果登录状态失败：%w", err)
@@ -522,20 +546,25 @@ func (s *AccountService) collectCredentials(ctx context.Context, attempt *qrAtte
 	for _, origin := range origins {
 		u, _ := url.Parse(origin)
 		for _, ck := range attempt.jar.Cookies(u) {
-			if authCookieNames[ck.Name] && ck.Value != "" && validHeaderToken(ck.Value) {
-				if _, dup := cookies[ck.Name]; !dup {
-					cookies[ck.Name] = ck.Value
-				}
+			if cookies[ck.Name] == "" && validHeaderToken(ck.Value) {
+				cookies[ck.Name] = ck.Value
 			}
 		}
 	}
-	hasSession := slices.ContainsFunc(sessionCookieNames, func(n string) bool { return cookies[n] != "" })
-	if token == "" && !hasSession {
-		return nil, errors.New("官网尚未下发登录态，请在手机上重新确认登录")
+	return buildCookieSession(cookies, token)
+}
+
+func buildCookieSession(cookies map[string]string, token string) (*accountSession, error) {
+	names := make([]string, 0, len(authCookieNames))
+	hasSession := false
+	for name, value := range cookies {
+		if authCookieNames[name] && validHeaderToken(value) {
+			names = append(names, name)
+			hasSession = hasSession || IsSessionCookie(name)
+		}
 	}
-	names := make([]string, 0, len(cookies))
-	for n := range cookies {
-		names = append(names, n)
+	if token == "" && !hasSession {
+		return nil, errors.New("官网尚未下发登录态，请重新登录")
 	}
 	sort.Strings(names)
 	parts := make([]string, len(names))

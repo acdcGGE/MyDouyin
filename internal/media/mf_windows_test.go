@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -43,6 +44,38 @@ func TestWindowsMFOpenAndDecodeSilentMP4(t *testing.T) {
 	second, err := vd.Next()
 	if err != nil || second.Image == nil {
 		t.Fatalf("post-seek frame: %v", err)
+	}
+}
+
+func TestWindowsSourceReaderPlaybackSeeksAndCleansUp(t *testing.T) {
+	path, err := filepath.Abs("../../testdata/silent.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, path)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	t.Setenv("TMP", dir)
+	l, err := OpenVideoWithOptions(t.Context(), srv.URL+"/clip.mp4", StreamOptions{SourceReader: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	w, h, err := l.WaitReady()
+	if err != nil || w == 0 || h == 0 || l.Duration() < time.Second {
+		t.Fatalf("first frame %dx%d, duration %v: %v", w, h, l.Duration(), err)
+	}
+	seek := 1250 * time.Millisecond
+	l.Seek(seek)
+	l.Sync()
+	if pos := l.Position(); pos < seek || pos > seek+100*time.Millisecond || l.Seeking() || l.Player().Err() != nil {
+		t.Fatalf("seek position %v, seeking %t, error %v", pos, l.Seeking(), l.Player().Err())
+	}
+	l.Close()
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("temporary files after close: %v, error %v", entries, err)
 	}
 }
 

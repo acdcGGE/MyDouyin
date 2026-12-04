@@ -115,6 +115,34 @@ func TestAPIRequiresTheTokenAndAnswersTheEnvelope(t *testing.T) {
 	}
 }
 
+// After a restart only the mode opened is built; a saved login of another
+// mode still shows in the mode list and the accounts (#8).
+func TestSavedLoginShowsBeforeModeIsOpened(t *testing.T) {
+	c := startCore(t, Config{})
+	path := filepath.Join(filepath.Dir(c.env.profileDir), "Douyin", "cookies.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`[{"name":"sessionid","value":"fixture"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var ms struct{ Modes []ModeInfo }
+	call(t, c, "GET", "/api/v1/modes", nil, &ms)
+	for _, m := range ms.Modes {
+		if m.SignedIn != (m.ID == ModeDouyin) {
+			t.Fatalf("%s signedIn = %v", m.ID, m.SignedIn)
+		}
+	}
+	var auth struct{ Modes map[Mode]AuthState }
+	call(t, c, "GET", "/api/v1/auth/status", nil, &auth)
+	if !auth.Modes[ModeDouyin].SignedIn || auth.Modes[ModeBili].SignedIn {
+		t.Fatalf("auth = %+v", auth.Modes)
+	}
+	if c.modes[ModeBili].loaded() != nil {
+		t.Fatal("listing logins built a mode never signed in")
+	}
+}
+
 func TestSettingsPatchAndProxyValidation(t *testing.T) {
 	c := startCore(t, Config{})
 	var s Settings

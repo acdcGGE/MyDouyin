@@ -20,7 +20,8 @@ import (
 
 const (
 	sabrMaxResponseBytes = 32 << 20
-	sabrSegCacheLimit    = 48 // bounded ~10-15 MB per track in memory
+	sabrSegCacheLimit    = 48       // max cached segments per track
+	sabrSegCacheBytes    = 32 << 20 // max cached segment bytes per track (32 MiB)
 	sabrAudioSampleLimit = 12
 	sabrMaxRequestHops   = 10 // total control/retry hops per SABR request (matches googlevideo)
 	sabrMaxRedirectChain = 5  // max redirects before forcing fallback/reload
@@ -35,6 +36,7 @@ const (
 	sabrLiveEdgeMs = 1<<53 - 1
 	// sabrLiveWindow is how many of the newest segments a live playlist lists.
 	sabrLiveWindow = 8
+	sabrLiveGrace  = 60 * time.Second
 )
 
 // ErrSABRLiveUnsupported: the MPEG-TS bridge (Windows) cuts a VOD on its sidx
@@ -95,6 +97,7 @@ type SABRSource struct {
 
 type sabrTrackState struct {
 	track      SABRTrack
+	live       bool
 	initData   []byte
 	sidx       *SIDX
 	meta       *InitTrackMeta
@@ -103,10 +106,13 @@ type sabrTrackState struct {
 	videoRange string
 	channels   int
 
-	mu       sync.Mutex
-	segOrder []int
-	segCache map[int][]byte   // 1-based SABR segment_num -> raw moof+mdat bytes
-	segTime  map[int][2]int64 // segment_num -> {startMs, durMs} from its media header (live)
+	mu                   sync.Mutex
+	segOrder             []int
+	segCache             map[int][]byte    // 1-based SABR segment_num -> raw moof+mdat bytes
+	segBytes             int               // total byte size of entries currently in segCache
+	segTime              map[int][2]int64  // segment_num -> {startMs, durMs} from its media header (live)
+	livePublishedThrough int               // highest segment number published in a live playlist
+	liveUntil            map[int]time.Time // announced live segments protected until expiry or fetched
 
 	sampleOrder []int
 	sampleCache map[int][]fMP4Sample // 1-based segment_num -> parsed audio samples (TS mode)
@@ -117,6 +123,7 @@ func newSABRTrackState(t SABRTrack) *sabrTrackState {
 		track:       t,
 		segCache:    make(map[int][]byte),
 		segTime:     make(map[int][2]int64),
+		liveUntil:   make(map[int]time.Time),
 		sampleCache: make(map[int][]fMP4Sample),
 	}
 }
@@ -143,25 +150,48 @@ func (ts *sabrTrackState) putSegAt(segNum int, data []byte, startMs, durMs int64
 	if startMs > 0 || durMs > 0 {
 		ts.segTime[segNum] = [2]int64{startMs, durMs}
 	}
-	if _, exists := ts.segCache[segNum]; exists {
+	if old, exists := ts.segCache[segNum]; exists {
+		ts.segBytes += len(data) - len(old)
 		ts.segCache[segNum] = data
-		return
+		if idx := slices.Index(ts.segOrder, segNum); idx >= 0 {
+			ts.segOrder = append(slices.Delete(ts.segOrder, idx, idx+1), segNum)
+		}
+	} else {
+		ts.segOrder = append(ts.segOrder, segNum)
+		ts.segCache[segNum] = data
+		ts.segBytes += len(data)
 	}
-	if len(ts.segOrder) >= sabrSegCacheLimit {
-		evict := ts.segOrder[0]
-		ts.segOrder = ts.segOrder[1:]
-		delete(ts.segCache, evict)
+	if ts.live && (len(ts.segOrder) > sabrSegCacheLimit || ts.segBytes > sabrSegCacheBytes) {
+		slices.Sort(ts.segOrder)
+	}
+	now := time.Now()
+	for len(ts.segOrder) > sabrSegCacheLimit || ts.segBytes > sabrSegCacheBytes {
+		evictIdx := 0
+		// Prefer entries behind the published edge whose grace has ended.
+		// Segments ahead of that edge need room for the next playlist.
+		for i, n := range ts.segOrder {
+			if n > ts.livePublishedThrough {
+				break
+			}
+			if !now.Before(ts.liveUntil[n]) {
+				evictIdx = i
+				break
+			}
+		}
+		evict := ts.segOrder[evictIdx]
+		ts.segOrder = slices.Delete(ts.segOrder, evictIdx, evictIdx+1)
+		if old, ok := ts.segCache[evict]; ok {
+			ts.segBytes -= len(old)
+			delete(ts.segCache, evict)
+		}
 		delete(ts.segTime, evict)
+		delete(ts.liveUntil, evict)
 	}
-	ts.segOrder = append(ts.segOrder, segNum)
-	ts.segCache[segNum] = data
 }
 
 // liveRun returns the newest run of consecutive cached segments with known
 // times, oldest first, at most limit long.
-func (ts *sabrTrackState) liveRun(limit int) []int {
-	ts.mu.Lock()
-	defer ts.mu.Unlock()
+func (ts *sabrTrackState) liveRunLocked(limit int) []int {
 	newest := 0
 	for n := range ts.segCache {
 		if _, ok := ts.segTime[n]; ok && n > newest {
@@ -182,6 +212,12 @@ func (ts *sabrTrackState) liveRun(limit int) []int {
 	}
 	slices.Reverse(run)
 	return run
+}
+
+func (ts *sabrTrackState) liveRun(limit int) []int {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	return ts.liveRunLocked(limit)
 }
 
 // liveDurLocked is a live segment's length. Live media headers leave it out,
@@ -439,9 +475,11 @@ func newSABRPlan(ctx, life context.Context, client *http.Client, src *SABRSource
 		return nil, ErrSABRLiveUnsupported
 	}
 	vState := newSABRTrackState(src.Video)
+	vState.live = src.Live
 	var aState *sabrTrackState
 	if src.Audio != nil && src.Audio.Itag > 0 {
 		aState = newSABRTrackState(*src.Audio)
+		aState.live = src.Live
 	}
 
 	p := &sabrPlan{
@@ -655,8 +693,15 @@ func (p *sabrPlan) followLive(ctx context.Context) {
 // buildSABRLivePlaylist lists a live track's newest segments, with no end:
 // the player reloads it and finds the segments followLive added since.
 func buildSABRLivePlaylist(ts *sabrTrackState, initURI, segPrefix string) string {
-	run := ts.liveRun(sabrLiveWindow)
 	ts.mu.Lock()
+	run := ts.liveRunLocked(sabrLiveWindow)
+	expires := time.Now().Add(sabrLiveGrace)
+	for _, n := range run {
+		ts.liveUntil[n] = expires
+	}
+	if len(run) > 0 {
+		ts.livePublishedThrough = max(ts.livePublishedThrough, run[len(run)-1])
+	}
 	durs := make([]int64, len(run))
 	for i, n := range run {
 		durs[i] = ts.liveDurLocked(n)
@@ -1334,7 +1379,41 @@ func (p *sabrPlan) serveM4SSegment(ctx context.Context, w http.ResponseWriter, r
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	serveBytes(w, r, ct, data)
+	if !p.src.Live || r.Method != http.MethodGet {
+		serveBytes(w, r, ct, data)
+		return
+	}
+
+	protectedThrough := time.Now().Add(sabrLiveGrace)
+	response := &sabrLiveSegmentResponse{ResponseWriter: w}
+	serveBytes(response, r, ct, data)
+	if response.status == http.StatusOK && response.written == len(data) {
+		ts.mu.Lock()
+		// A playlist published during the download renews its grace period.
+		if !ts.liveUntil[segNum].After(protectedThrough) {
+			delete(ts.liveUntil, segNum)
+		}
+		ts.mu.Unlock()
+	}
+}
+
+type sabrLiveSegmentResponse struct {
+	http.ResponseWriter
+	status  int
+	written int
+}
+
+func (w *sabrLiveSegmentResponse) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *sabrLiveSegmentResponse) Write(data []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(data)
+	if err == nil {
+		w.written += n
+	}
+	return n, err
 }
 
 func serveBytes(w http.ResponseWriter, r *http.Request, ct string, data []byte) {

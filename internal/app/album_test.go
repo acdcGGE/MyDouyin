@@ -630,7 +630,10 @@ func (o *clipOpener) open(ctx context.Context, url string, _ media.StreamOptions
 			}
 		}
 	}
-	if o.fail[url] {
+	o.mu.Lock()
+	fail := o.fail[url]
+	o.mu.Unlock()
+	if fail {
 		return players{}, fmt.Errorf("media: %s: 403", url)
 	}
 	dec := &redFrames{}
@@ -713,7 +716,10 @@ func TestLivePhotoPlaysClip(t *testing.T) {
 		t.Fatalf("cut off at %v: picture %d", albumDwell, s.clock.idx)
 	}
 	run(a, tt, 5*time.Second-albumDwell)
-	waitFor(t, a, tt, func() bool { _, open := o.clips(); return len(open) == 1 })
+	waitFor(t, a, tt, func() bool {
+		all, open := o.clips()
+		return s.clock.idx == 2 && len(all) == 2 && len(open) == 1 && all[0].shut() && open[0] == all[1]
+	})
 	all, open = o.clips()
 	if s.clock.idx != 2 || len(all) != 2 || !all[0].shut() || open[0] != all[1] {
 		t.Fatalf("after 5 s: picture %d, %d clips, first let go %v", s.clock.idx, len(all), all[0].shut())
@@ -964,7 +970,9 @@ func TestLivePhotoClipFailsQuietly(t *testing.T) {
 	if s.err != nil || tt.HasText("图片没载入") || !s.albumOpen() {
 		t.Fatalf("a failed clip: err %v, texts %q", s.err, tt.Texts())
 	}
+	o.mu.Lock()
 	o.fail["https://x.test/fresh/0.mp4"] = true // fails again: read once, then the picture stays
+	o.mu.Unlock()
 	tt.Key(0, ui.KeyRight)
 	tt.Key(0, ui.KeyLeft)
 	run(a, tt, time.Second)
@@ -972,8 +980,11 @@ func TestLivePhotoClipFailsQuietly(t *testing.T) {
 		t.Fatalf("tried %q, want one more", o.tries)
 	}
 	o.mu.Unlock()
-	if s.err != nil || showsClip(tt, 400, 300) || a.photo(s.photos()[0]) == nil {
-		t.Fatalf("the picture did not stay: err %v", s.err)
+	waitFor(t, a, tt, func() bool {
+		return a.photo(s.photos()[0]) != nil && !showsClip(tt, 400, 300)
+	})
+	if s.err != nil || tt.HasText("图片没载入") {
+		t.Fatalf("the picture did not stay: err %v, texts %q", s.err, tt.Texts())
 	}
 }
 

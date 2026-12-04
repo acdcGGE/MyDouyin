@@ -95,7 +95,7 @@ func (im *images) getKeyed(key, url string, maxEdge int) *ui.Bitmap {
 		}
 		p = &picture{loading: true, used: im.frame}
 		im.m[key] = p
-		go im.load(url, p, maxEdge)
+		go im.load(key, url, p, maxEdge)
 		return nil
 	}
 	p.used = im.frame
@@ -106,7 +106,7 @@ func (im *images) getKeyed(key, url string, maxEdge int) *ui.Bitmap {
 			return nil
 		}
 		p.loading = true
-		go im.load(url, p, maxEdge)
+		go im.load(key, url, p, maxEdge)
 		return nil
 	}
 	if p.bmp != nil && p.drawn == 0 {
@@ -124,7 +124,7 @@ func (im *images) failedAt(key string) bool {
 	return p != nil && p.failed
 }
 
-func (im *images) load(url string, p *picture, maxEdge int) {
+func (im *images) load(key, url string, p *picture, maxEdge int) {
 	var bmp *ui.Bitmap
 	var encoded []byte
 	var err error
@@ -145,6 +145,9 @@ func (im *images) load(url string, p *picture, maxEdge int) {
 	}
 	<-im.slots
 	im.post(func() {
+		if im.m[key] != p {
+			return
+		}
 		p.loading, p.bmp, p.failed = false, bmp, err != nil
 		if err != nil && im.failed != nil {
 			im.failed(err)
@@ -158,6 +161,16 @@ func (im *images) load(url string, p *picture, maxEdge int) {
 	if err == nil {
 		queueCoverWrite(cacheDir, url, maxEdge, encoded)
 	}
+}
+
+// clear drops all cached pictures and resets accounted bytes so inactive modes
+// or left photo albums release decoded bitmaps back to GC.
+func (im *images) clear() {
+	if im == nil {
+		return
+	}
+	clear(im.m)
+	im.bytes = 0
 }
 
 // sweep ends a frame: releases CPU pixels of bitmaps already uploaded to the
