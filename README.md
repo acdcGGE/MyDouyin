@@ -244,7 +244,6 @@ curl -fsSL https://dl.imclawd.tech/mydouyin/install.sh | sh
 
 1. 从 Cloudflare 加速源或 [GitHub Releases](https://github.com/margbug01/MyDouyin/releases/latest) 下载 APK：不确定就装 `mydouyin-tv-<版本>-universal.apk`（体积大一些，ARM 的电视和盒子都能装）；确定电视跑的是 64 位系统可以装更小的 `arm64-v8a`，32 位系统装 `armeabi-v7a`（不少电视芯片是 64 位、系统却是 32 位，装错会提示无法安装）。x86 的盒子暂不支持。
 2. 用 U 盘或局域网传到电视上安装（需要在电视设置里允许安装未知来源的应用），或电脑上执行 `adb install mydouyin-tv-<版本>-universal.apk`。
-2. 用 U 盘或局域网传到电视上安装（需要在电视设置里允许安装未知来源的应用），或电脑上执行 `adb install mydouyin-tv-<版本>-universal.apk`。
    - **TCL / 雷鸟国行电视**（2023 年后的 Android 11 固件）：系统安装器自带一层校验，所有 `adb install` / `pm install` 一律报 `INSTALL_FAILED_VERIFICATION_FAILURE`，日志里会出现 `OverseasAppConfig: Verifying begin`。这一层拦的是安装方式，跟包名、签名、APK 内容都没关系，所以改包名、重签都没用。MyDouyin 电视版是普通应用（不当桌面），从电视界面装是放行的：APK 拷到 U 盘插上电视，用「电视卫士 → 应用安装」（或电视上已装好的文件管理器、当贝市场等）打开安装。如果停用过电视卫士（`com.tcl.guard`），先 `adb shell pm enable com.tcl.guard` 恢复。只能走 adb 的话，社区实测可以临时停用系统安装器再装，**装完必须立刻恢复**：
      ```bash
      adb shell pm disable-user --user 0 com.android.packageinstaller
