@@ -1457,6 +1457,9 @@ func (a *app) acfunTheaterRail(c *ui.Context, d *acfunApp) {
 		ui.Row(c.Key("acfun-theater-tabs")).Height(44).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
 			for i, tab := range []string{"选集", "评论"} {
 				label := tab
+				if i == 0 && d.series != nil && len(d.series.episodes) > 0 {
+					label = fmt.Sprintf("选集 %d", len(d.series.episodes))
+				}
 				if i == 1 && dp != nil && dp.commentCount > 0 {
 					label = fmt.Sprintf("评论 %d", dp.commentCount)
 				}
