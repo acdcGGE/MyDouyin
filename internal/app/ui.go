@@ -95,8 +95,6 @@ func (a *app) view(c *ui.Context) {
 		a.mainVideo.off = !a.rrPlaying() || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.rrModalOpen() || a.picViewer.open
 	case modeTVBox:
 		a.mainVideo.off = !(a.tvPlaying() || a.tvLivePlaying()) || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.tvModalOpen() || a.picViewer.open
-	case modeXifan, modeHema:
-		a.mainVideo.off = !a.dramaPlaying(a.dramaFor(a.mode)) || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.picViewer.open
 	case modeAcfun:
 		a.mainVideo.off = !a.acfunPlaying(a.ac) || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.acfunModalOpen() || a.picViewer.open
 	default:
@@ -126,11 +124,9 @@ func (a *app) view(c *ui.Context) {
 		(c.Focused(a.rr.searchBox) || c.Focused(a.rr.mobileBox) || c.Focused(a.rr.smsCodeBox))
 	tvInputFocused := a.mode == modeTVBox && a.tv != nil && a.tv.inputFocused(c)
 	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
-	drama := a.dramaFor(a.mode)
-	dramaInputFocused := drama != nil && c.Focused(drama.searchBox)
 	acfunInputFocused := a.mode == modeAcfun && a.ac != nil && c.Focused(a.ac.searchBox)
 	modalOpen := a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.acfunModalOpen() || a.hubUI.open
-	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || ytSearchFocused || rrInputFocused || tvInputFocused || dramaInputFocused || acfunInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput
+	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || ytSearchFocused || rrInputFocused || tvInputFocused || acfunInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput
 	if !modalOpen && !textFocused {
 		c.OnShortcut(ui.Cmd, ui.Key1, func() { a.switchMode(modeDouyin) })
 		c.OnShortcut(ui.Cmd, ui.Key2, func() { a.switchMode(modeHongguo) })
@@ -139,8 +135,6 @@ func (a *app) view(c *ui.Context) {
 		c.OnShortcut(ui.Cmd, ui.Key5, func() { a.switchMode(modeYouTube) })
 		c.OnShortcut(ui.Cmd, ui.Key6, func() { a.switchMode(modeRenren) })
 		c.OnShortcut(ui.Cmd, ui.Key7, func() { a.switchMode(modeTVBox) })
-		c.OnShortcut(ui.Cmd, ui.Key8, func() { a.switchMode(modeXifan) })
-		c.OnShortcut(ui.Cmd, ui.Key9, func() { a.switchMode(modeHema) })
 		c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyA, func() { a.switchMode(modeAcfun) })
 	}
 	if a.isShortVideo() && !giftOpen && !a.relations.open && !a.picViewer.open && !a.upd.dialogOpen && !liveInputFocused && !commentInputFocused {
@@ -163,10 +157,6 @@ func (a *app) view(c *ui.Context) {
 	if a.tvPlaying() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.tvStepEpisode(1) })
 		onArrow(c, ui.KeyUp, true, func() { a.tvStepEpisode(-1) })
-	}
-	if a.dramaPlaying(drama) && !modalOpen && !textFocused {
-		onArrow(c, ui.KeyDown, true, func() { a.dramaStep(drama, 1) })
-		onArrow(c, ui.KeyUp, true, func() { a.dramaStep(drama, -1) })
 	}
 	if a.acfunPlaying(a.ac) && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyLeft, true, func() { a.acfunSkip(a.ac, -5*time.Second) })
@@ -217,10 +207,6 @@ func (a *app) view(c *ui.Context) {
 		}
 		if a.mode == modeTVBox {
 			a.tvView(c)
-			return
-		}
-		if a.mode == modeXifan || a.mode == modeHema {
-			a.dramaView(c, drama)
 			return
 		}
 		if a.mode == modeAcfun {

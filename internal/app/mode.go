@@ -29,8 +29,6 @@ const (
 	modeYouTube
 	modeRenren
 	modeTVBox
-	modeXifan
-	modeHema
 	modeAcfun
 )
 
@@ -48,10 +46,6 @@ func (m appMode) String() string {
 		return "renren"
 	case modeTVBox:
 		return "tvbox"
-	case modeXifan:
-		return "xifan"
-	case modeHema:
-		return "hema"
 	case modeAcfun:
 		return "acfun"
 	}
@@ -72,10 +66,6 @@ func parseAppMode(s string) appMode {
 		return modeRenren
 	case "tvbox", "tv", "mytv":
 		return modeTVBox
-	case "xifan":
-		return modeXifan
-	case "hema", "hema剧场", "河马":
-		return modeHema
 	case "acfun", "a站", "ac":
 		return modeAcfun
 	}
@@ -102,10 +92,6 @@ func (a *app) windowTitle() string {
 		return "MyRenren"
 	case modeTVBox:
 		return "MyTV"
-	case modeXifan:
-		return "MyXifan"
-	case modeHema:
-		return "MyHema"
 	case modeAcfun:
 		return "MyAcFun"
 	}
@@ -126,10 +112,6 @@ func (a *app) brandLogo() *ui.Bitmap {
 		return renrenLogo
 	case modeTVBox:
 		return tvboxLogo
-	case modeXifan:
-		return xifanLogo
-	case modeHema:
-		return hemaLogo
 	case modeAcfun:
 		return acfunLogo
 	}
@@ -617,10 +599,6 @@ func (a *app) switchMode(next appMode) {
 		a.rrSuspend()
 	case a.mode == modeTVBox:
 		a.tvSuspend()
-	case a.mode == modeXifan:
-		a.dramaSuspend(a.xf)
-	case a.mode == modeHema:
-		a.dramaSuspend(a.hm)
 	case a.mode == modeAcfun:
 		a.acfunSuspend(a.ac)
 	}
@@ -653,12 +631,6 @@ func (a *app) switchMode(next appMode) {
 	case modeTVBox:
 		a.ensureTV()
 		a.tvEnsureActiveLoaded()
-	case modeXifan:
-		a.ensureXifan()
-		a.dramaEnsureActiveLoaded()
-	case modeHema:
-		a.ensureHema()
-		a.dramaEnsureActiveLoaded()
 	case modeAcfun:
 		a.ensureAcfun()
 		a.acfunEnsureLoaded(a.ac)
@@ -797,20 +769,6 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			title:    "MyTV",
 			subtitle: "TVBox 订阅 · T4 / CMS · 直播",
 			hint:     onOff(runtime.GOOS == "darwin", "⌘7", "Ctrl+7"),
-		},
-		{
-			mode:     modeXifan,
-			icon:     xifanLogo,
-			title:    "MyXifan",
-			subtitle: "西饭短剧 · 分类 · 免费观看",
-			hint:     onOff(runtime.GOOS == "darwin", "⌘8", "Ctrl+8"),
-		},
-		{
-			mode:     modeHema,
-			icon:     hemaLogo,
-			title:    "MyHema",
-			subtitle: "河马剧场 · 点众短剧 · 搜索",
-			hint:     onOff(runtime.GOOS == "darwin", "⌘9", "Ctrl+9"),
 		},
 		{
 			mode:     modeAcfun,

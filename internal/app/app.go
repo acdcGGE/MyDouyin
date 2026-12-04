@@ -493,8 +493,6 @@ type app struct {
 	ytWeb         ytWeb
 	rr            *rrApp
 	tv            *tvApp
-	xf            *dramaApp
-	hm            *dramaApp
 	ac            *acfunApp
 
 	// MyTikTok's state (platform.go, tt_web.go).
@@ -2081,10 +2079,6 @@ func (a *app) escape() {
 	}
 	if a.mode == modeTVBox {
 		a.tvEscape()
-		return
-	}
-	if a.mode == modeXifan || a.mode == modeHema {
-		a.dramaEscape(a.dramaFor(a.mode))
 		return
 	}
 	if a.mode == modeAcfun {
@@ -3749,8 +3743,6 @@ func Run() error {
 			a.ytClose()
 			a.rrClose()
 			a.tvClose()
-			a.xfClose()
-			a.hmClose()
 			a.acfunClose(a.ac)
 			a.stopCompanion()
 			a.keepWatched()
@@ -3797,12 +3789,6 @@ func Run() error {
 		case modeTVBox:
 			a.ensureTV()
 			a.tvEnsureActiveLoaded()
-		case modeXifan:
-			a.ensureXifan()
-			a.dramaEnsureActiveLoaded()
-		case modeHema:
-			a.ensureHema()
-			a.dramaEnsureActiveLoaded()
 		case modeAcfun:
 			a.ensureAcfun()
 			a.acfunEnsureLoaded(a.ac)

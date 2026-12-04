@@ -1643,6 +1643,15 @@ func (a *app) tvWatchHeader(c *ui.Context, tp *tvPlayer) {
 			if fav.Clicked() {
 				a.tvToggleFavorite(tp)
 			}
+			dl := ui.ButtonBase(c.Key("tv-download")).Height(32).PaddingX(12).Gap(6).Radius(16).AlignItems(ui.Center).
+				FocusRing(false).Label("下载")
+			dl.Background(onOff(dl.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder).Children(func() {
+				ui.Icon(c, iconDownload).Size(14, 14).TextColor(pal.text)
+				ui.Text(c, "下载").FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
+			})
+			if dl.Clicked() {
+				a.tvDownload(tp)
+			}
 		}
 		ext := ui.ButtonBase(c.Key("tv-ext-head")).Height(32).PaddingX(12).Gap(6).Radius(16).AlignItems(ui.Center).
 			FocusRing(false).Label(a.tvHandoffLabel())
