@@ -116,34 +116,6 @@ var tvboxLogo = func() *ui.Bitmap {
 	return b
 }()
 
-// xifan_logo.png is the MyXifan rounded-square badge at 128 pixels.
-//
-//go:embed xifan_logo.png
-var xifanLogoPNG []byte
-
-// xifanLogo is the MyXifan mode icon.
-var xifanLogo = func() *ui.Bitmap {
-	b, err := ui.DecodeBitmap(xifanLogoPNG)
-	if err != nil {
-		panic(err)
-	}
-	return b
-}()
-
-// hema_logo.png is the MyHema rounded-square badge at 128 pixels.
-//
-//go:embed hema_logo.png
-var hemaLogoPNG []byte
-
-// hemaLogo is the MyHema mode icon.
-var hemaLogo = func() *ui.Bitmap {
-	b, err := ui.DecodeBitmap(hemaLogoPNG)
-	if err != nil {
-		panic(err)
-	}
-	return b
-}()
-
 // acfun_logo.png is the MyAcFun rounded-square badge at 128 pixels.
 //
 //go:embed acfun_logo.png

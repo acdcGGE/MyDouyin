@@ -707,8 +707,6 @@ func (a *app) playPause(blocked, shortVideoBlocked bool) func() {
 		return a.rrTogglePlay
 	case a.tvPlaying() || a.tvLivePlaying():
 		return a.tvTogglePlay
-	case a.dramaPlaying(a.dramaFor(a.mode)):
-		return func() { a.dramaTogglePlay(a.dramaFor(a.mode)) }
 	case a.acfunPlaying(a.ac):
 		return func() { a.acfunTogglePlay(a.ac) }
 	}

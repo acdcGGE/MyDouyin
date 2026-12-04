@@ -131,8 +131,6 @@ var (
 	youtubeAccent = ui.Hex("#ff0033")
 	renrenAccent  = ui.Hex("#0a84ff")
 	tvboxAccent   = ui.Hex("#7c5cff")
-	xifanAccent   = ui.Hex("#ff8a00")
-	hemaAccent    = ui.Hex("#2f7cf6")
 	acfunAccent   = ui.Hex("#fd4c5c")
 )
 
@@ -153,10 +151,6 @@ func paletteFor(dark bool, mode appMode) palette {
 		p.accent = renrenAccent
 	case modeTVBox:
 		p.accent = tvboxAccent
-	case modeXifan:
-		p.accent = xifanAccent
-	case modeHema:
-		p.accent = hemaAccent
 	case modeAcfun:
 		p.accent = acfunAccent
 	default:
