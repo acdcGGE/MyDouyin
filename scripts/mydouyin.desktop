@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MyDouyin
+Comment=多平台视频客户端
+Exec=mydouyin
+Icon=mydouyin
+Terminal=false
+Categories=AudioVideo;Video;Player;
