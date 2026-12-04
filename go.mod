@@ -9,6 +9,7 @@ require (
 	github.com/ebitengine/purego v0.11.1
 	github.com/egoist/mygo v0.11.1
 	github.com/gen2brain/h265 v0.2.7
+	github.com/orzogc/acfundanmu v0.0.0-20261022015900-61914a0a3099
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261202032733-168022f7de66
 	golang.org/x/image v0.46.0
@@ -24,7 +25,6 @@ require (
 	github.com/cloudflare/circl v1.6.2 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
 	github.com/klauspost/compress v1.18.7 // indirect
-	github.com/orzogc/acfundanmu v0.0.0-20261022015900-61914a0a3099 // indirect
 	github.com/orzogc/fastws v1.0.5-0.20230809182400-6c9094d8c52e // indirect
 	github.com/segmentio/asm v1.2.0 // indirect
 	github.com/segmentio/encoding v0.4.0 // indirect
@@ -49,4 +49,4 @@ tool github.com/egoist/mygo/cmd/mygo
 // them.
 replace github.com/beilunyang/openhongguo => github.com/margbug01/openhongguo v0.4.2-0.20261203031615-37a904767800
 
-replace github.com/egoist/mygo => github.com/margbug01/mygo v0.11.2-0.20261204082055-4ccffb1c040b
+replace github.com/egoist/mygo => github.com/acdcGGE/mygo v0.11.2-0.20261204140518-a63db605bd34
