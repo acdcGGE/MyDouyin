@@ -1521,6 +1521,37 @@ func (a *app) acfunOpenStream(d *acfunApp) {
 		var err error
 		if bangumiID != "" {
 			play, err = d.svc.TheaterPlay(pctx, itemVideoID, bangumiID, mkey)
+			if err == nil {
+				// TheaterPlay returns only the stream URL + Sources (theater
+				// playlist needs mkey auth). Likes / favorites / views /
+				// author / liked-collected-bananaed state are all zero.
+				// Fire a plain Play() for the same videoID to fill those
+				// metadata fields, then merge over the theater URL/sources.
+				if meta, merr := d.svc.Play(pctx, itemVideoID); merr == nil {
+					if play.Title == "" {
+						play.Title = meta.Title
+					}
+					if play.Author == "" {
+						play.Author = meta.Author
+						play.AuthorID = meta.AuthorID
+						play.AuthorAvatar = meta.AuthorAvatar
+						play.AuthorFans = meta.AuthorFans
+						play.AuthorFollowing = meta.AuthorFollowing
+					}
+					if play.CommentCount == 0 {
+						play.CommentCount = meta.CommentCount
+					}
+					play.UploadTime = meta.UploadTime
+					play.Views = meta.Views
+					play.Danmakus = meta.Danmakus
+					play.Likes = meta.Likes
+					play.Favorites = meta.Favorites
+					play.Bananas = meta.Bananas
+					play.Liked = meta.Liked
+					play.Collected = meta.Collected
+					play.Bananaed = meta.Bananaed
+				}
+			}
 		} else if dp.live {
 			play, err = d.svc.LivePlay(pctx, dp.liveAuthorID)
 		} else {
