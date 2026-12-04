@@ -907,12 +907,30 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 							dp.speedOpen = !dp.speedOpen
 							dp.qualityOpen = false
 						}
-						dmColor := onOff(dp.danmaku.on, white, ui.RGBA(255, 255, 255, 0.45))
-						if iconButton(c.Key("acfun-ctrl-dm"), iconComment, 16, dmColor, onOff(dp.danmaku.on, "关闭弹幕", "开启弹幕")).Clicked() {
-							a.acfunToggleDanmaku(d)
-						}
 						ui.Text(c, dp.video.Author).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().MaxWidth(180)
 						ui.Box(c).Grow(1)
+						// Like / Favorite / Banana / Share — 放到播放时间左边，
+						// 和其他播放控制按钮同列。
+						action := func(key string, icon *ui.SVG, inactive ui.Color, hover bool, click func()) {
+							b := ui.ButtonBase(c.Key(key)).Height(24).PaddingX(4).Radius(6).Gap(3).
+								FocusRing(false).Cursor(ui.CursorPointer).Label(key)
+							bg := ui.RGBA(0, 0, 0, 0)
+							if hover {
+								bg = ui.RGBA(255, 255, 255, 0.12)
+							}
+							b.Background(bg).Children(func() {
+								ui.Icon(c, icon).Size(13, 13).TextColor(onOff(b.Hovered(), white, inactive))
+							})
+							if b.Clicked() {
+								click()
+							}
+						}
+						action("acfun-ctrl-like", iconHeart, pal.accent, dp.liked, func() { a.acfunToggleLike(d) })
+						action("acfun-ctrl-fav", iconStar, pal.accent, dp.collected, func() { a.acfunToggleFavorite(d) })
+						if !dp.live {
+							action("acfun-ctrl-banana", iconBanana, pal.accent, dp.bananaed, func() { a.acfunThrowBanana(d) })
+						}
+						action("acfun-ctrl-share", iconShare, white, false, func() { a.acfunShare(d) })
 						clock := biliClock(at) + " / " + biliClock(dur)
 						if dp.live {
 							clock = "直播中"
@@ -962,6 +980,11 @@ func (a *app) acfunDanmakuComposer(c *ui.Context, d *acfunApp) {
 		})
 		if b.Clicked() {
 			a.acfunSendDanmaku(d)
+		}
+		// 弹幕开关移到这里，和发送按钮同一行
+		dmColor := onOff(dp.danmaku.on, white, ui.RGBA(255, 255, 255, 0.45))
+		if iconButton(c.Key("acfun-ctrl-dm"), iconComment, 16, dmColor, onOff(dp.danmaku.on, "关闭弹幕", "开启弹幕")).Clicked() {
+			a.acfunToggleDanmaku(d)
 		}
 	})
 }
@@ -1067,21 +1090,6 @@ func (a *app) acfunPlayerStats(c *ui.Context, d *acfunApp, dp *acfunPlayer) {
 		}
 		ui.Text(c.Key(key), s).FontSize(11).TextColor(text).SingleLine()
 	}
-	action := func(key string, icon *ui.SVG, s string, on bool, click func()) {
-		b := ui.ButtonBase(c.Key(key)).Height(18).PaddingX(3).Radius(4).Gap(4).
-			FocusRing(false).Cursor(ui.CursorPointer).Label(s)
-		fg := onOff(on, pal.accent, text)
-		if b.Hovered() {
-			fg = white
-		}
-		b.Children(func() {
-			ui.Icon(c, icon).Size(12, 12).TextColor(fg)
-			ui.Text(c, s).FontSize(11).TextColor(fg).SingleLine()
-		})
-		if b.Clicked() {
-			click()
-		}
-	}
 	ui.Row(c.Key("acfun-player-stats")).FillWidth().Padding(8, 12, 0, 12).Height(18).Gap(14).
 		AlignItems(ui.Center).PassThrough().Children(func() {
 		if dp.live {
@@ -1098,10 +1106,6 @@ func (a *app) acfunPlayerStats(c *ui.Context, d *acfunApp, dp *acfunPlayer) {
 		if n := int64(dp.commentCount); n > 0 {
 			label("acfun-stats-comments", biliCount(n)+"评论")
 		}
-		action("acfun-stats-likes", iconHeart, biliCount(dp.stats.likes), dp.liked, func() { a.acfunToggleLike(d) })
-		action("acfun-stats-favorites", iconStar, biliCount(dp.stats.favorites), dp.collected, func() { a.acfunToggleFavorite(d) })
-		action("acfun-stats-bananas", iconBanana, biliCount(dp.stats.bananas), dp.bananaed, func() { a.acfunThrowBanana(d) })
-		action("acfun-stats-share", iconShare, "分享", false, func() { a.acfunShare(d) })
 	})
 }
 
@@ -1325,7 +1329,8 @@ func (a *app) acfunLiveRankList(c *ui.Context, d *acfunApp, users []acfunLiveUse
 		ui.Row(c).Padding(6, 12, 6, 12).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, fmt.Sprintf("%d", i+1)).Width(18).FontSize(11.5).
 				TextColor(onOff(i < 3, pal.accent, pal.faint)).SingleLine()
-			av := ui.Box(c).Width(22).Height(22).Radius(11).Clip().Background(pal.well)
+			av := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-live-user-avatar:%d", i))).Width(22).Height(22).Radius(11).Clip().
+				FocusRing(false).Cursor(ui.CursorPointer).Background(pal.well).Label(u.Name)
 			av.Children(func() {
 				if d.img != nil && u.Avatar != "" {
 					if bmp := d.img.getSized(u.Avatar, 44); bmp != nil {
@@ -1333,7 +1338,17 @@ func (a *app) acfunLiveRankList(c *ui.Context, d *acfunApp, users []acfunLiveUse
 					}
 				}
 			})
-			ui.Text(c, u.Name).FontSize(12).TextColor(pal.text).SingleLine().Shrink(1)
+			if av.Clicked() && u.ID != "" {
+				a.acfunOpenUser(d, acfunAuthor{ID: u.ID, Name: u.Name, Avatar: u.Avatar})
+			}
+			nameBtn := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-live-user-name:%d", i))).Height(18).PaddingX(2).
+				FocusRing(false).Cursor(ui.CursorPointer).Label(u.Name)
+			nameBtn.Children(func() {
+				ui.Text(c, u.Name).FontSize(12).TextColor(pal.text).SingleLine().Shrink(1)
+			})
+			if nameBtn.Clicked() && u.ID != "" {
+				a.acfunOpenUser(d, acfunAuthor{ID: u.ID, Name: u.Name, Avatar: u.Avatar})
+			}
 			ui.Box(c).Grow(1)
 			if u.Note != "" {
 				ui.Text(c, u.Note).FontSize(10.5).TextColor(pal.faint).SingleLine()
@@ -1423,7 +1438,7 @@ func (a *app) acfunTheaterRail(c *ui.Context, d *acfunApp) {
 	const sideW float32 = 320
 	dp := d.player
 	ui.Column(c.Key("acfun-theater-rail")).Width(sideW).MinHeight(0).Clip().
-		Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+		Background(pal.raised).Border(1, pal.cardBorder).Radius(12).Children(func() {
 		ui.Row(c.Key("acfun-theater-tabs")).Height(44).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
 			for i, tab := range []string{"选集", "评论"} {
 				label := tab
@@ -1526,7 +1541,7 @@ func (a *app) acfunEpisodePane(c *ui.Context, d *acfunApp) {
 func (a *app) acfunRelatedPane(c *ui.Context, d *acfunApp) {
 	const sideW float32 = 320
 	ui.Column(c.Key("acfun-related")).Width(sideW).MinHeight(0).Clip().
-		Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+		Background(pal.raised).Border(1, pal.cardBorder).Radius(12).Children(func() {
 		ui.Row(c.Key("acfun-rail-tabs")).Height(44).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
 			dp := d.player
 			for i, tab := range []string{"为你推荐", "评论"} {
