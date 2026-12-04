@@ -20,6 +20,9 @@
 #   8. fakeroot 必须开着才能让 MTREE 里 owner 正确，否则 pacman 警告。
 #   9. deb 包里 ar rcs 参数顺序：debian-binary control.tar.gz data.tar.gz，
 #      顺序错 dpkg 不认。
+#  10. 播放依赖 GStreamer 解码插件（qtdemux / avdec_h264 / avdec_h265）。
+#      只声明 gstreamer 不够 —— gst-libav 与 good/bad/ugly 必须全列进
+#      depend，否则装完包点视频就报"视频解码失败 / 无法播放"。
 #
 # 用法：从仓库根目录
 #   ./scripts/release-linux.sh                    # 全量
@@ -47,8 +50,15 @@ export PATH="$HOME/sdk/go/bin:$PATH"
 export GOPROXY="https://goproxy.cn,direct"
 
 VER="$(python3 -c "import json; print(json.load(open('mygo.json'))['version'])" 2>/dev/null || echo "0.0.0")"
-OUT_DIR="/tmp/mydouyin-release"
+PKGREL="${PKGREL:-1}"
+OUT_DIR="${OUT_DIR:-/tmp/mydouyin-release}"
 mkdir -p "$OUT_DIR"
+
+# 运行库依赖 —— 解码链必须完整，缺插件会"画面出得来但播不动"
+ARCH_DEPENDS=('glibc' 'gtk3' 'webkit2gtk-4.1' 'gstreamer' \
+              'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-bad' \
+              'gst-plugins-ugly' 'gst-libav')
+DEB_DEPS='libc6 (>= 2.31), libgtk-3-0 (>= 3.24), libwebkit2gtk-4.1-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-libav'
 
 ICON_SRC="$SRC/resources/icon.png"
 DESKTOP_SRC="$SRC/scripts/mydouyin.desktop"
@@ -119,14 +129,11 @@ for row in "${ARCHES[@]}"; do
   chmod 0644 "$OUT_DIR/deb-$local_arch/usr/share/icons/hicolor/512x512/apps/mydouyin.png"
   chmod 0644 "$OUT_DIR/deb-$local_arch/usr/share/applications/mydouyin.desktop"
 
-  DEPS="Depends: libc6 (>= 2.31), ffmpeg, libgtk-3-0 (>= 3.24), libgdk-pixbuf-2.0-0"
-  if [[ "$local_arch" != "amd64" ]]; then
-    DEPS="Depends: libc6 (>= 2.31)"
-  fi
+  DEPS="Depends: $DEB_DEPS"
 
   cat > "$OUT_DIR/deb-$local_arch/DEBIAN/control" <<EOF
 Package: mydouyin
-Version: $VER-1
+Version: $VER-$PKGREL
 Section: video
 Priority: optional
 Architecture: $local_arch
@@ -139,7 +146,7 @@ EOF
   echo "2.0" > "$OUT_DIR/deb-$local_arch/debian-binary"
   tar czf "$OUT_DIR/deb-$local_arch/control.tar.gz" -C "$OUT_DIR/deb-$local_arch" DEBIAN
   tar czf "$OUT_DIR/deb-$local_arch/data.tar.gz"    -C "$OUT_DIR/deb-$local_arch" usr
-  OUT_FILE="$OUT_DIR/mydouyin_${VER}_${local_arch}.deb"
+  OUT_FILE="$OUT_DIR/mydouyin_${VER}-${PKGREL}_${local_arch}.deb"
   rm -f "$OUT_FILE"
   # ar 顺序：debian-binary control.tar.gz data.tar.gz — 不能乱
   ar rcs "$OUT_FILE" \
@@ -171,12 +178,12 @@ if [[ -z "$ONLY_ARCH" || "$ONLY_ARCH" == "amd64" ]]; then
   cat > /tmp/mypkgbuild/PKGBUILD <<EOF
 pkgname=mydouyin
 pkgver=$VER
-pkgrel=1
+pkgrel=$PKGREL
 pkgdesc='多平台视频客户端 — 抖音/AcFun/红果/人人影视/MyTV/YouTube/B站'
 arch=('x86_64')
 url='https://github.com/acdcGGE/MyDouyin'
 license=('MIT')
-depends=('glibc' 'ffmpeg' 'gtk3' 'gdk-pixbuf2')
+depends=("${ARCH_DEPENDS[@]}")
 source=('mydouyin_amd64' 'icon.png' 'mydouyin.desktop')
 md5sums=('$md5_bin' '$md5_icon' '$md5_desk')
 package() {
@@ -214,6 +221,10 @@ for row in "${ARCHES[@]}"; do
   chmod 0644 "$OUT_DIR/arch-$pkg_arch/pkg/usr/share/applications/mydouyin.desktop"
   find "$OUT_DIR/arch-$pkg_arch/pkg" -type d -exec chmod 0755 {} \;
 
+  # 依赖行在 fakeroot 外层展开，避免内部 heredoc 拿不到数组
+  ARCH_DEP_BLOCK=""
+  for d in "${ARCH_DEPENDS[@]}"; do ARCH_DEP_BLOCK+="depend = ${d}"$'\n'; done
+
   # MTREE 必须在 pkgroot 外面生成（不能把 MTREE 自己也塞进 MTREE 里），
   # 然后拷进去。fakeroot 保证 owner/权限正确。
   fakeroot bash -c "
@@ -221,7 +232,7 @@ for row in "${ARCHES[@]}"; do
 
     cat > pkg/.PKGINFO <<PKGEOF
 pkgname = mydouyin
-pkgver = $VER-1
+pkgver = $VER-$PKGREL
 pkgdesc = 多平台视频客户端
 url = https://github.com/acdcGGE/MyDouyin
 builddate = \$(date +%s)
@@ -229,14 +240,13 @@ packager = MyDouyin <acdcgge@users.noreply.github.com>
 size = \$(du -sb pkg | cut -f1)
 arch = $pkg_arch
 license = MIT
-depend = glibc
-PKGEOF
+${ARCH_DEP_BLOCK}PKGEOF
 
     cat > pkg/.BUILDINFO <<BEOF
 format = 2
 pkgname = mydouyin
 pkgbase = mydouyin
-pkgver = $VER-1
+pkgver = $VER-$PKGREL
 pkgarch = $pkg_arch
 pkgbuild_sha256sum = abc123
 builddate = \$(date +%s)
@@ -251,7 +261,7 @@ BEOF
     cd .. && cp tmptree/.MTREE pkg/.MTREE && rm -rf tmptree
   "
 
-  OUT_FILE="$OUT_DIR/mydouyin-$VER-1-$pkg_arch.pkg.tar.zst"
+  OUT_FILE="$OUT_DIR/mydouyin-$VER-$PKGREL-$pkg_arch.pkg.tar.zst"
   rm -f "$OUT_FILE"
   cd "$OUT_DIR/arch-$pkg_arch/pkg"
   # 关键：--transform='s,^\./,,' 把 archive 根的 ./ 剥掉，否则 pacman 认不出 .PKGINFO
