@@ -910,27 +910,42 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 						ui.Text(c, dp.video.Author).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().MaxWidth(180)
 						ui.Box(c).Grow(1)
 						// Like / Favorite / Banana / Share — 放到播放时间左边，
-						// 和其他播放控制按钮同列。
-						action := func(key string, icon *ui.SVG, inactive ui.Color, hover bool, click func()) {
-							b := ui.ButtonBase(c.Key(key)).Height(24).PaddingX(4).Radius(6).Gap(3).
+						// 和其他播放控制按钮同列；带当前计数。
+						action := func(key string, icon *ui.SVG, count string, inactive ui.Color, hover bool, click func()) {
+							b := ui.ButtonBase(c.Key(key)).Height(24).PaddingX(5).Radius(6).Gap(3).
 								FocusRing(false).Cursor(ui.CursorPointer).Label(key)
 							bg := ui.RGBA(0, 0, 0, 0)
 							if hover {
 								bg = ui.RGBA(255, 255, 255, 0.12)
 							}
 							b.Background(bg).Children(func() {
-								ui.Icon(c, icon).Size(13, 13).TextColor(onOff(b.Hovered(), white, inactive))
+								ui.Icon(c, icon).Size(12, 12).TextColor(onOff(b.Hovered(), white, inactive))
+								if count != "" {
+									ui.Text(c, count).FontSize(10.5).TextColor(onOff(b.Hovered(), white, inactive)).SingleLine()
+								}
 							})
 							if b.Clicked() {
 								click()
 							}
 						}
-						action("acfun-ctrl-like", iconHeart, pal.accent, dp.liked, func() { a.acfunToggleLike(d) })
-						action("acfun-ctrl-fav", iconStar, pal.accent, dp.collected, func() { a.acfunToggleFavorite(d) })
-						if !dp.live {
-							action("acfun-ctrl-banana", iconBanana, pal.accent, dp.bananaed, func() { a.acfunThrowBanana(d) })
+						likes := ""
+						if n := dp.stats.likes; n > 0 {
+							likes = biliCount(n)
 						}
-						action("acfun-ctrl-share", iconShare, white, false, func() { a.acfunShare(d) })
+						favs := ""
+						if n := dp.stats.favorites; n > 0 {
+							favs = biliCount(n)
+						}
+						bananas := ""
+						if n := dp.stats.bananas; n > 0 {
+							bananas = biliCount(n)
+						}
+						action("acfun-ctrl-like", iconHeart, likes, pal.accent, dp.liked, func() { a.acfunToggleLike(d) })
+						action("acfun-ctrl-fav", iconStar, favs, pal.accent, dp.collected, func() { a.acfunToggleFavorite(d) })
+						if !dp.live {
+							action("acfun-ctrl-banana", iconBanana, bananas, pal.accent, dp.bananaed, func() { a.acfunThrowBanana(d) })
+						}
+						action("acfun-ctrl-share", iconShare, "", white, false, func() { a.acfunShare(d) })
 						clock := biliClock(at) + " / " + biliClock(dur)
 						if dp.live {
 							clock = "直播中"
