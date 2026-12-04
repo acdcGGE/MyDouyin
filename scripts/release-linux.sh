@@ -20,6 +20,9 @@
 #   8. fakeroot 必须开着才能让 MTREE 里 owner 正确，否则 pacman 警告。
 #   9. deb 包里 ar rcs 参数顺序：debian-binary control.tar.gz data.tar.gz，
 #      顺序错 dpkg 不认。
+#  9b. control.tar.gz 里必须是 ./control（根级），不能把 DEBIAN/ 目录整个
+#      塞进去。debian 规范只认归档根目录下的 control，DEBIAN/control 会被
+#      当成未知文件。dpkg-deb -I / dpkg -i 都会忽略它。
 #  10. 播放依赖 GStreamer 解码插件（qtdemux / avdec_h264 / avdec_h265）。
 #      只声明 gstreamer 不够 —— gst-libav 与 good/bad/ugly 必须全列进
 #      depend，否则装完包点视频就报"视频解码失败 / 无法播放"。
@@ -117,7 +120,7 @@ for row in "${ARCHES[@]}"; do
   [[ ! -f "$OUT_DIR/mydouyin_$local_arch" ]] && { echo "二进制缺失: $local_arch"; continue; }
 
   rm -rf "$OUT_DIR/deb-$local_arch"
-  mkdir -p "$OUT_DIR/deb-$local_arch/DEBIAN" \
+  mkdir -p "$OUT_DIR/deb-$local_arch/control-root" \
            "$OUT_DIR/deb-$local_arch/usr/bin" \
            "$OUT_DIR/deb-$local_arch/usr/share/applications" \
            "$OUT_DIR/deb-$local_arch/usr/share/icons/hicolor/512x512/apps"
@@ -131,7 +134,7 @@ for row in "${ARCHES[@]}"; do
 
   DEPS="Depends: $DEB_DEPS"
 
-  cat > "$OUT_DIR/deb-$local_arch/DEBIAN/control" <<EOF
+  cat > "$OUT_DIR/deb-$local_arch/control-root/control" <<EOF
 Package: mydouyin
 Version: $VER-$PKGREL
 Section: video
@@ -144,7 +147,9 @@ Description: MyDouyin — multi-platform video client
 EOF
 
   echo "2.0" > "$OUT_DIR/deb-$local_arch/debian-binary"
-  tar czf "$OUT_DIR/deb-$local_arch/control.tar.gz" -C "$OUT_DIR/deb-$local_arch" DEBIAN
+  # control.tar.gz 必须是 ./control 在归档根级（不是 DEBIAN/control）。
+  # 用独立 control-root 目录，-C 进去只打 control 文件本身。
+  tar czf "$OUT_DIR/deb-$local_arch/control.tar.gz" -C "$OUT_DIR/deb-$local_arch/control-root" ./control
   tar czf "$OUT_DIR/deb-$local_arch/data.tar.gz"    -C "$OUT_DIR/deb-$local_arch" usr
   OUT_FILE="$OUT_DIR/mydouyin_${VER}-${PKGREL}_${local_arch}.deb"
   rm -f "$OUT_FILE"
