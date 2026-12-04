@@ -774,10 +774,10 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 	if dp.finished && dp.loop && !dp.live {
 		a.acfunOpenStream(d)
 	}
-	// Theater auto-next: if the user flipped "连播" in settings and the
-	// current player is inside a theater series, hand off to the next
-	// episode instead of just sitting on "播放完毕".
-	if dp.finished && !dp.live && a.autoNext && d.series != nil {
+	// Theater auto-next: if the user toggled the "连播" pill on the control
+	// bar (dp.autoNext), hand off to the next episode when the current one
+	// ends. Stays off by default — users opt in per session.
+	if dp.finished && !dp.live && dp.autoNext && d.series != nil {
 		a.post(func() {
 			a.acfunStepTheater(d, 1)
 		})
@@ -899,6 +899,15 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 							if iconButton(c.Key("acfun-ctrl-loop"), iconLoop, 16, onOff(dp.loop, pal.accent, white),
 								onOff(dp.loop, "关闭循环", "循环播放")).Clicked() {
 								dp.loop = !dp.loop
+							}
+							// Theater-only "连播" pill: auto-advance to the next
+							// episode when playback ends. Independent from dp.loop
+							// (which just replays the current episode) and scoped
+							// to this theater session rather than global settings.
+							if dp.bangumiID != "" {
+								if ytHudPill(c, "acfun-ctrl-autonext", "连播", dp.autoNext) {
+									dp.autoNext = !dp.autoNext
+								}
 							}
 						}
 						if len(dp.sources) > 0 {

@@ -142,6 +142,7 @@ type acfunPlayer struct {
 	liveDraft    string
 	liveBusy     bool
 	loop         bool
+	autoNext     bool // theater only: auto-advance to next ep on end
 	// dmDraft is the bullet being written; innerVideoID and the channel are
 	// what new-danmaku/add wants beside the ac id.
 	dmDraft      string
