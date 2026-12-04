@@ -745,8 +745,6 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				ext = ".mp3"
 			}
 			noHeadCache := opts.SourceReader || os.Getenv("MYDOUYIN_NO_HEAD_CACHE") == "1"
-			tryMP4Split := opts.SplitMP4Audio && splitAudioSupported && ext == ".mp4" && !route.passthrough && !noHeadCache &&
-				resp.StatusCode == http.StatusPartialContent && wholeResponse(resp) && resp.Header.Get("Content-Encoding") == ""
 			if resp.StatusCode == http.StatusPartialContent {
 				total, hasTotal := parseContentRangeTotal(resp.Header.Get("Content-Range"))
 				head, rerr := io.ReadAll(io.LimitReader(resp.Body, vodHeadCacheSize))
