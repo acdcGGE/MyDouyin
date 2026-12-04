@@ -1195,7 +1195,7 @@ func (a *app) acfunLiveRail(c *ui.Context, d *acfunApp) {
 	}
 	s := &dp.side
 	ui.Column(c.Key("acfun-live-rail")).Width(sideW).MinHeight(0).Clip().
-		Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+		Background(pal.raised).Border(1, pal.cardBorder).Radius(12).Children(func() {
 		ui.Row(c.Key("acfun-live-profile")).FillWidth().Padding(12, 12, 6, 12).Gap(8).
 			AlignItems(ui.Center).Children(func() {
 			av := ui.Box(c).Width(40).Height(40).Radius(20).Clip().Background(pal.well)
