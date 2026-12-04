@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -316,15 +319,12 @@ func (a *app) tvDownload(tp *tvPlayer) {
 		a.toast = "直播没有终点，下载不了"
 		return
 	}
-	url := tp.streamURL()
-	if url == "" {
+	u := tp.streamURL()
+	if u == "" {
 		a.toast = "没有可下载的视频地址"
 		return
 	}
-	if strings.Contains(url, ".m3u8") {
-		a.toast = "HLS 直播流暂不支持直接下载"
-		return
-	}
+	headers := tp.headers()
 	dir, err := downloadsDir()
 	if err != nil {
 		a.toast = "下载失败：" + err.Error()
@@ -332,12 +332,39 @@ func (a *app) tvDownload(tp *tvPlayer) {
 	}
 	dst := filepath.Join(dir, fileName("TvBox", dy.Video{Author: tp.title(), ID: tp.stageKey()}))
 	id := "tv-save:" + dst
-	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载中…", Timeout: -1})
 
-	headers := tp.headers()
+	// HLS (.m3u8) — fetch playlist first to tell VOD from live.
+	if strings.Contains(u, ".m3u8") {
+		playlist, vod, err := probeHLSPlaylist(t.svc.MediaClient(), headers, u)
+		if err != nil {
+			a.toast = "无法解析 HLS 播放列表：" + err.Error()
+			return
+		}
+		if !vod {
+			a.toast = "HLS 直播流暂不支持直接下载"
+			return
+		}
+		// Prefer ffmpeg if available (remuxes cleanly to .mp4).
+		ffmpegPath, ferr := exec.LookPath("ffmpeg")
+		out := dst
+		if !strings.HasSuffix(strings.ToLower(out), ".mp4") {
+			out += ".mp4"
+		}
+		if ferr == nil {
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "ffmpeg 下载 HLS 到 MP4…", Timeout: -1})
+			go a.runFFmpegHLS(ffmpegPath, headers, u, out, id)
+			return
+		}
+		// Fallback: download each segment from the playlist and concat via ffmpeg-less join.
+		a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "ffmpeg 未安装，尝试直接下载分段…", Timeout: -1})
+		go a.downloadHLSSegments(t.svc.MediaClient(), headers, u, playlist, out, id)
+		return
+	}
+
+	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载中…", Timeout: -1})
 	go func() {
 		shown := ""
-		err := downloadWithHeaders(t.svc.MediaClient(), headers, url, dst, func(done, total int64) {
+		err := downloadWithHeaders(t.svc.MediaClient(), headers, u, dst, func(done, total int64) {
 			t2 := downloadProgress(done, total)
 			if t2 != shown {
 				shown = t2
@@ -354,4 +381,184 @@ func (a *app) tvDownload(tp *tvPlayer) {
 			}
 		})
 	}()
+}
+
+// probeHLSPlaylist fetches the .m3u8 playlist, returns (playlistText, isVOD, error).
+// isVOD == true means #EXT-X-ENDLIST is present — all segments known up-front.
+func probeHLSPlaylist(client *http.Client, headers map[string]string, rawURL string) (string, bool, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", false, err
+	}
+	for k, v := range headers {
+		if strings.TrimSpace(k) != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", false, fmt.Errorf("HTTP %d %s", resp.StatusCode, resp.Status)
+	}
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", false, err
+	}
+	text := string(b)
+	isVOD := strings.Contains(text, "#EXT-X-ENDLIST")
+	return text, isVOD, nil
+}
+
+// runFFmpegHLS runs ffmpeg to download all HLS segments and remux to .mp4.
+func (a *app) runFFmpegHLS(ffmpeg string, headers map[string]string, rawURL, out, toastID string) {
+	var hdr strings.Builder
+	for k, v := range headers {
+		if strings.TrimSpace(k) != "" {
+			hdr.WriteString(k)
+			hdr.WriteString(": ")
+			hdr.WriteString(v)
+			hdr.WriteString("\r\n")
+		}
+	}
+	args := []string{"-y", "-hide_banner", "-loglevel", "error"}
+	if hdr.Len() > 0 {
+		args = append(args, "-headers", hdr.String())
+	}
+	args = append(args, "-i", rawURL, "-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", out)
+	cmd := exec.Command(ffmpeg, args...)
+	stderr, err := cmd.CombinedOutput()
+	a.post(func() {
+		if err != nil {
+			msg := strings.TrimSpace(string(stderr))
+			if msg == "" {
+				msg = err.Error()
+			}
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：ffmpeg — " + msg})
+			return
+		}
+		a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "已存到 下载/" + filepath.Base(out)})
+	})
+}
+
+// downloadHLSSegments is a best-effort fallback when ffmpeg is missing.
+// It parses the playlist, resolves relative segment URLs, downloads them
+// via downloadWithHeaders into a temp directory, and concatenates all
+// .ts/.m4s/.mp4/.jpg/.aac/.mp3 parts.  No remuxing — the joined file is
+// playable as-is only when all segments share the same container.
+func (a *app) downloadHLSSegments(client *http.Client, headers map[string]string, rawURL, playlist, out, toastID string) {
+	base, _ := url.Parse(rawURL)
+
+	type seg struct {
+		url  string
+		ext  string
+	}
+	var segs []seg
+	lines := strings.Split(playlist, "\n")
+	for _, ln := range lines {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || strings.HasPrefix(ln, "#") {
+			continue
+		}
+		abs := ln
+		if !strings.HasPrefix(abs, "http://") && !strings.HasPrefix(abs, "https://") {
+			if base != nil {
+				ref, err := url.Parse(ln)
+				if err == nil {
+					abs = base.ResolveReference(ref).String()
+				}
+			}
+		}
+		e := filepath.Ext(ln)
+		if e == "" {
+			e = ".ts"
+		}
+		segs = append(segs, seg{url: abs, ext: e})
+	}
+	if len(segs) == 0 {
+		a.post(func() {
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：HLS 播放列表里没有分段"})
+		})
+		return
+	}
+	tmpDir, err := os.MkdirTemp("", "tvbox-hls-*")
+	if err != nil {
+		a.post(func() {
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：无法创建临时目录"})
+		})
+		return
+	}
+	defer os.RemoveAll(tmpDir)
+
+	a.post(func() {
+		a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: fmt.Sprintf("下载分段 0/%d…", len(segs)), Timeout: -1})
+	})
+	for i, s := range segs {
+		dst := filepath.Join(tmpDir, fmt.Sprintf("%06d%s", i, s.ext))
+		if err := downloadWithHeaders(client, headers, s.url, dst, nil); err != nil {
+			a.post(func() {
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: fmt.Sprintf("下载失败：分段 %d — %s", i+1, err.Error())})
+			})
+			return
+		}
+		a.post(func() {
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: fmt.Sprintf("下载分段 %d/%d…", i+1, len(segs)), Timeout: -1})
+		})
+	}
+	// Concat.
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		a.post(func() {
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：" + err.Error()})
+		})
+		return
+	}
+	part := out + ".part"
+	w, err := os.Create(part)
+	if err != nil {
+		a.post(func() {
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：" + err.Error()})
+		})
+		return
+	}
+	for i := range segs {
+		p := filepath.Join(tmpDir, fmt.Sprintf("%06d%s", i, segs[i].ext))
+		b, rerr := os.ReadFile(p)
+		if rerr != nil {
+			w.Close()
+			os.Remove(part)
+			a.post(func() {
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：读取分段"})
+			})
+			return
+		}
+		if _, werr := w.Write(b); werr != nil {
+			w.Close()
+			os.Remove(part)
+			a.post(func() {
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：写入"})
+			})
+			return
+		}
+	}
+	if err := w.Close(); err != nil {
+		os.Remove(part)
+		a.post(func() {
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：" + err.Error()})
+		})
+		return
+	}
+	if err := os.Rename(part, out); err != nil {
+		a.post(func() {
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：" + err.Error()})
+		})
+		return
+	}
+	a.post(func() {
+		a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "已存到 下载/" + filepath.Base(out)})
+	})
 }
