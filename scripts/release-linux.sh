@@ -180,6 +180,11 @@ if [[ -z "$ONLY_ARCH" || "$ONLY_ARCH" == "amd64" ]]; then
   md5_icon=$(md5sum /tmp/mypkgbuild/icon.png       | awk '{print $1}')
   md5_desk=$(md5sum /tmp/mypkgbuild/mydouyin.desktop | awk '{print $1}')
 
+  # heredoc 里 "${ARR[@]}" 会被拼成单个带空格的字符串，makepkg 会报
+  # "depends 包含无效字符"。先拼成 'a' 'b' 'c' 形式再注入。
+  ARCH_DEP_PKG=""
+  for d in "${ARCH_DEPENDS[@]}"; do ARCH_DEP_PKG+="'${d}' "; done
+
   cat > /tmp/mypkgbuild/PKGBUILD <<EOF
 pkgname=mydouyin
 pkgver=$VER
@@ -188,7 +193,7 @@ pkgdesc='多平台视频客户端 — 抖音/AcFun/红果/人人影视/MyTV/YouT
 arch=('x86_64')
 url='https://github.com/acdcGGE/MyDouyin'
 license=('MIT')
-depends=("${ARCH_DEPENDS[@]}")
+depends=($ARCH_DEP_PKG)
 source=('mydouyin_amd64' 'icon.png' 'mydouyin.desktop')
 md5sums=('$md5_bin' '$md5_icon' '$md5_desk')
 package() {
