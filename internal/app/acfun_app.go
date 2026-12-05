@@ -770,7 +770,7 @@ func (a *app) acfunPlayTheater(d *acfunApp, s *acfunTheaterSeries, ep acfun.Thea
 	if d == nil || s == nil || ep.VideoID == "" {
 		return
 	}
-	a.acfunClosePlayer(d)
+	a.acfunStopPlayer(d)
 	d.railTab = 0
 	title := s.title
 	if ep.Name != "" {
@@ -793,7 +793,7 @@ func (a *app) acfunPlayLive(d *acfunApp, r acfun.LiveRoom) {
 	if d == nil || r.AuthorID == "" {
 		return
 	}
-	a.acfunClosePlayer(d)
+	a.acfunStopPlayer(d)
 	d.player = &acfunPlayer{
 		video:        acfun.Video{ID: r.ID, Title: r.Title, Cover: r.Cover, Author: r.User},
 		author:       acfunAuthor{ID: r.AuthorID, Name: r.User},
@@ -885,7 +885,7 @@ func (a *app) acfunPlay(d *acfunApp, v acfun.Video) {
 	if d == nil {
 		return
 	}
-	a.acfunClosePlayer(d)
+	a.acfunStopPlayer(d)
 	d.player = &acfunPlayer{video: v, danmaku: acfunDanmaku{on: true}}
 	a.acfunOpenStream(d)
 	a.acfunLoadRelated(d, v.ID)
@@ -2141,13 +2141,20 @@ func (dp *acfunPlayer) release() {
 	dp.loading = false
 }
 
-func (a *app) acfunClosePlayer(d *acfunApp) {
+// acfunStopPlayer drops the running stream but keeps the window as it is, so
+// switching to another video or episode inside 全屏 stays in 全屏.
+func (a *app) acfunStopPlayer(d *acfunApp) {
 	if d != nil && d.player != nil {
 		d.player.release()
 		d.player = nil
 	}
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
+}
+
+// acfunClosePlayer stops playback and leaves 全屏 for the browse UI.
+func (a *app) acfunClosePlayer(d *acfunApp) {
+	a.acfunStopPlayer(d)
 	if a.theater || a.fullScreen() {
 		a.setFullScreen(false)
 	}

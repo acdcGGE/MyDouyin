@@ -797,13 +797,6 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 				stageBounds := stage.Bounds()
 				now := c.Now()
 				px, py, over := stage.PointerPosition()
-				if dp.railClosed {
-					// The rail's edge sits beside the stage: count a pointer
-					// there too, so its button can come back on hover.
-					if rx, ry, rover := watch.PointerPosition(); rover && rx >= stageBounds.W {
-						px, py, over = stageBounds.W, ry, true
-					}
-				}
 				overBar := over && stageBounds.H > 0 && py >= stageBounds.H-132
 				pinned := dp.paused || dp.finished || dp.dragging || dp.loading || dp.err != "" ||
 					dp.qualityOpen || dp.speedOpen || c.Focused(dp.dmBox) || overBar
@@ -1014,16 +1007,21 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 					})
 				})
 				a.acfunStagePopovers(c, d)
+				// Collapsed, the rail's button floats over the video's edge
+				// rather than taking a column of its own.
+				if dp.railClosed {
+					a.acfunRailLauncher(c, d, barAlpha, wantControls)
+				}
 			})
-			switch {
-			case dp.railClosed:
-				a.acfunRailLauncher(c, d, barAlpha, wantControls)
-			case dp.live:
-				a.acfunLiveRail(c, d)
-			case dp.bangumiID != "":
-				a.acfunTheaterRail(c, d)
-			default:
-				a.acfunRelatedPane(c, d)
+			if !dp.railClosed {
+				switch {
+				case dp.live:
+					a.acfunLiveRail(c, d)
+				case dp.bangumiID != "":
+					a.acfunTheaterRail(c, d)
+				default:
+					a.acfunRelatedPane(c, d)
+				}
 			}
 		})
 	})
@@ -1108,12 +1106,12 @@ func (a *app) acfunStagePopovers(c *ui.Context, d *acfunApp) {
 	}
 }
 
-// acfunRailLauncher is the collapsed rail's edge: no panel, just a highlighted
-// button that brings the rail back. It fades with the bottom bar.
+// acfunRailLauncher is the collapsed rail's button, floating over the video's
+// right edge so it never squeezes the picture. It fades with the bottom bar.
 func (a *app) acfunRailLauncher(c *ui.Context, d *acfunApp, alpha float32, active bool) {
 	dp := d.player
-	col := ui.Column(c.Key("acfun-rail-collapsed")).Width(36).MinHeight(0).Justify(ui.Center).
-		AlignItems(ui.Center).Padding(0, 4).Opacity(alpha)
+	col := ui.Column(c.Key("acfun-rail-collapsed")).Absolute().Top(0).Bottom(0).Right(0).
+		Width(44).Justify(ui.Center).AlignItems(ui.Center).Opacity(alpha)
 	if !active {
 		col.PassThrough()
 	}
