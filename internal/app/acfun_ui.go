@@ -52,7 +52,7 @@ func (a *app) acfunView(c *ui.Context, d *acfunApp) {
 			case "monkey":
 				a.acfunSetSection(d, 2)
 			case "search":
-				a.acfunClosePlayer(d)
+				a.acfunStopPlayer(d)
 				d.user = nil
 				d.focusSearch = true
 			}
@@ -863,7 +863,7 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 							a.acfunOpenStream(d)
 						}
 						if ui.Button(c.Key("acfun-player-back"), "返回榜单").Clicked() {
-							a.acfunClosePlayer(d)
+							a.acfunStopPlayer(d)
 						}
 					})
 				} else if dp.finished {
@@ -879,11 +879,14 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 					})
 				}
 				if dp.err == "" {
-					ui.Column(c).Absolute().Left(24).Right(24).Top(18).PassThrough().Children(func() {
+					// Title and author are part of the control HUD: they fade
+					// with the bottom bar and take no clicks while hidden.
+					ui.Column(c).Absolute().Left(24).Right(24).Top(18).PassThrough().
+						Opacity(barAlpha).IgnoreInput(!wantControls).Children(func() {
 						ui.Text(c, dp.video.Title).FontSize(14).FontWeight(600).TextColor(white).SingleLine()
 					})
 					if dp.author.ID != "" {
-						a.acfunPlayerAuthor(c, d, dp)
+						a.acfunPlayerAuthor(c, d, dp, barAlpha, wantControls)
 					}
 				}
 				controls := ui.Column(c.Key("acfun-controls")).Absolute().Left(0).Right(0).Bottom(0).
@@ -900,8 +903,10 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 						a.acfunDanmakuComposer(c, d)
 					}
 					ui.Row(c).Height(44).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
+						// Back to the rank list keeps 全屏: only the player is
+						// dropped, so browsing stays in the same window state.
 						if iconButton(c.Key("acfun-ctrl-back"), iconBack, 16, white, "返回榜单").Clicked() {
-							a.acfunClosePlayer(d)
+							a.acfunStopPlayer(d)
 						}
 						playIcon, playLabel := iconPause, "暂停"
 						if dp.paused || dp.finished {
@@ -1010,7 +1015,7 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 				// Collapsed, the rail's button floats over the video's edge
 				// rather than taking a column of its own.
 				if dp.railClosed {
-					a.acfunRailLauncher(c, d, barAlpha, wantControls)
+					a.acfunRailLauncher(c, d, stageBounds.H, barAlpha, wantControls)
 				}
 			})
 			if !dp.railClosed {
@@ -1108,28 +1113,33 @@ func (a *app) acfunStagePopovers(c *ui.Context, d *acfunApp) {
 
 // acfunRailLauncher is the collapsed rail's button, floating over the video's
 // right edge so it never squeezes the picture. It fades with the bottom bar.
-func (a *app) acfunRailLauncher(c *ui.Context, d *acfunApp, alpha float32, active bool) {
+func (a *app) acfunRailLauncher(c *ui.Context, d *acfunApp, stageH, alpha float32, active bool) {
 	dp := d.player
-	col := ui.Column(c.Key("acfun-rail-collapsed")).Absolute().Top(0).Bottom(0).Right(0).
-		Width(44).Justify(ui.Center).AlignItems(ui.Center).Opacity(alpha)
-	if !active {
-		col.PassThrough()
+	// Only the button itself is laid out, at mid height and inside the edge:
+	// a taller hit box would swallow clicks meant for the control bar.
+	const side = 28
+	top := (stageH - side) / 2
+	if top < 8 {
+		top = 8
 	}
-	col.Children(func() {
-		b := ui.ButtonBase(c.Key("acfun-rail-open")).Size(28, 28).Center().Radius(14).
-			Background(pal.accent).FocusRing(false).Cursor(ui.CursorPointer).Label("展开侧栏")
-		b.Children(func() {
-			ui.Icon(c, iconBack).Size(14, 14).TextColor(white)
-		})
-		if b.Clicked() {
-			dp.railClosed = false
-		}
+	b := ui.ButtonBase(c.Key("acfun-rail-open")).Absolute().Top(top).Right(16).
+		Size(side, side).Center().Radius(14).Opacity(alpha).
+		Background(pal.accent).FocusRing(false).Cursor(ui.CursorPointer).Label("展开侧栏")
+	if !active {
+		b.PassThrough()
+	}
+	b.Children(func() {
+		ui.Icon(c, iconBack).Size(14, 14).TextColor(white)
 	})
+	if b.Clicked() {
+		dp.railClosed = false
+	}
 }
 
 // acfunPlayerAuthor is the clickable 上传者 row over the video, with follow.
-func (a *app) acfunPlayerAuthor(c *ui.Context, d *acfunApp, dp *acfunPlayer) {
-	ui.Row(c.Key("acfun-player-author")).Absolute().Left(24).Top(44).Height(30).Gap(8).AlignItems(ui.Center).Children(func() {
+func (a *app) acfunPlayerAuthor(c *ui.Context, d *acfunApp, dp *acfunPlayer, alpha float32, active bool) {
+	ui.Row(c.Key("acfun-player-author")).Absolute().Left(24).Top(44).Height(30).Gap(8).AlignItems(ui.Center).
+		Opacity(alpha).IgnoreInput(!active).Children(func() {
 		av := ui.ButtonBase(c.Key("acfun-author-avatar")).Width(28).Height(28).Radius(14).Clip().
 			FocusRing(false).Background(ui.RGBA(255, 255, 255, 0.16)).Label(dp.author.Name)
 		av.Children(func() {
@@ -1262,7 +1272,8 @@ func (a *app) acfunLiveRail(c *ui.Context, d *acfunApp) {
 		Background(pal.raised).Border(1, pal.cardBorder).Radius(12).Children(func() {
 		ui.Row(c.Key("acfun-live-profile")).FillWidth().Padding(12, 12, 6, 12).Gap(8).
 			AlignItems(ui.Center).Children(func() {
-			av := ui.Box(c).Width(40).Height(40).Radius(20).Clip().Background(pal.well)
+			av := ui.ButtonBase(c.Key("acfun-live-avatar")).Width(40).Height(40).Radius(20).Clip().
+				FocusRing(false).Background(pal.well).Cursor(ui.CursorPointer).Label(s.name)
 			av.Children(func() {
 				if d.img != nil && s.avatar != "" {
 					if bmp := d.img.getSized(s.avatar, 80); bmp != nil {
@@ -1270,6 +1281,15 @@ func (a *app) acfunLiveRail(c *ui.Context, d *acfunApp) {
 					}
 				}
 			})
+			if av.Clicked() && dp.liveAuthorID != "" {
+				a.acfunOpenUser(d, acfunAuthor{
+					ID:        dp.liveAuthorID,
+					Name:      s.name,
+					Avatar:    s.avatar,
+					Fans:      s.fans,
+					Following: s.following,
+				})
+			}
 			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 				ui.Text(c, s.name).FontSize(13).FontWeight(700).TextColor(pal.strong).SingleLine()
 				meta := "直播"

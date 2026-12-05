@@ -601,6 +601,11 @@ func TestAcfunModeViewFlow(t *testing.T) {
 
 	d.signedIn = true
 	tt.Frame()
+	if r, ok := tt.Find("关注"); ok {
+		// The author row fades out with the control bar; moving over the
+		// video brings it back before the click.
+		tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	}
 	if err := tt.Click("关注"); err != nil {
 		t.Fatalf("follow author: %v", err)
 	}

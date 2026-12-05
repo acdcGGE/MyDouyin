@@ -528,7 +528,8 @@ func (a *app) acfunSetChannel(d *acfunApp, channel string) {
 	}
 	d.channel = channel
 	d.subChannel = "0"
-	a.acfunClosePlayer(d)
+	// Browsing within MyAcFun keeps 全屏, as the mode is already there.
+	a.acfunStopPlayer(d)
 	d.user = nil
 	d.searching = false
 	d.feed.gen++
@@ -549,7 +550,7 @@ func (a *app) acfunSetSubChannel(d *acfunApp, sub string) {
 		return
 	}
 	d.subChannel = sub
-	a.acfunClosePlayer(d)
+	a.acfunStopPlayer(d)
 	d.user = nil
 	d.searching = false
 	d.feed.gen++
@@ -587,7 +588,7 @@ func (a *app) acfunSetSection(d *acfunApp, section int) {
 	if d == nil {
 		return
 	}
-	a.acfunClosePlayer(d)
+	a.acfunStopPlayer(d)
 	d.user = nil
 	d.series = nil
 	d.searching = false
@@ -722,7 +723,7 @@ func (a *app) acfunOpenTheater(d *acfunApp, t acfun.Theater) {
 	if d == nil || t.ID == "" {
 		return
 	}
-	a.acfunClosePlayer(d)
+	a.acfunStopPlayer(d)
 	d.user = nil
 	d.searching = false
 	s := &acfunTheaterSeries{id: t.ID, title: t.Title, cover: t.Cover}
@@ -1460,7 +1461,7 @@ func (a *app) acfunOpenUser(d *acfunApp, author acfunAuthor) {
 	if d == nil || author.ID == "" {
 		return
 	}
-	a.acfunClosePlayer(d)
+	a.acfunStopPlayer(d)
 	d.user = &acfunUserPage{
 		id:        author.ID,
 		name:      author.Name,
@@ -2281,7 +2282,28 @@ func (dp *acfunPlayer) duration() time.Duration {
 	return 0
 }
 
+// acfunEscape is the Esc key: it leaves 全屏 first, then unwinds the mode.
 func (a *app) acfunEscape(d *acfunApp) {
+	if d == nil {
+		return
+	}
+	if a.theater || a.fullScreen() {
+		switch {
+		case d.loginOpen:
+			a.acfunCloseLogin(d)
+		case d.accountOpen:
+			d.accountOpen = false
+		default:
+			a.setFullScreen(false)
+		}
+		return
+	}
+	a.acfunBack(d)
+}
+
+// acfunBack is the top bar's arrow: it unwinds the mode but keeps 全屏, so
+// browsing the list, a series or an author inside 全屏 stays 全屏.
+func (a *app) acfunBack(d *acfunApp) {
 	if d == nil {
 		return
 	}
@@ -2293,17 +2315,13 @@ func (a *app) acfunEscape(d *acfunApp) {
 		d.accountOpen = false
 		return
 	}
-	if a.theater || a.fullScreen() {
-		a.setFullScreen(false)
-		return
-	}
 	if dp := d.player; dp != nil && (dp.qualityOpen || dp.speedOpen) {
 		dp.qualityOpen, dp.speedOpen = false, false
 		return
 	}
 	switch {
 	case d.player != nil:
-		a.acfunClosePlayer(d)
+		a.acfunStopPlayer(d)
 	case d.user != nil:
 		d.user = nil
 	case d.searching:
@@ -2311,10 +2329,6 @@ func (a *app) acfunEscape(d *acfunApp) {
 	case d.series != nil:
 		d.series = nil
 	}
-}
-
-func (a *app) acfunBack(d *acfunApp) {
-	a.acfunEscape(d)
 }
 
 func (a *app) acfunCanBack(d *acfunApp) bool {
