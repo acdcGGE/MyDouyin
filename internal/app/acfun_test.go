@@ -19,6 +19,31 @@ import (
 	"douyin/internal/media"
 )
 
+// drainDrama pumps posted work and frames until cond holds; it lived in the
+// deleted drama_test.go and AcFun's tests still use it.
+func drainDrama(a *app, tt *ui.Tester, cond func() bool) bool {
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+	drain:
+		for {
+			select {
+			case fn := <-a.posted:
+				fn()
+			default:
+				break drain
+			}
+		}
+		if tt != nil {
+			tt.Frame()
+		}
+		if cond() {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return false
+}
+
 type fakeAcfunService struct {
 	mu          sync.Mutex
 	period      acfun.RankPeriod
