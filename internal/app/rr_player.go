@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/aisub"
 	"douyin/internal/dy"
 	"douyin/internal/hub"
 	"douyin/internal/media"
@@ -180,6 +181,7 @@ type rrPlayer struct {
 	qualityOpen    bool
 	speedOpen      bool
 	volumeOpen     bool
+	subtitleOpen   bool
 	dmSettingsOpen bool
 
 	drawerOpen bool
@@ -503,10 +505,11 @@ func (a *app) rrPlayerEscape() bool {
 		return false
 	}
 	rp := a.rr.player
-	if rp.qualityOpen || rp.speedOpen || rp.volumeOpen || rp.dmSettingsOpen {
+	if rp.qualityOpen || rp.speedOpen || rp.volumeOpen || rp.subtitleOpen || rp.dmSettingsOpen {
 		rp.qualityOpen = false
 		rp.speedOpen = false
 		rp.volumeOpen = false
+		rp.subtitleOpen = false
 		rp.dmSettingsOpen = false
 		return true
 	}
@@ -1818,7 +1821,7 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 		overBar := over && bounds.H > 0 && py >= bounds.H-72
 		overOverlay := over && !a.clear && rp.hud.overlayHovered
 		pinned := rp.paused || rp.dragging || rp.loading || rp.errMsg != "" ||
-			rp.qualityOpen || rp.speedOpen || rp.volumeOpen || rp.dmSettingsOpen || overBar || overOverlay
+			rp.qualityOpen || rp.speedOpen || rp.volumeOpen || rp.subtitleOpen || rp.dmSettingsOpen || overBar || overOverlay
 		wantControls, hideIn := rp.hud.want(rp.stageKey(), now, px, py, over, pinned)
 		if hideIn > 0 {
 			c.After(hideIn)
@@ -1878,6 +1881,8 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 
 		a.rrStageStatusOverlay(c, rp)
 		a.stageIndicator(c)
+		subBottom := onOff(wantControls, float32(78), 28)
+		a.syncAndDrawAISubtitle(c, "rr", rp.aiSubSource(), at, rp.paused, false, subBottom, bounds.H)
 
 		if a.theater && !a.fullScreen() {
 			ui.Box(c.Key("rr-theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
@@ -1988,6 +1993,7 @@ const (
 	rrPlayerBarDanmaku
 	rrPlayerBarQuality
 	rrPlayerBarSpeed
+	rrPlayerBarSubtitle
 	rrPlayerBarDanmakuSet
 	rrPlayerBarClear
 )
@@ -2008,6 +2014,7 @@ func (a *app) rrControls(c *ui.Context, r *rrApp, rp *rrPlayer, at, dur time.Dur
 		rrPlayerBarDanmaku:    onOff(!rp.playingTrailer, float32(36), 0),
 		rrPlayerBarQuality:    onOff(hasQuality && !rp.playingTrailer, float32(82), 0),
 		rrPlayerBarSpeed:      49,
+		rrPlayerBarSubtitle:   49,
 		rrPlayerBarDanmakuSet: onOff(!rp.playingTrailer, float32(34), 0),
 		rrPlayerBarClear:      73,
 	})
@@ -2060,7 +2067,7 @@ func (a *app) rrControls(c *ui.Context, r *rrApp, rp *rrPlayer, at, dur time.Dur
 			}
 			if !rp.playingTrailer && show[rrPlayerBarDanmakuSet] {
 				a.danmakuSettingsButton(c, "rr-dm-set", &rp.dmSettingsOpen, func() {
-					rp.qualityOpen, rp.speedOpen, rp.volumeOpen = false, false, false
+					rp.qualityOpen, rp.speedOpen, rp.volumeOpen, rp.subtitleOpen = false, false, false, false
 				})
 			}
 
@@ -2068,6 +2075,9 @@ func (a *app) rrControls(c *ui.Context, r *rrApp, rp *rrPlayer, at, dur time.Dur
 
 			if show[rrPlayerBarClear] && toggleChip(c.Key("rr-clear"), "清屏", a.clear).Clicked() {
 				a.clear = !a.clear
+			}
+			if show[rrPlayerBarSubtitle] {
+				a.rrSubtitleMenu(c, rp)
 			}
 			if hasQuality && !rp.playingTrailer && show[rrPlayerBarQuality] {
 				a.rrQualityMenu(c, r, rp)
@@ -2171,6 +2181,47 @@ func (a *app) rrProgress(c *ui.Context, rp *rrPlayer, at, dur time.Duration) {
 	}
 }
 
+func (rp *rrPlayer) aiSubKey() string {
+	if rp == nil || rp.drama.ID == "" {
+		return ""
+	}
+	return "rr:" + rp.drama.ID + ":" + rp.currentEpisodeSID()
+}
+
+func (rp *rrPlayer) aiSubSource() aisub.StreamSource {
+	if rp == nil || rp.drama.ID == "" {
+		return aisub.StreamSource{}
+	}
+	return aisub.StreamSource{
+		Key:      rp.aiSubKey(),
+		URL:      rp.pb.URL,
+		Headers:  rp.pb.Headers,
+		Duration: rp.duration(),
+		Media:    rp.pl.live,
+	}
+}
+
+func (a *app) rrSubtitleMenu(c *ui.Context, rp *rrPlayer) {
+	label := onOff(a.aiSub.on, "AI 字幕", "字幕")
+	btn := chip(c.Key("rr-subtitle"), label, a.aiSub.on)
+	btn.Label("字幕：" + label)
+	if btn.Clicked() {
+		rp.subtitleOpen = !rp.subtitleOpen
+		if rp.subtitleOpen {
+			rp.qualityOpen, rp.speedOpen, rp.volumeOpen, rp.dmSettingsOpen = false, false, false, false
+		}
+	}
+	key := rp.aiSubKey()
+	barMenu(c, "rr-subtitle-menu", btn, &rp.subtitleOpen, 184, func() {
+		if choice(c, "关闭字幕", !a.aiSub.on).Clicked() {
+			rp.subtitleOpen = false
+			a.setAISubEnabled(false, key)
+		}
+		a.aiSubMenuItems(c, "rr-sub", key, func() { rp.subtitleOpen = false }, nil)
+		a.subtitleSizeRow(c, "rr-sub-size")
+	})
+}
+
 func (a *app) rrQualityMenu(c *ui.Context, r *rrApp, rp *rrPlayer) {
 	label := rrPlayerActiveQualityLabel(rp.pb)
 	btn := chip(c.Key("rr-quality"), label, rp.pb.Quality != "")
@@ -2178,7 +2229,7 @@ func (a *app) rrQualityMenu(c *ui.Context, r *rrApp, rp *rrPlayer) {
 	if btn.Clicked() {
 		rp.qualityOpen = !rp.qualityOpen
 		if rp.qualityOpen {
-			rp.speedOpen, rp.volumeOpen, rp.dmSettingsOpen = false, false, false
+			rp.speedOpen, rp.volumeOpen, rp.subtitleOpen, rp.dmSettingsOpen = false, false, false, false
 		}
 	}
 	opts := rp.pb.Qualities
@@ -2215,7 +2266,7 @@ func (a *app) rrSpeedMenu(c *ui.Context, rp *rrPlayer) {
 	if btn.Clicked() {
 		rp.speedOpen = !rp.speedOpen
 		if rp.speedOpen {
-			rp.qualityOpen, rp.volumeOpen, rp.dmSettingsOpen = false, false, false
+			rp.qualityOpen, rp.volumeOpen, rp.subtitleOpen, rp.dmSettingsOpen = false, false, false, false
 		}
 	}
 	barMenu(c, "rr-speed-menu", btn, &rp.speedOpen, 84, func() {
@@ -2238,7 +2289,7 @@ func (a *app) rrVolumeButton(c *ui.Context, rp *rrPlayer) {
 	if btn.Clicked() {
 		rp.volumeOpen = !rp.volumeOpen
 		if rp.volumeOpen {
-			rp.qualityOpen, rp.speedOpen, rp.dmSettingsOpen = false, false, false
+			rp.qualityOpen, rp.speedOpen, rp.subtitleOpen, rp.dmSettingsOpen = false, false, false, false
 		}
 	}
 	barMenu(c, "rr-volume-menu", btn, &rp.volumeOpen, 48, func() {

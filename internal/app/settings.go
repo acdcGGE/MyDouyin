@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"douyin/internal/aisub"
 	"douyin/internal/dy"
 	"douyin/internal/yt"
 	"github.com/egoist/mygo"
@@ -24,44 +25,47 @@ import (
 // (连播, the bullet comments, the definition, the volume). They live beside
 // the login's cookies.
 type settings struct {
-	AutoNext       bool     `json:"autoNext"`
-	SkipLive       bool     `json:"skipLive,omitempty"`
-	LoudnessNorm   bool     `json:"loudnessNorm,omitempty"` // 音量均衡
-	Danmaku        bool     `json:"danmaku"`
-	DanmakuSpeed   float64  `json:"danmakuSpeed,omitempty"`
-	DanmakuSize    float32  `json:"danmakuSize,omitempty"`
-	DanmakuWeight  int      `json:"danmakuWeight,omitempty"`
-	DanmakuStroke  string   `json:"danmakuStroke,omitempty"`
-	DanmakuOpacity float32  `json:"danmakuOpacity,omitempty"`
-	DanmakuArea    float32  `json:"danmakuArea,omitempty"`
-	DanmakuMerge   *bool    `json:"danmakuMerge,omitempty"` // nil or true folds repeats into one, as 来了×12
-	DanmakuBlock   []string `json:"danmakuBlock,omitempty"` // words whose bullet comments are not shown
-	Quality        string   `json:"quality"`                // "" or 智能 for Douyin's pick
-	LiveQuality    string   `json:"liveQuality,omitempty"`  // "" or 智能 for live default
-	Volume         float64  `json:"volume"`
-	PlaybackSpeed  float64  `json:"playbackSpeed"`
-	SpeedStep      float64  `json:"speedStep,omitempty"` // 调速步进 of the speed keys
-	Muted          bool     `json:"muted"`
-	AutoUpdate     bool     `json:"autoUpdate"`
-	Theme          string   `json:"theme,omitempty"` // "", "light", or "dark"
-	Mode           string   `json:"mode,omitempty"`
-	HGDirect       *bool    `json:"hgDirect,omitempty"`
-	HGSignerURL    string   `json:"hgSignerURL,omitempty"`
-	HGSignerToken  string   `json:"hgSignerToken,omitempty"`
-	HGFeedScope    string   `json:"hgFeedScope,omitempty"`    // what 红果刷剧 plays: "" for all, 真人剧 or 漫剧
-	HGFeedEpisodes bool     `json:"hgFeedEpisodes,omitempty"` // 刷剧's wheel and ↑/↓ go to the next episode, not drama
-	HGSourceReader bool     `json:"hgSourceReader,omitempty"` // Media Engine here rejected 红果's HEVC (#52)
-	ProxyURL       string   `json:"proxyUrl,omitempty"`       // TikTok's proxy, http(s):// or socks5://; "" finds the system's
-	TikTokRegion   string   `json:"tiktokRegion,omitempty"`   // e.g. "US", "JP", "GB"
-	Subtitles      *bool    `json:"subtitles,omitempty"`      // nil or true shows WebVTT subtitles on TikTok
-	SubTranslate   *bool    `json:"subTranslate,omitempty"`   // nil or true translates non-Chinese subtitles to Chinese
-	SubtitleSize   float32  `json:"subtitleSize,omitempty"`   // 字幕大小, a scale of subSizes; 0 for 标准
-	SeeThrough     float64  `json:"seeThrough,omitempty"`     // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
-	CloseToTray    bool     `json:"closeToTray,omitempty"`    // 关闭窗口时缩到托盘 rather than quit
-	Companion      bool     `json:"companion,omitempty"`      // 客厅伴侣服务: serve paired MyDouyin TVs on the LAN
-	UIScale        float32  `json:"uiScale,omitempty"`        // 界面大小, one of uiScales; 0 for 100%
-	YTQuality      int      `json:"ytQuality,omitempty"`      // MyYouTube's 固定画质, a height of ytQualities; 0 for 自动 (#128)
-	YTTheater      bool     `json:"ytTheater,omitempty"`      // MyYouTube opens videos in 剧场 (#130)
+	AutoNext       bool          `json:"autoNext"`
+	SkipLive       bool          `json:"skipLive,omitempty"`
+	LoudnessNorm   bool          `json:"loudnessNorm,omitempty"` // 音量均衡
+	Danmaku        bool          `json:"danmaku"`
+	DanmakuSpeed   float64       `json:"danmakuSpeed,omitempty"`
+	DanmakuSize    float32       `json:"danmakuSize,omitempty"`
+	DanmakuWeight  int           `json:"danmakuWeight,omitempty"`
+	DanmakuStroke  string        `json:"danmakuStroke,omitempty"`
+	DanmakuOpacity float32       `json:"danmakuOpacity,omitempty"`
+	DanmakuArea    float32       `json:"danmakuArea,omitempty"`
+	DanmakuMerge   *bool         `json:"danmakuMerge,omitempty"` // nil or true folds repeats into one, as 来了×12
+	DanmakuBlock   []string      `json:"danmakuBlock,omitempty"` // words whose bullet comments are not shown
+	Quality        string        `json:"quality"`                // "" or 智能 for Douyin's pick
+	LiveQuality    string        `json:"liveQuality,omitempty"`  // "" or 智能 for live default
+	Volume         float64       `json:"volume"`
+	PlaybackSpeed  float64       `json:"playbackSpeed"`
+	SpeedStep      float64       `json:"speedStep,omitempty"` // 调速步进 of the speed keys
+	Muted          bool          `json:"muted"`
+	AutoUpdate     bool          `json:"autoUpdate"`
+	Theme          string        `json:"theme,omitempty"` // "", "light", or "dark"
+	Mode           string        `json:"mode,omitempty"`
+	HGDirect       *bool         `json:"hgDirect,omitempty"`
+	HGSignerURL    string        `json:"hgSignerURL,omitempty"`
+	HGSignerToken  string        `json:"hgSignerToken,omitempty"`
+	HGFeedScope    string        `json:"hgFeedScope,omitempty"`    // what 红果刷剧 plays: "" for all, 真人剧 or 漫剧
+	HGFeedEpisodes bool          `json:"hgFeedEpisodes,omitempty"` // 刷剧's wheel and ↑/↓ go to the next episode, not drama
+	HGSourceReader bool          `json:"hgSourceReader,omitempty"` // Media Engine here rejected 红果's HEVC (#52)
+	ProxyURL       string        `json:"proxyUrl,omitempty"`       // TikTok's proxy, http(s):// or socks5://; "" finds the system's
+	TikTokRegion   string        `json:"tiktokRegion,omitempty"`   // e.g. "US", "JP", "GB"
+	Subtitles      *bool         `json:"subtitles,omitempty"`      // nil or true shows WebVTT subtitles on TikTok
+	SubTranslate   *bool         `json:"subTranslate,omitempty"`   // nil or true translates non-Chinese subtitles to Chinese
+	SubtitleSize   float32       `json:"subtitleSize,omitempty"`   // 字幕大小, a scale of subSizes; 0 for 标准
+	SeeThrough     float64       `json:"seeThrough,omitempty"`     // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
+	CloseToTray    bool          `json:"closeToTray,omitempty"`    // 关闭窗口时缩到托盘 rather than quit
+	KeepOverlays   bool          `json:"keepOverlays,omitempty"`   // 沉浸播放 off: Douyin's overlays stay while it plays (#143)
+	Companion      bool          `json:"companion,omitempty"`      // 客厅伴侣服务: serve paired MyDouyin TVs on the LAN
+	UIScale        float32       `json:"uiScale,omitempty"`        // 界面大小, one of uiScales; 0 for 100%
+	YTQuality      int           `json:"ytQuality,omitempty"`      // MyYouTube's 固定画质, a height of ytQualities; 0 for 自动 (#128)
+	YTTheater      bool          `json:"ytTheater,omitempty"`      // MyYouTube opens videos in 剧场 (#130)
+	AISub          *aisub.Config `json:"aiSub,omitempty"`          // AI 实时字幕用户自填接口配置
+	AISubAuto      bool          `json:"aiSubAuto,omitempty"`      // 无自带字幕时自动启用 AI 字幕
 
 	// KeyBindings are the shortcuts bound to other keys than their defaults,
 	// by keyAction id, as "speedUp": "Shift+Period"; "" for none.
@@ -83,6 +87,16 @@ func (s settings) equal(other settings) bool {
 		}
 		if b != nil {
 			vb = *b
+		}
+		return va == vb
+	}
+	eqAISub := func(a, b *aisub.Config) bool {
+		var va, vb aisub.Config
+		if a != nil {
+			va = a.Normalized()
+		}
+		if b != nil {
+			vb = b.Normalized()
 		}
 		return va == vb
 	}
@@ -120,10 +134,13 @@ func (s settings) equal(other settings) bool {
 		s.SubtitleSize == other.SubtitleSize &&
 		s.SeeThrough == other.SeeThrough &&
 		s.CloseToTray == other.CloseToTray &&
+		s.KeepOverlays == other.KeepOverlays &&
 		s.Companion == other.Companion &&
 		s.UIScale == other.UIScale &&
 		s.YTQuality == other.YTQuality &&
 		s.YTTheater == other.YTTheater &&
+		eqAISub(s.AISub, other.AISub) &&
+		s.AISubAuto == other.AISubAuto &&
 		maps.Equal(s.KeyBindings, other.KeyBindings)
 }
 
@@ -188,6 +205,7 @@ func (a *app) loadSettings(file string) {
 	a.subSize = s.SubtitleSize
 	a.seeThrough = min(maxSeeThrough, max(0, s.SeeThrough))
 	a.closeToTray = s.CloseToTray
+	a.keepOverlay = s.KeepOverlays
 	a.comp.on = s.Companion // started once the hub's log is open (Run)
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
@@ -196,6 +214,12 @@ func (a *app) loadSettings(file string) {
 		a.ytQuality = s.YTQuality
 	}
 	a.ytTheater = s.YTTheater
+	if s.AISub != nil {
+		a.aiSub.cfg = s.AISub.Normalized()
+	} else {
+		a.aiSub.cfg = aisub.Config{}
+	}
+	a.aiSub.autoEnable = s.AISubAuto
 	a.applyTikTokRegion(s.TikTokRegion)
 	if s.ProxyURL != "" {
 		if err := a.applyProxySetting(s.ProxyURL); err != nil {
@@ -225,6 +249,10 @@ func (a *app) current() settings {
 	if a.subTranslateOff {
 		f := false
 		subTr = &f
+	}
+	var aiSubCfg *aisub.Config
+	if norm := a.aiSub.cfg.Normalized(); !norm.IsZero() {
+		aiSubCfg = &norm
 	}
 	return settings{
 		AutoNext:       a.autoNext,
@@ -261,10 +289,13 @@ func (a *app) current() settings {
 		SubtitleSize:   a.subSize,
 		SeeThrough:     a.seeThrough,
 		CloseToTray:    a.closeToTray,
+		KeepOverlays:   a.keepOverlay,
 		Companion:      a.comp.on,
 		UIScale:        onOff(a.uiScale == 1, 0, a.uiScale),
 		YTQuality:      a.ytQuality,
 		YTTheater:      a.ytTheater,
+		AISub:          aiSubCfg,
+		AISubAuto:      a.aiSub.autoEnable,
 		KeyBindings:    a.keyOverrides,
 	}
 }
@@ -359,6 +390,7 @@ type settingsPage int
 
 const (
 	settingsPlay settingsPage = iota
+	settingsAISub
 	settingsDanmaku
 	settingsHongguo
 	settingsTV
@@ -367,7 +399,7 @@ const (
 	settingsUpdate
 )
 
-var settingsPageNames = [...]string{"播放", "弹幕", "红果短剧", "MyTV", "快捷键", "账号", "更新"}
+var settingsPageNames = [...]string{"播放", "AI 字幕", "弹幕", "红果短剧", "MyTV", "快捷键", "账号", "更新"}
 
 // openSettings opens the settings on page p rather than the mode's own.
 func (a *app) openSettings(p settingsPage) {
@@ -513,6 +545,12 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.setSkipLive(on)
 				}
 			})
+			row("沉浸播放", "抖音播放时鼠标不动 2.5 秒，自动隐藏控制栏、简介和右侧按钮", func() {
+				on := !a.keepOverlay
+				if ui.Switch(c.Key("immersive"), &on).Label("沉浸播放开关").Changed() {
+					a.keepOverlay = !on
+				}
+			})
 			row("音量均衡", "自动平衡不同视频和直播间的响度差异", func() {
 				on := a.loudnessNorm
 				if ui.Switch(c.Key("loudnessNorm"), &on).Label("音量均衡开关").Changed() {
@@ -630,6 +668,8 @@ func (a *app) settingsBody(c *ui.Context) {
 				})
 			})
 		}
+	case settingsAISub:
+		a.aiSubSettings(c, group, row)
 	case settingsDanmaku:
 		on := !a.dmOff
 		group("", func() {
