@@ -165,6 +165,12 @@ type acfunPlayer struct {
 	speedOpen   bool
 	railClosed  bool
 
+	// hud fades the bottom bar (progress, stats and buttons) once the pointer
+	// rests, as the Hongguo and Douyin players do. dmBox keeps it pinned while
+	// the bullet composer has focus.
+	hud   hgStageHUD
+	dmBox ui.Handle
+
 	// 剧场 playback goes through the bangumi play-info API.
 	bangumiID   string
 	itemVideoID string

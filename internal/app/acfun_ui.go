@@ -787,6 +787,29 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 		ui.Row(c.Key("acfun-watch")).Fill().AlignItems(ui.Stretch).Children(func() {
 			stage := ui.Box(c.Key("acfun-stage")).Grow(1).Clip().Background(ui.RGB(0, 0, 0))
 			stage.Children(func() {
+				// The bottom bar fades out once the pointer rests, and comes
+				// back on move or hover. Menus, the composer's focus and a
+				// paused or failed video keep it up.
+				stageBounds := stage.Bounds()
+				now := c.Now()
+				px, py, over := stage.PointerPosition()
+				overBar := over && stageBounds.H > 0 && py >= stageBounds.H-132
+				pinned := dp.paused || dp.finished || dp.dragging || dp.loading || dp.err != "" ||
+					dp.qualityOpen || dp.speedOpen || c.Focused(dp.dmBox) || overBar
+				hudKey := dp.video.ID
+				if dp.live {
+					hudKey += ":live"
+				}
+				wantControls, hideIn := dp.hud.want(hudKey, now, px, py, over, pinned)
+				if hideIn > 0 {
+					c.After(hideIn)
+				}
+				barAlpha := stage.AnimateTo("acfun-controls-alpha", onOff(wantControls, float32(1), float32(0)),
+					ui.Animation{Duration: 200 * time.Millisecond})
+				if !wantControls {
+					stage.Cursor(ui.CursorNone)
+				}
+
 				picture := ui.Box(c.Key("acfun-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
 					HandleInput(func(ev ui.InputEvent) bool {
 						switch {
@@ -858,8 +881,12 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 						a.acfunPlayerAuthor(c, d, dp)
 					}
 				}
-				ui.Column(c.Key("acfun-controls")).Absolute().Left(0).Right(0).Bottom(0).
-					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180).Children(func() {
+				controls := ui.Column(c.Key("acfun-controls")).Absolute().Left(0).Right(0).Bottom(0).
+					Opacity(barAlpha).Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180)
+				if !wantControls {
+					controls.PassThrough()
+				}
+				controls.Children(func() {
 					a.acfunPlayerStats(c, d, dp)
 					if !dp.live {
 						ui.Row(c).Padding(8, 12, 0, 12).Children(func() {
@@ -998,7 +1025,7 @@ func (a *app) acfunDanmakuComposer(c *ui.Context, d *acfunApp) {
 	}
 	ui.Row(c.Key("acfun-dm-compose")).FillWidth().Height(40).PaddingX(12).Gap(8).
 		AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-		in := ui.TextInputBase(c.Key("acfun-dm-input"), &dp.dmDraft).Width(360).Height(28).Radius(8).
+		in := ui.TextInputBase(c.Key("acfun-dm-input"), &dp.dmDraft).Bind(&dp.dmBox).Width(360).Height(28).Radius(8).
 			PaddingX(8).Background(ui.RGBA(255, 255, 255, 0.12)).Placeholder("发一条弹幕吧").
 			PlaceholderColor(ui.RGBA(255, 255, 255, 0.45)).TextColor(white).FontSize(12.5).Label("弹幕内容")
 		if in.Submitted() {
@@ -1069,12 +1096,18 @@ func (a *app) acfunStagePopovers(c *ui.Context, d *acfunApp) {
 	}
 }
 
-// acfunRailLauncher is the collapsed rail's edge, with the button that reopens it.
+// acfunRailLauncher is the collapsed rail's edge: no panel, just a highlighted
+// button that brings the rail back.
 func (a *app) acfunRailLauncher(c *ui.Context, d *acfunApp) {
 	dp := d.player
-	ui.Column(c.Key("acfun-rail-collapsed")).Width(30).MinHeight(0).Background(pal.raised).
-		Border(1, pal.cardBorder).AlignItems(ui.Center).Padding(0, 6).Children(func() {
-		if iconButton(c.Key("acfun-rail-open"), iconBack, 14, pal.muted, "展开侧栏").Clicked() {
+	ui.Column(c.Key("acfun-rail-collapsed")).Width(36).MinHeight(0).Justify(ui.Center).
+		AlignItems(ui.Center).Padding(0, 4).Children(func() {
+		b := ui.ButtonBase(c.Key("acfun-rail-open")).Size(28, 28).Center().Radius(14).
+			Background(pal.accent).FocusRing(false).Cursor(ui.CursorPointer).Label("展开侧栏")
+		b.Children(func() {
+			ui.Icon(c, iconBack).Size(14, 14).TextColor(white)
+		})
+		if b.Clicked() {
 			dp.railClosed = false
 		}
 	})
