@@ -1,6 +1,7 @@
 package dev.margbug.mydouyin.tv
 
 import android.app.UiModeManager
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -26,7 +27,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
     private val isTv by lazy {
-        val mode = getSystemService(UiModeManager::class.java)?.currentModeType
+        val mode = (getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)?.currentModeType
         mode == Configuration.UI_MODE_TYPE_TELEVISION || !packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
     }
 
@@ -80,7 +81,8 @@ class MainActivity : ComponentActivity() {
         val key = remoteKeyOf(code) ?: return super.dispatchKeyEvent(event)
         when (event.action) {
             KeyEvent.ACTION_DOWN -> {
-                if (vm.onKey(KeyInput(key, KeyPhase.DOWN, event.repeatCount))) {
+                val heldByStateMachine = event.repeatCount > 0 && code in swallowed
+                if (vm.onKey(KeyInput(key, KeyPhase.DOWN, event.repeatCount)) || heldByStateMachine) {
                     swallowed += code
                     return true
                 }

@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -347,5 +349,89 @@ func TestHongguoFeedDetailPlayProgressDanmakuSearch(t *testing.T) {
 	call(t, c, "GET", "/api/v1/search?mode=hongguo&q=x", nil, &sr)
 	if len(sr.Sections[0].Items) != 1 {
 		t.Fatalf("search = %+v", sr.Sections)
+	}
+}
+
+type fakeHGTrackAccount struct {
+	hgAccount
+	signedIn atomic.Bool
+}
+
+func (a *fakeHGTrackAccount) LoggedIn() bool { return a.signedIn.Load() }
+
+func (*fakeHGTrackAccount) CloudFavorites(context.Context) ([]hg.CloudFavorite, error) {
+	return []hg.CloudFavorite{
+		{Series: hg.Series{ID: "s1", Title: "同一部剧"}},
+		{Series: hg.Series{ID: "s2", Title: "云端收藏"}, CollectedAt: time.Now().Add(time.Hour)},
+	}, nil
+}
+
+func (*fakeHGTrackAccount) CloudHistory(_ context.Context, bookType, offset, _ int) (hg.CloudHistoryPage, error) {
+	if bookType != hg.BookTypeSeries {
+		return hg.CloudHistoryPage{}, nil
+	}
+	if offset == 0 {
+		return hg.CloudHistoryPage{Items: []hg.CloudProgress{{Series: hg.Series{ID: "s1"}, EpisodeIndex: 2, Position: 42 * time.Second, UpdatedAt: time.Now().Add(time.Hour)}}, NextOffset: 1, HasMore: true}, nil
+	}
+	return hg.CloudHistoryPage{Items: []hg.CloudProgress{{Series: hg.Series{ID: "s3", Title: "云端观看"}, EpisodeIndex: 1}}}, nil
+}
+
+func (*fakeHGTrackAccount) CloudReservations(_ context.Context, online bool) ([]hg.CloudReservation, error) {
+	if online {
+		return []hg.CloudReservation{{Series: hg.Series{ID: "s4", Title: "已上线的短剧"}, Playable: true, Online: true}}, nil
+	}
+	return []hg.CloudReservation{{Series: hg.Series{ID: "reservation:5", Title: "未上线的短剧"}, PublishText: "12月8日上线"}}, nil
+}
+
+func TestHongguoTrackShowsSignedInTabsAndAccountItems(t *testing.T) {
+	service := &fakeHG{}
+	account := &fakeHGTrackAccount{}
+	account.signedIn.Store(true)
+	swap(t, &newHGService, func(hg.Config) (hg.Service, error) { return service, nil })
+	swap(t, &newHGAccount, func(hg.Service, string) hgAccount { return account })
+	c := startCore(t, Config{})
+	adapter, err := c.mode(ModeHongguo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hist := adapter.(*hongguoMode).hist
+	if _, err := hist.ToggleFavorite(service.series()); err != nil {
+		t.Fatal(err)
+	}
+	if err := hist.RecordProgress(service.series(), hg.Episode{ID: "e1", Index: 1}, 12*time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	get := func(tab string) FeedPage {
+		t.Helper()
+		path := "/api/v1/modes/hongguo/feed?channel=track"
+		if tab != "" {
+			path += "&filter=" + url.QueryEscape("track="+tab)
+		}
+		var page FeedPage
+		if status := call(t, c, "GET", path, nil, &page); status != http.StatusOK {
+			t.Fatalf("track %s: HTTP %d", tab, status)
+		}
+		return page
+	}
+	favorites := get("")
+	wantTabs := []FilterOption{{Value: "favorites", Label: "我的追剧"}, {Value: "recent", Label: "最近观看"}, {Value: "reservations", Label: "我的预约"}}
+	if len(favorites.Filters) != 1 || !slices.Equal(favorites.Filters[0].Options, wantTabs) {
+		t.Fatalf("track tabs = %+v", favorites.Filters)
+	}
+	if items := favorites.Items; len(items) != 2 || items[0].ID != "s2" || items[1].ID != "s1" || items[1].ProgressSec != 12 {
+		t.Fatalf("favorites = %+v", items)
+	}
+	if items := get("recent").Items; len(items) != 2 || items[0].ID != "s1" || items[0].Episode != 2 || items[0].ProgressSec != 42 || items[1].ID != "s3" {
+		t.Fatalf("recent = %+v", items)
+	}
+	if items := get("reservations").Items; len(items) != 2 || items[0].Badge != "已上线" || items[1].Subtitle != "12月8日上线" || items[1].Extra["reservationOnly"] != true {
+		t.Fatalf("reservations = %+v", items)
+	}
+
+	account.signedIn.Store(false)
+	local := get("")
+	if !slices.Equal(local.Filters[0].Options, wantTabs[:2]) || len(local.Items) != 1 || local.Items[0].ID != "s1" {
+		t.Fatalf("signed-out track = %+v", local)
 	}
 }

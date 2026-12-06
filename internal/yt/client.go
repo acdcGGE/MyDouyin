@@ -760,10 +760,10 @@ func (c *Client) WatchDetail(ctx context.Context, videoID, channelID string, nee
 	}
 
 	var (
-		wg       sync.WaitGroup
-		pageDoc  map[string]any
-		pageErr  error
-		tvDoc    map[string]any
+		wg      sync.WaitGroup
+		pageDoc map[string]any
+		pageErr error
+		tvDoc   map[string]any
 	)
 	if needPage {
 		wg.Add(1)
@@ -1152,12 +1152,15 @@ func (c *Client) Account(ctx context.Context) (Account, error) {
 	if !hasOAuthSession(tok) {
 		return Account{}, ErrNeedLogin
 	}
-	return c.accountForSession(ctx, gen)
+	return c.accountForSession(ctx, gen, true)
 }
 
-func (c *Client) accountForSession(ctx context.Context, gen uint64) (Account, error) {
+func (c *Client) accountForSession(ctx context.Context, gen uint64, retryUnauthorized bool) (Account, error) {
 	// Both profile endpoints and their 401 retries belong to the initiating login.
 	accessToken := func(ctx context.Context, forceRefresh bool) (string, error) {
+		if forceRefresh && !retryUnauthorized {
+			return "", ErrNeedLogin
+		}
 		tok, currentGen := c.oauthSession()
 		if currentGen != gen {
 			return "", ErrNeedLogin

@@ -103,6 +103,7 @@ type Video struct {
 	WideCover        string // a 16:9 cover of 1760×990, which 精选 has for most of its videos; "" elsewhere
 	Mix              Mix    // the series the video is an episode of, if any
 	Live             *Live  // a live room in the list, which has no PlayURL
+	Ad               bool   // Douyin marks it a paid ad (is_ads): 千川's 带货 promotions, games' and apps' ads
 	Created          time.Time
 	Pinned           bool // the author pinned it atop their posts
 
@@ -117,7 +118,15 @@ type Video struct {
 
 	CommentSearch SearchPrompt // the 大家都在搜 word Douyin shows atop the video's comments, if any
 
+	Mentions []Mention // the @某人 in Desc that Douyin names, each with their sec_uid
+
 	Loudness media.LoudnessMeta // the integrated loudness and peak the service measured, if it gave them
+}
+
+// Mention covers a byte range in Video.Desc and identifies the tagged account.
+type Mention struct {
+	Start, End int
+	SecUID     string
 }
 
 // IsAlbum reports whether v is a 图文 post, its pictures in place of a video.
@@ -702,19 +711,60 @@ func (c *Client) ReloadCookies() error {
 	return nil
 }
 
-// anonymous registers a device cookie (ttwid), which is all a logged-out feed needs.
+// ttwidRegister is where a logged-out client gets its device cookie.
+var ttwidRegister = "https://ttwid.bytedance.com/ttwid/union/register/"
+
+// device is the device cookie a logged-out client keeps from run to run. The
+// recommend feed leaves out what it already served a device: on a new device
+// each run, 35 of 45 videos were ones the run before had, on the same one
+// none (#147, 2026-12-05, 8 pages each).
+type device struct {
+	TTWID   string    `json:"ttwid"`
+	Expires time.Time `json:"expires"`
+}
+
+func (c *Client) deviceFilePath() (string, error) {
+	dir := c.configDir
+	if dir == "" {
+		var err error
+		if dir, err = defaultConfigDir(); err != nil {
+			return "", err
+		}
+	}
+	return filepath.Join(dir, "device.json"), nil
+}
+
+// anonymous takes the device cookie (ttwid) an earlier run kept, which is all
+// a logged-out feed needs, or registers one and keeps it.
 func (c *Client) anonymous() error {
+	file, fileErr := c.deviceFilePath()
+	if fileErr == nil {
+		var d device
+		if b, err := os.ReadFile(file); err == nil && json.Unmarshal(b, &d) == nil && d.TTWID != "" && time.Until(d.Expires) > 24*time.Hour {
+			c.login.Store(&login{cookie: "ttwid=" + d.TTWID})
+			return nil
+		}
+	}
 	body := `{"region":"cn","aid":1768,"needFid":false,"service":"www.ixigua.com","migrate_info":{"ticket":"","source":"node"},"cbUrlProtocol":"https","union":true}`
-	resp, err := c.http.Post("https://ttwid.bytedance.com/ttwid/union/register/", "application/json", strings.NewReader(body))
+	resp, err := c.http.Post(ttwidRegister, "application/json", strings.NewReader(body))
 	if err != nil {
 		return err
 	}
 	resp.Body.Close()
 	for _, ck := range resp.Cookies() {
-		if ck.Name == "ttwid" {
-			c.login.Store(&login{cookie: "ttwid=" + ck.Value})
-			return nil
+		if ck.Name != "ttwid" {
+			continue
 		}
+		c.login.Store(&login{cookie: "ttwid=" + ck.Value})
+		expires := ck.Expires
+		if ck.MaxAge > 0 {
+			expires = time.Now().Add(time.Duration(ck.MaxAge) * time.Second)
+		}
+		if fileErr == nil && !expires.IsZero() {
+			b, _ := json.Marshal(device{TTWID: ck.Value, Expires: expires})
+			writePrivate(file, b) // not kept, the next run registers anew
+		}
+		return nil
 	}
 	return errors.New("dy: no ttwid in response")
 }
@@ -947,7 +997,8 @@ type aweme struct {
 	Room *struct {
 		Raw string `json:"rawdata"`
 	} `json:"cell_room"` // a live room, in place of a video
-	Type   int `json:"aweme_type"`
+	Type   int  `json:"aweme_type"`
+	Ads    bool `json:"is_ads"`
 	Images []struct {
 		addr                    // url_list: WebP, WebP, JPEG (2026-12-02, 470 of 470)
 		CleanDownload []string  `json:"watermark_free_download_url_list"`
@@ -1018,6 +1069,8 @@ type aweme struct {
 			Words []struct{ Word string }
 		} `json:"suggest_words"`
 	} `json:"suggest_words"`
+
+	Extra []commentExtra `json:"text_extra"` // the #话题 and @某人 spans of Desc, as a comment's
 }
 
 // commentSearchPrompt is the word suggested atop the comments (scene
@@ -1053,6 +1106,38 @@ func (a addr) first() string {
 	return a.URLs[0]
 }
 
+// mentions lists the @某人 in a's caption, each with the sec_uid Douyin gives
+// it, so a mention opens the person named rather than whoever shares the
+// nickname. Its offsets count UTF-16 units of Desc, as comments' text_extra
+// do, and an offset inside a surrogate pair names no one.
+func (a *aweme) mentions() []Mention {
+	if len(a.Extra) == 0 || a.Desc == "" {
+		return nil
+	}
+	offsets := make([]int, 0, len(a.Desc)+1)
+	for i, r := range a.Desc {
+		offsets = append(offsets, i)
+		if r > 0xffff {
+			offsets = append(offsets, -1)
+		}
+	}
+	offsets = append(offsets, len(a.Desc))
+	var out []Mention
+	for _, x := range a.Extra {
+		if x.Type != 0 || x.SecUID == "" || x.Start < 0 || x.End <= x.Start || x.End >= len(offsets) {
+			continue
+		}
+		start, end := offsets[x.Start], offsets[x.End]
+		if start < 0 || end <= start {
+			continue
+		}
+		if a.Desc[start] == '@' && strings.TrimSpace(a.Desc[start+1:end]) != "" {
+			out = append(out, Mention{Start: start, End: end, SecUID: x.SecUID})
+		}
+	}
+	return out
+}
+
 // videos keeps the entries that play: videos with a play address, 图文
 // posts and live rooms; ads have none.
 func videos(list []aweme) []Video {
@@ -1068,11 +1153,12 @@ func videos(list []aweme) []Video {
 		if a.Mix != nil {
 			mix = Mix{a.Mix.ID, a.Mix.Name, a.Mix.Statis.Episode, a.Mix.Statis.Updated}
 		}
-		v := Video{Mix: mix, ID: a.ID, AwemeType: a.Type, Desc: a.Desc, Author: a.Author.Nickname, AuthorID: a.Author.SecUID, AuthorUID: a.Author.UID, AuthorFollow: a.Author.FollowStatus,
+		v := Video{Mix: mix, ID: a.ID, AwemeType: a.Type, Ad: a.Ads, Desc: a.Desc, Author: a.Author.Nickname, AuthorID: a.Author.SecUID, AuthorUID: a.Author.UID, AuthorFollow: a.Author.FollowStatus,
 			Likes: a.Stats.Likes, Comments: a.Stats.Comments, Collects: a.Stats.Collects, Shares: a.Stats.Shares,
 			Cover: a.Video.Cover.first(), Poster: firstNonEmpty(a.Video.Origin.first(), a.Video.Cover.first()), WideCover: a.Video.Wide.first(),
 			Avatar: a.Author.Avatar.first(), Created: time.Unix(a.Created, 0),
-			Liked: a.Digged == 1, Saved: a.Saved == 1, Recommended: a.Recommended == 2, Pinned: a.Top == 1, CommentSearch: a.commentSearchPrompt()}
+			Liked: a.Digged == 1, Saved: a.Saved == 1, Recommended: a.Recommended == 2, Pinned: a.Top == 1, CommentSearch: a.commentSearchPrompt(),
+			Mentions: a.mentions()}
 		if album := a.album(); album != nil {
 			first := album.Photos[0]
 			v.Album, v.W, v.H = album, first.W, first.H
@@ -1294,7 +1380,7 @@ func (c *Client) CommentSearchPrompt(videoID string) (SearchPrompt, error) {
 }
 
 // Feed returns the next page of the recommend feed: about 6 videos when
-// logged in, 2 on the first call. Ads are dropped. It carries no 图文
+// logged in, 2 on the first call. Ads come in it, marked Ad. It carries no 图文
 // posts, whatever video_type_select says: Douyin's own page gets none either
 // (#69).
 func (c *Client) Feed() ([]Video, error) {
@@ -1442,21 +1528,48 @@ func searchPager[T any](c *Client, path string, query func(offset int) string, k
 // SearchUsers returns the first accounts found for keyword, as 综合's row of
 // users atop the videos.
 func (c *Client) SearchUsers(keyword string) ([]User, error) {
+	users, _, err := c.searchUsers(keyword)
+	return users, err
+}
+
+// SearchMention resolves an unstructured mention only when the search returned
+// a complete set and exactly one distinct account has the requested nickname.
+func (c *Client) SearchMention(name string) (User, error) {
+	users, complete, err := c.searchUsers(name)
+	if err != nil || !complete {
+		return User{}, err
+	}
+	var match User
+	for _, u := range users {
+		if !strings.EqualFold(u.Name, name) {
+			continue
+		}
+		if u.ID == "" || (match.ID != "" && match.ID != u.ID) {
+			return User{}, nil
+		}
+		match = u
+	}
+	return match, nil
+}
+
+func (c *Client) searchUsers(keyword string) ([]User, bool, error) {
 	var r struct {
 		status
-		List []struct {
+		HasMore json.RawMessage `json:"has_more"`
+		List    []struct {
 			U profile `json:"user_info"`
 		} `json:"user_list"`
 	}
 	q := "search_channel=aweme_user_web&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=&offset=0&count=10&keyword=" + url.QueryEscape(keyword)
 	if err := c.getJSON("/aweme/v1/web/discover/search/", q, &r); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	out := make([]User, len(r.List))
 	for i, x := range r.List {
 		out[i] = x.U.user()
 	}
-	return out, nil
+	complete := string(r.HasMore) == "0" || string(r.HasMore) == "false"
+	return out, complete, nil
 }
 
 // Suggest returns what the search box suggests for what is typed in it.
@@ -2201,6 +2314,35 @@ func (c *Client) Video(id string) (Video, error) {
 func (c *Client) FollowFeed() Pager[Video] {
 	return c.socialFeed("GET", "/aweme/v1/web/follow/feed/",
 		"level=1&count=20&pull_type=0&aweme_ids=&room_ids=&webcast_sdk_version=170400&webcast_version_code=170400")
+}
+
+// NewestFirst pages through next's videos the newest first, as 关注 sorted
+// by when each came out (#227): Douyin gives its follow feed in an order of
+// its own, so it reads ahead till it holds hold videos past those it gives,
+// and gives the newest. What it gave stays given, so a list only grows; a
+// video that comes more than hold behind its place goes at the top of the
+// page it comes in.
+func NewestFirst(next Pager[Video], hold int) Pager[Video] {
+	var held []Video
+	done := false
+	return func() ([]Video, error) {
+		for !done && len(held) <= hold {
+			vs, err := next()
+			if err != nil {
+				return nil, err
+			}
+			done = len(vs) == 0
+			held = append(held, vs...)
+		}
+		slices.SortStableFunc(held, func(x, y Video) int { return y.Created.Compare(x.Created) })
+		n := len(held)
+		if !done {
+			n -= hold
+		}
+		out := slices.Clone(held[:n])
+		held = slices.Delete(held, 0, n)
+		return out, nil
+	}
 }
 
 // FriendFeed pages through the videos of the user's friends, those who

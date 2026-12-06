@@ -284,6 +284,7 @@ type QRStart struct {
 	UserCode        string `json:"userCode"`
 	VerificationURL string `json:"verificationUrl"`
 	ExpiresInSec    int    `json:"expiresInSec"`
+	PollIntervalSec int    `json:"pollIntervalSec,omitempty"`
 	Hint            string `json:"hint"`
 }
 
@@ -297,9 +298,11 @@ const (
 )
 
 type QRPoll struct {
-	Status  string `json:"status"`
-	Account string `json:"account"`
-	Message string `json:"message"`
+	QRURL    string `json:"qrUrl,omitempty"`
+	SlowDown bool   `json:"slowDown,omitempty"`
+	Status   string `json:"status"`
+	Account  string `json:"account"`
+	Message  string `json:"message"`
 }
 
 type AuthState struct {

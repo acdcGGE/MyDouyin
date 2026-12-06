@@ -32,6 +32,8 @@ import "C"
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -94,6 +96,14 @@ func startCore(dataDir, cacheDir, configJSON string) (out string) {
 	defer mu.Unlock()
 	if running != nil {
 		return infoJSON(running.Info())
+	}
+	// A panic in any goroutine or a fatal signal kills the app's process,
+	// past the recover above: the app shows this file on its next start (#224).
+	if f, err := os.OpenFile(filepath.Join(dataDir, "crash.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600); err == nil {
+		_ = debug.SetCrashOutput(f, debug.CrashOptions{})
+		f.Close() // SetCrashOutput keeps its own descriptor
+		// Without it the library's report is the panic line alone, no stack.
+		debug.SetTraceback("all")
 	}
 	var cfg core.Config
 	if strings.TrimSpace(configJSON) != "" {

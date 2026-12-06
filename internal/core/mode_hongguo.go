@@ -2,9 +2,11 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -43,6 +45,9 @@ type hgAccount interface {
 	QRComplete(ctx context.Context, attemptID string) (hg.Account, error)
 	UploadCloudProgress(ctx context.Context, p hg.CloudProgress) error
 	SetCloudFavorite(ctx context.Context, seriesID string, add bool) ([]hg.CloudFavorite, error)
+	CloudFavorites(ctx context.Context) ([]hg.CloudFavorite, error)
+	CloudHistory(ctx context.Context, bookType, offset, limit int) (hg.CloudHistoryPage, error)
+	CloudReservations(ctx context.Context, online bool) ([]hg.CloudReservation, error)
 }
 
 // hongguoMode is MyHongguo: 红果短剧 through internal/hg, with the desktop's
@@ -126,7 +131,7 @@ func (h *hongguoMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	case hgChRank:
 		return h.rank(ctx, q)
 	case hgChTrack:
-		return h.track(), nil
+		return h.track(ctx, q.Filter.Get("track"))
 	}
 	return FeedPage{}, errNotFound("未知频道：" + q.Channel)
 }
@@ -174,19 +179,124 @@ func (h *hongguoMode) rank(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	return out, nil
 }
 
-// track is 追剧: what this device follows and what it watched.
-func (h *hongguoMode) track() FeedPage {
-	var favs, recent []MediaCard
-	for _, e := range h.hist.Favorites() {
-		favs = append(favs, h.entryCard(e))
+func (h *hongguoMode) track(ctx context.Context, tab string) (FeedPage, error) {
+	options := []FilterOption{{Value: "favorites", Label: "我的追剧"}, {Value: "recent", Label: "最近观看"}}
+	signedIn := h.signedIn()
+	if signedIn {
+		options = append(options, FilterOption{Value: "reservations", Label: "我的预约"})
 	}
-	for _, e := range h.hist.Recent() {
-		recent = append(recent, h.entryCard(e))
+	out := FeedPage{Items: []MediaCard{}, Filters: []FilterGroup{{Key: "track", Label: "追剧", Options: options}}}
+	var err error
+	switch tab {
+	case "", "favorites":
+		out.Items, err = h.trackFavorites(ctx, signedIn)
+	case "recent":
+		out.Items, err = h.trackRecent(ctx, signedIn)
+	case "reservations":
+		if !signedIn {
+			return FeedPage{}, ErrNeedLogin("登录红果短剧后查看预约")
+		}
+		out.Items, err = h.trackReservations(ctx)
+	default:
+		return FeedPage{}, errBadRequest("未知追剧标签：" + tab)
 	}
-	return FeedPage{Shelves: []Shelf{
-		{ID: "favorites", Title: "我的追剧", Aspect: Aspect3x4, Items: adaptCards(favs)},
-		{ID: "recent", Title: "最近观看", Aspect: Aspect3x4, Items: adaptCards(recent)},
-	}}
+	return out, hgError(err)
+}
+
+func (h *hongguoMode) trackFavorites(ctx context.Context, signedIn bool) ([]MediaCard, error) {
+	local := h.hist.Favorites()
+	entries := make(map[string]hg.WatchEntry, len(local))
+	for _, e := range local {
+		entries[e.SeriesID] = e
+	}
+	if signedIn {
+		cloud, err := h.acct.CloudFavorites(ctx)
+		if err != nil && len(local) == 0 {
+			return nil, err
+		}
+		for _, f := range cloud {
+			e, _ := h.hist.Get(f.Series.ID)
+			if f.CollectedAt.After(e.UpdatedAt) {
+				e.UpdatedAt = f.CollectedAt
+			}
+			entries[f.Series.ID] = hgTrackMetadata(e, f.Series)
+		}
+	}
+	return h.trackCards(entries), nil
+}
+
+func (h *hongguoMode) trackRecent(ctx context.Context, signedIn bool) ([]MediaCard, error) {
+	local := h.hist.Recent()
+	entries := make(map[string]hg.WatchEntry, len(local))
+	for _, e := range local {
+		entries[e.SeriesID] = e
+	}
+	if signedIn {
+		cloud, err := hg.ReadCloudHistory(ctx, h.acct)
+		if err != nil && len(local) == 0 {
+			return nil, err
+		}
+		for _, p := range cloud {
+			e := entries[p.Series.ID]
+			if e.SeriesID == "" || p.UpdatedAt.After(e.UpdatedAt) {
+				e.EpisodeID, e.EpisodeIndex, e.Position, e.UpdatedAt = p.EpisodeID, p.EpisodeIndex, p.Position, p.UpdatedAt
+			}
+			e = hgTrackMetadata(e, p.Series)
+			e.EpisodeCount = cmp.Or(e.EpisodeCount, p.EpisodeCount)
+			entries[p.Series.ID] = e
+		}
+	}
+	return h.trackCards(entries), nil
+}
+
+func hgTrackMetadata(e hg.WatchEntry, s hg.Series) hg.WatchEntry {
+	e.SeriesID = s.ID
+	e.Title = cmp.Or(e.Title, s.Title)
+	e.CoverURL = cmp.Or(e.CoverURL, s.CoverURL)
+	e.EpisodeCount = cmp.Or(e.EpisodeCount, s.EpisodeCount)
+	return e
+}
+
+func (h *hongguoMode) trackCards(entries map[string]hg.WatchEntry) []MediaCard {
+	out := make([]MediaCard, 0, len(entries))
+	ordered := slices.Collect(maps.Values(entries))
+	slices.SortFunc(ordered, func(a, b hg.WatchEntry) int {
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), strings.Compare(a.SeriesID, b.SeriesID))
+	})
+	for _, e := range ordered {
+		out = append(out, h.entryCard(e))
+	}
+	return out
+}
+
+func (h *hongguoMode) trackReservations(ctx context.Context) ([]MediaCard, error) {
+	upcoming, upcomingErr := h.acct.CloudReservations(ctx, false)
+	online, onlineErr := h.acct.CloudReservations(ctx, true)
+	if len(upcoming)+len(online) == 0 {
+		return []MediaCard{}, errors.Join(upcomingErr, onlineErr)
+	}
+	out := make([]MediaCard, 0, len(upcoming)+len(online))
+	seen := make(map[string]bool)
+	for _, r := range slices.Concat(online, upcoming) {
+		id := strings.TrimPrefix(r.Series.ID, "reservation:")
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		card := h.card(r.Series)
+		card.Badge = "已预约"
+		card.Subtitle = r.PublishText
+		if r.Online {
+			card.Badge = "已上线"
+		} else if card.Subtitle == "" && !r.PublishAt.IsZero() {
+			card.Subtitle = r.PublishAt.Local().Format("1月2日上线")
+		}
+		if !r.Playable {
+			card.Extra["reservationOnly"] = true
+		}
+		out = append(out, card)
+	}
+	return out, nil
 }
 
 func (h *hongguoMode) entryCard(e hg.WatchEntry) MediaCard {

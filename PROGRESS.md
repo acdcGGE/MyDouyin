@@ -1,5 +1,28 @@
 # PROGRESS
 
+## 4K 超分与插帧的已知局限（2026-12-05，#185）
+
+- **做的是交给外部播放器**：红果播放栏的「外部播放」把这一集经本机代理解密后交给 mpv / PotPlayer / IINA / VLC，从内置播放器停下的地方接着播（`internal/app/ext_player.go`）。设置 → 红果短剧里选播放器、填启动参数，mpv 有三个预设：RTX 超分（`--vf=d3d11vpp=scale=2:scaling-mode=nvidia`，只有 Windows）、Anime4K 着色器、SVP 插帧（`--input-ipc-server`）。Windows 上 SVP 自带的 mpv（`SVP 4\mpv64\mpv.exe`）会单独列出来。
+- **内置播放器做不了的原因**：Windows 上 mygo 的 `ui/video/mf_windows.go` 用 IMFMediaEngine 帧服务模式，每帧用 `TransferVideoFrame` 按片源原尺寸（`GetNativeVideoSize`）转成 BGRA 共享纹理，再由 mygo 的渲染器缩放。整条管线没有 ID3D11VideoProcessor，RTX VSR 要在 `VideoProcessorBlt` 之前对处理器调 `VideoProcessorSetStreamExtension`（NVIDIA 的私有 GUID），只能在 mygo 里新建一个视频处理器替掉这一步，改的是 mygo 模块，不在本仓库。macOS 上 AVPlayerLayer 自己画帧，要做 MetalFX 超分得改用 AVPlayerItemVideoOutput 取帧再送 Metal，也是重写渲染。插帧要拿连续的解码帧做光流并改输出帧率，两边的系统播放器都不交出帧，纯 Go 里也没有能实时跑的光流实现。
+- **验证到哪一步**：参数位置和预设有单测；加密流用 ffmpeg 造了 CENC 加密 MP4，经 `media.ExposeProxy` 解密后用 `BuildExternalPlayerArgs` 起 ffprobe 逐帧解，60/60 帧、无报错（直接读加密文件有 9 行解码错误）。没用真红果流走过，没在 RTX 显卡、装了 SVP 或 Anime4K 的机器上看过画面；MSI（RTX 4070）可以去测 RTX 超分预设。
+- **范围**：只接了红果。MyTV 本来就有外部播放；B站和 YouTube 是音视频分轨（YouTube 还是 SABR），人人、抖音没接。启动参数对 macOS 的 .app（IINA、VLC.app）不生效，它们走 `open -a`。
+- **播放栏变挤**：红果播放栏多了「外部播放」和「分屏」两个图标，按宽度预算排在小窗前后；1100 宽的窗口开着选集时，清晰度那一格会先让出来。
+
+## 分屏的已知局限（2026-12-05，#166）
+
+- **两栏是两个模式**：每个模式只有一份状态（`a.hg`、`a.bili`…），副栏就是把一个模式留着不挂起，只画它的播放器和一条控制栏（`internal/app/split.go`）。所以同一个模式开不了两路（两个红果、两个抖音号都不行），也只有两格，没做 3/4 格和「场景」保存。
+- **抖音、TikTok 只能放主栏**：短视频共用 `a.pages`、`a.paused` 和直播间 WebView，有 24 处 `isShortVideo()` 按 `a.mode` 判断。副栏只放红果、B站（点播和直播）、YouTube、人人、影视。主栏是抖音时点「交换主副栏」，抖音会停掉，副栏变空，在主栏选好后点「固定到分屏」放回去，抖音再从原处打开。
+- **副栏只有播放器**：播放暂停、上一集下一集、静音、时间。没有弹幕、进度条拖动、清晰度和倍速；要这些就交换到主栏。快捷键仍只管主栏。副栏不封顶 1080P，两路 4K 硬解没在弱显卡上试过。
+- **音量一份，静音两份**：音量大小两栏共用；主栏的静音就是原来的静音按钮（`a.muted`），副栏的在副栏标题栏，交换时静音跟着内容走。
+- **主栏变窄时**：各模式按 `a.roomSize` 排版（窗口宽乘主栏比例），侧边抽屉在换栏后按新宽度重新决定开不开。主栏窄于约 600 时，抖音顶栏的搜索框会压住左边的品牌字。只用 headless Tester 和假播放器验证了布局、静音、换集、交换和关闭后释放；没在真窗口里同时放过两路 AVPlayer / Media Foundation，Windows 只做了交叉编译和 vet。
+
+## 抖音多账号的已知局限（2026-12-05，#167）
+
+- **每个账号一个 WebView Session**：账号列表存在 `Douyin/accounts.json`，各账号的 cookie 和 localStorage（含 ticket guard 签名密钥）放在各自的 mygo Session 里（`internal/app/dy_accounts.go`）。升级前的那个登录还在默认 Session，资料载入后自动记成第一个账号，不用搬数据。`Douyin/cookies.json` 和 `guard.json` 只镜像当前账号，伴侣同步和 TV 端读到的也是当前账号。
+- **macOS 13 及更早**：mygo 的命名 Session 在这些系统上只存在内存里，App 退出后新加的账号会丢登录，切过去会弹扫码。默认 Session 里的老账号不受影响。只在 macOS 27 上跑过单测和渲染，没在 macOS 13 上实测。
+- **没在真账号上切换过**：切换、添加、移除的界面和状态清理用单测和 headless 渲染验证，没用两个真抖音账号扫码切换过，也没验证切换后点赞、评论这类经页面写入的请求不会让会话失效。Windows 只做了交叉编译和 vet。
+- **切换时丢掉没上报的观看记录**：和退出登录一样，切换时上一个账号还没上报给抖音的观看记录直接丢弃，不会算到下一个账号头上。
+
 ## AI 实时字幕的已知局限（2026-12-04，#132）
 
 - 直播通过首批分段与当时的播放器时钟对齐，之后按分段序号接续。字幕延迟包含分段、转写和翻译时间。用本地 FLV 和 MPEG-TS 直播流验证了出音频，尚未在真实直播间测量字幕与画面的偏差。
@@ -101,7 +124,7 @@
 ### 抖音 MP4 拆轨后的对照结果
 
 - 抖音普通点播在 Windows 上启用独立音轨。只处理 `moov` 在预读头内、恰有一条视频和一条 AAC 音轨的渐进式 MP4。其他视频沿用原播放器。
-- 独立音轨由 mygo/audio 保调变速。Media Foundation 引擎没有保调选项，倍速时音调跟着升（#78）。原先只拆不超过 16 MiB 的文件，压缩块缓存是 8 格的数组，从不淘汰。现在缓存改为最多保留 8 块（16 MiB），按最近读取淘汰，大文件也能拆轨。往回跳到已淘汰的块时重新下载。MSI 上一个 23 MB、60 秒的 H.264/AAC 文件已确认拆轨，声音播放器开了保调，速度为 2.000。SSH 下没有窗口取帧，MF 画面时钟不走，所以还没测到实际出声的音高。红果、B 站、YouTube 和 MyTV 的直链 MP4 仍由 Media Foundation 合轨播放，倍速会变调。
+- 独立音轨由 mygo/audio 保调变速。Media Foundation 引擎没有保调选项，倍速时音调跟着升（#78）。原先只拆不超过 16 MiB 的文件，压缩块缓存是 8 格的数组，从不淘汰。现在缓存改为最多保留 8 块（16 MiB），按最近读取淘汰，大文件也能拆轨。往回跳到已淘汰的块时重新下载。MSI 上一个 23 MB、60 秒的 H.264/AAC 文件已确认拆轨，声音播放器开了保调，速度为 2.000。SSH 下没有窗口取帧，MF 画面时钟不走，所以还没测到实际出声的音高。B 站、YouTube 和 MyTV 的直链 MP4 仍由 Media Foundation 合轨播放，倍速会变调；红果见下方 #223。
 - 环回代理给 MF 的 MP4 把音轨 `trak` 改成等长 `free`。独立音频解码器读同一路由的原始头，两边共用按需读取的 2 MiB 压缩数据块。MSI 上两个读取方若只共享原先的 256 KiB 预读头，9,314,865 字节的素材会产生 18,367,586 字节的上游响应。共用压缩块时是 9,347,633 字节、6 个请求，原播放器是 9,314,865 字节、1 个请求。多出的 32 KiB 来自取消预读请求时已经发出的数据。
 - MSI 交互桌面用合成 540×960、30 fps H.264/AAC 素材交替跑五组。每个模拟 CDN 请求先等 30 毫秒，响应限速 8 MiB/s。从请求到首帧的中位数为 376 → 402 毫秒。切到 2× 后的最长帧间隔中位数为 79 → 34 毫秒，恢复 1× 时为 78 → 36 毫秒。
 - 两次切速、跳转和循环后都测到 WASAPI 有输出。正常播放及两次切速时，两路时钟的最大偏差为 88 毫秒，跳到 14.237 秒并稳定后为 11–13 毫秒。四次寻址解码出首个样本的时间戳领先目标 8–19 毫秒。尚未用报告者的片源、App 按键或音画标记实测。
@@ -116,6 +139,14 @@
 - **对口型用的是分片里画面和声音首个 PTS 之差**（`segmentPTS`），没有用画面闪光加提示音实测过音画同步，只测了两路的播放位置差（±60ms 以内）。
 - **实测都是在 MSI 桌面会话里用探针跑的 `OpenVideoWithOptions` + 每帧 `Sync`**，和 App 的调用一样，但没有在 Windows App 界面里点着 MyTV 播过。非凡资源的 CDN 在 MSI 上 403，经 Mac 转发后测的。
 - **Windows 上 `TestSABRPlaysBeforeTheOpeningAnswerEnds`、`TestSABRProxyFMP4AndSeek` 原本就失败**（改动前的 HEAD 在 MSI 上同样失败），与这次无关。
+
+## Windows 红果倍速保调的已知局限（2026-12-06，#223）
+
+- **红果 DASH（独立音轨，主力路径）已拆**：MF 播 `video-only.m3u8`（只有画面的 fMP4），声音走 `audio.ts?from=i`（音轨解密后按 sidx 子段封成只含 AAC 的 MPEG-TS），由和 MyTV 同一个 `splitDecoder` 解码、mygo/audio 保调变速。原合轨 `stream.m3u8` 不变：开播时画面或首帧声音任一打不开就直接播合轨；播放中声音解码失败、输出设备出错或画面报错，`restoreNative` 从当前位置换回合轨，只试一次。
+- **未加密的红果单文件 MP4** 打开了 `SplitMP4Audio`，复用抖音的 MP4 拆轨：只有 URL 扩展名是 `.mp4`、`moov` 在前、一条视频一条 AAC 的才会拆，其余照旧合轨。真实红果单文件的 URL 形态没核对过。
+- **加密的单文件 CENC fMP4（无独立音轨）没拆**：音画在同一个分片里，要拆得先按 `moof` 分轨重封，代价和风险都大，仍由 MF 合轨播放，倍速会变调。走 Source Reader 兜底播放的流本来就是独立音轨保调。
+- **音画对齐靠时间线推算，没在 Windows 实测**：`audio.ts` 的起点按音轨 sidx 的最早呈现时间减去 elst 偏移算（和合轨时两条轨用的时间线相同），假定 MF 报出的画面位置就是这条时间线。MSI 本次离线（SSH 超时），没在 Windows 上听过声音、测过音画差，也没测切速停顿。只验证了代理输出（单测）、Windows amd64/arm64 测试程序交叉编译和 `go vet`。
+- **复跑步骤**：MSI 上设 `MYDOUYIN_VIDEO_DIAG=1` 打开红果任意一集，日志不应出现 `DASH split video open` / `DASH split audio`；切 2× 听音调，拖进度、暂停、静音、调音量、切集各试一次；让输出设备出错（比如拔掉正在用的 USB 耳机，未验证这样能触发 `audio.Err`）时，应出现 `split sound failed, restoring native playback` 并继续出声。
 
 ## 抖音分享给朋友、红果分类「全部」的已知局限（2026-12-03，#53 #55）
 

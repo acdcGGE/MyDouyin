@@ -39,7 +39,7 @@ func (a *app) rrDownload(rp *rrPlayer) {
 	title := rrFirstNonEmpty(rp.detail.Drama.Title, rp.drama.Title)
 	dst := filepath.Join(dir, fileName("人人", dy.Video{Author: title, ID: rp.drama.ID}))
 	id := "rr-save:" + dst
-	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载中…", Timeout: -1})
+	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("下载中…"), Timeout: -1})
 
 	headers := rrPlayerMergeHeaders(r.svc.MediaHeaders(), pb.Headers)
 	go func() {
@@ -49,15 +49,15 @@ func (a *app) rrDownload(rp *rrPlayer) {
 			if t != shown {
 				shown = t
 				a.post(func() {
-					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: t, Timeout: -1})
+					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl(t), Timeout: -1})
 				})
 			}
 		})
 		a.post(func() {
 			if err != nil {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载失败：" + err.Error()})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("下载失败：" + err.Error())})
 			} else {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "已存到 下载/" + filepath.Base(dst)})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("已存到 下载/" + filepath.Base(dst))})
 			}
 		})
 	}()
@@ -99,7 +99,7 @@ func (a *app) biliDownload(bp *biliPlayer) {
 	}
 	dst := filepath.Join(dir, fileName("B站", dy.Video{Author: author, ID: bp.video.BVID}))
 	id := "bili-save:" + dst
-	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载中…", Timeout: -1})
+	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("下载中…"), Timeout: -1})
 
 	headers := map[string]string{
 		"Referer":    "https://www.bilibili.com/",
@@ -115,15 +115,15 @@ func (a *app) biliDownload(bp *biliPlayer) {
 			if t != shown {
 				shown = t
 				a.post(func() {
-					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: t, Timeout: -1})
+					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl(t), Timeout: -1})
 				})
 			}
 		})
 		a.post(func() {
 			if err != nil {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载失败：" + err.Error()})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("下载失败：" + err.Error())})
 			} else {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "已存到 下载/" + filepath.Base(dst)})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("已存到 下载/" + filepath.Base(dst))})
 			}
 		})
 	}()
@@ -176,7 +176,7 @@ func (a *app) hgDownload(hp *hgPlayer) {
 	if aesKey != nil {
 		label = "下载并解密中…"
 	}
-	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: label, Timeout: -1})
+	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl(label), Timeout: -1})
 
 	go func() {
 		// Download to a temp file first (or to a .part next to dst), then
@@ -188,27 +188,27 @@ func (a *app) hgDownload(hp *hgPlayer) {
 			if t != shown {
 				shown = t
 				a.post(func() {
-					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: t, Timeout: -1})
+					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl(t), Timeout: -1})
 				})
 			}
 		})
 		if err != nil {
 			os.Remove(tmpDst)
 			a.post(func() {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载失败：" + err.Error()})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("下载失败：" + err.Error())})
 			})
 			return
 		}
 		// Optional AES-CTR + moov rebuild for Protected fMP4.
 		if aesKey != nil {
 			a.post(func() {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "解密中…", Timeout: -1})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("解密中…"), Timeout: -1})
 			})
 			raw, rerr := os.ReadFile(tmpDst)
 			if rerr != nil {
 				os.Remove(tmpDst)
 				a.post(func() {
-					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "读取下载文件失败：" + rerr.Error()})
+					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("读取下载文件失败：" + rerr.Error())})
 				})
 				return
 			}
@@ -216,32 +216,32 @@ func (a *app) hgDownload(hp *hgPlayer) {
 			if derr != nil {
 				os.Remove(tmpDst)
 				a.post(func() {
-					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "解密失败：" + derr.Error()})
+					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("解密失败：" + derr.Error())})
 				})
 				return
 			}
 			if werr := os.WriteFile(dst, plain, 0o644); werr != nil {
 				os.Remove(tmpDst)
 				a.post(func() {
-					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "写入失败：" + werr.Error()})
+					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("写入失败：" + werr.Error())})
 				})
 				return
 			}
 			os.Remove(tmpDst)
 			a.post(func() {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "已存到 下载/" + filepath.Base(dst)})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("已存到 下载/" + filepath.Base(dst))})
 			})
 			return
 		}
 		if rerr := os.Rename(tmpDst, dst); rerr != nil {
 			os.Remove(tmpDst)
 			a.post(func() {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "重命名失败：" + rerr.Error()})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("重命名失败：" + rerr.Error())})
 			})
 			return
 		}
 		a.post(func() {
-			a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "已存到 下载/" + filepath.Base(dst)})
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("已存到 下载/" + filepath.Base(dst))})
 		})
 	}()
 }
@@ -266,7 +266,7 @@ func (a *app) acfunDownload(d *acfunApp, dp *acfunPlayer) {
 		author = "AcFun"
 	}
 	id := "acfun-save:" + fileName("AcFun", dy.Video{Author: author, ID: dp.video.ID})
-	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "解析下载地址…", Timeout: -1})
+	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("解析下载地址…"), Timeout: -1})
 
 	// Pick the URL matching dp.quality from the already-cached sources the
 	// player opened with. This keeps the download on the same resolution the
@@ -289,14 +289,14 @@ func (a *app) acfunDownload(d *acfunApp, dp *acfunPlayer) {
 		cancel()
 		if perr != nil {
 			a.post(func() {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载失败：" + perr.Error()})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("下载失败：" + perr.Error())})
 			})
 			return
 		}
 		wantURL = acfunPickSource(play, quality)
 		if strings.TrimSpace(wantURL) == "" {
 			a.post(func() {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "没有可下载的视频地址"})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("没有可下载的视频地址")})
 			})
 			return
 		}
@@ -311,7 +311,7 @@ func (a *app) acfunDownload(d *acfunApp, dp *acfunPlayer) {
 	dst := filepath.Join(dir, strings.TrimSuffix(fileName("AcFun", dy.Video{Author: author, ID: dp.video.ID}), ".mp4")+ext)
 
 	a.post(func() {
-		a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载中…", Timeout: -1})
+		a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("下载中…"), Timeout: -1})
 	})
 	headers := map[string]string{
 		"User-Agent": "Mozilla/5.0",
@@ -329,15 +329,15 @@ func (a *app) acfunDownload(d *acfunApp, dp *acfunPlayer) {
 			if t != shown {
 				shown = t
 				a.post(func() {
-					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: t, Timeout: -1})
+					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl(t), Timeout: -1})
 				})
 			}
 		})
 		a.post(func() {
 			if err != nil {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载失败：" + err.Error()})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("下载失败：" + err.Error())})
 			} else {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "已存到 下载/" + filepath.Base(dst)})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("已存到 下载/" + filepath.Base(dst))})
 			}
 		})
 	}()
@@ -383,17 +383,17 @@ func (a *app) tvDownload(tp *tvPlayer) {
 			out += ".mp4"
 		}
 		if ferr == nil {
-			a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "ffmpeg 下载 HLS 到 MP4…", Timeout: -1})
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("ffmpeg 下载 HLS 到 MP4…"), Timeout: -1})
 			go a.runFFmpegHLS(ffmpegPath, headers, u, out, id)
 			return
 		}
 		// Fallback: download each segment from the playlist and concat via ffmpeg-less join.
-		a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "ffmpeg 未安装，尝试直接下载分段…", Timeout: -1})
+		a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("ffmpeg 未安装，尝试直接下载分段…"), Timeout: -1})
 		go a.downloadHLSSegments(t.svc.MediaClient(), headers, u, playlist, out, id)
 		return
 	}
 
-	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载中…", Timeout: -1})
+	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("下载中…"), Timeout: -1})
 	go func() {
 		shown := ""
 		err := downloadWithHeaders(t.svc.MediaClient(), headers, u, dst, func(done, total int64) {
@@ -401,15 +401,15 @@ func (a *app) tvDownload(tp *tvPlayer) {
 			if t2 != shown {
 				shown = t2
 				a.post(func() {
-					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: t2, Timeout: -1})
+					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl(t2), Timeout: -1})
 				})
 			}
 		})
 		a.post(func() {
 			if err != nil {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载失败：" + err.Error()})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("下载失败：" + err.Error())})
 			} else {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "已存到 下载/" + filepath.Base(dst)})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("已存到 下载/" + filepath.Base(dst))})
 			}
 		})
 	}()
@@ -523,10 +523,10 @@ func (a *app) runFFmpegHLS(ffmpeg string, headers map[string]string, rawURL, out
 			if msg == "" {
 				msg = err.Error()
 			}
-			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：ffmpeg — " + msg})
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl("下载失败：ffmpeg — " + msg)})
 			return
 		}
-		a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "已存到 下载/" + filepath.Base(out)})
+		a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl("已存到 下载/" + filepath.Base(out))})
 	})
 }
 
@@ -539,8 +539,8 @@ func (a *app) downloadHLSSegments(client *http.Client, headers map[string]string
 	base, _ := url.Parse(rawURL)
 
 	type seg struct {
-		url  string
-		ext  string
+		url string
+		ext string
 	}
 	var segs []seg
 	lines := strings.Split(playlist, "\n")
@@ -566,38 +566,38 @@ func (a *app) downloadHLSSegments(client *http.Client, headers map[string]string
 	}
 	if len(segs) == 0 {
 		a.post(func() {
-			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：HLS 播放列表里没有分段"})
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl("下载失败：HLS 播放列表里没有分段")})
 		})
 		return
 	}
 	tmpDir, err := os.MkdirTemp("", "tvbox-hls-*")
 	if err != nil {
 		a.post(func() {
-			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：无法创建临时目录"})
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl("下载失败：无法创建临时目录")})
 		})
 		return
 	}
 	defer os.RemoveAll(tmpDir)
 
 	a.post(func() {
-		a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: fmt.Sprintf("下载分段 0/%d…", len(segs)), Timeout: -1})
+		a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl(fmt.Sprintf("下载分段 0/%d…", len(segs))), Timeout: -1})
 	})
 	for i, s := range segs {
 		dst := filepath.Join(tmpDir, fmt.Sprintf("%06d%s", i, s.ext))
 		if err := downloadWithHeaders(client, headers, s.url, dst, nil); err != nil {
 			a.post(func() {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: fmt.Sprintf("下载失败：分段 %d — %s", i+1, err.Error())})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl(fmt.Sprintf("下载失败：分段 %d — %s", i+1, err.Error()))})
 			})
 			return
 		}
 		a.post(func() {
-			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: fmt.Sprintf("下载分段 %d/%d…", i+1, len(segs)), Timeout: -1})
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl(fmt.Sprintf("下载分段 %d/%d…", i+1, len(segs))), Timeout: -1})
 		})
 	}
 	// Concat.
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		a.post(func() {
-			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：" + err.Error()})
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl("下载失败：" + err.Error())})
 		})
 		return
 	}
@@ -605,7 +605,7 @@ func (a *app) downloadHLSSegments(client *http.Client, headers map[string]string
 	w, err := os.Create(part)
 	if err != nil {
 		a.post(func() {
-			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：" + err.Error()})
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl("下载失败：" + err.Error())})
 		})
 		return
 	}
@@ -616,7 +616,7 @@ func (a *app) downloadHLSSegments(client *http.Client, headers map[string]string
 			w.Close()
 			os.Remove(part)
 			a.post(func() {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：读取分段"})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl("下载失败：读取分段")})
 			})
 			return
 		}
@@ -624,7 +624,7 @@ func (a *app) downloadHLSSegments(client *http.Client, headers map[string]string
 			w.Close()
 			os.Remove(part)
 			a.post(func() {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：写入"})
+				a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl("下载失败：写入")})
 			})
 			return
 		}
@@ -632,17 +632,17 @@ func (a *app) downloadHLSSegments(client *http.Client, headers map[string]string
 	if err := w.Close(); err != nil {
 		os.Remove(part)
 		a.post(func() {
-			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：" + err.Error()})
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl("下载失败：" + err.Error())})
 		})
 		return
 	}
 	if err := os.Rename(part, out); err != nil {
 		a.post(func() {
-			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "下载失败：" + err.Error()})
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl("下载失败：" + err.Error())})
 		})
 		return
 	}
 	a.post(func() {
-		a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: "已存到 下载/" + filepath.Base(out)})
+		a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl("已存到 下载/" + filepath.Base(out))})
 	})
 }

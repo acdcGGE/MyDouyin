@@ -392,13 +392,16 @@ func TestInstallCompanion(t *testing.T) {
 	engine := filepath.Join(profile, "engine")
 	writeFile(t, filepath.Join(engine, "stale.txt"), "old")
 
-	src := filepath.Join(t.TempDir(), "engine.zip")
-	os.WriteFile(src, buildZip(t, map[string]string{
-		"companion-v1/companion-service.jar":  "JAR",
+	jar1, jar2 := engineTestJar(t, "old class"), engineTestJar(t, "new class")
+	src := filepath.Join(t.TempDir(), "本地引擎 安装包.zip")
+	if err := os.WriteFile(src, buildZip(t, map[string]string{
+		"companion-v1/companion-service.jar":  jar1,
 		"companion-v1/lib-unidbg/libx.so":     "so",
 		"companion-v1/pyshell/run.py":         "py",
 		"companion-v1/bcprov-jdk18on-1.0.jar": "bc",
-	}), 0o644)
+	}), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	st, err := c.InstallCompanion(ctx, src, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -406,14 +409,14 @@ func TestInstallCompanion(t *testing.T) {
 	if !st.Installed || st.EngineDir != engine || !st.HasUnidbg || !st.HasPyShell {
 		t.Fatalf("local install = %+v", st)
 	}
-	if b, _ := os.ReadFile(filepath.Join(engine, companionJar)); string(b) != "JAR" {
-		t.Fatalf("jar should land at the engine root, got %q", b)
+	if b, _ := os.ReadFile(filepath.Join(engine, companionJar)); string(b) != jar1 {
+		t.Fatal("the imported JAR did not land at the engine root")
 	}
 	if _, err := os.Stat(filepath.Join(engine, "stale.txt")); !os.IsNotExist(err) {
 		t.Fatal("install should replace the old engine dir")
 	}
 
-	flat := buildZip(t, map[string]string{"companion-service.jar": "JAR2", "README": "r"})
+	flat := buildZip(t, map[string]string{companionJar: jar2, "README": "r"})
 	dl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(flat)))
 		w.Write(flat)
@@ -426,29 +429,89 @@ func TestInstallCompanion(t *testing.T) {
 	if lastDone != int64(len(flat)) || lastTotal != int64(len(flat)) {
 		t.Fatalf("progress %d/%d, want %d", lastDone, lastTotal, len(flat))
 	}
-	if b, _ := os.ReadFile(filepath.Join(engine, companionJar)); string(b) != "JAR2" {
-		t.Fatalf("http install jar = %q", b)
+	if b, _ := os.ReadFile(filepath.Join(engine, companionJar)); string(b) != jar2 {
+		t.Fatal("the downloaded JAR did not replace the old JAR")
 	}
 
-	for name, files := range map[string]map[string]string{
-		"zipslip":  {"companion-service.jar": "x", "../evil.txt": "pwned"},
-		"absolute": {"companion-service.jar": "x", "/abs.txt": "pwned"},
-		"no jar":   {"README": "r"},
+	for _, tc := range []struct {
+		name, message string
+		files         map[string]string
+	}{
+		{"traversal", "非法路径", map[string]string{companionJar: jar2, "../outside.txt": "data"}},
+		{"absolute", "非法路径", map[string]string{companionJar: jar2, "/abs.txt": "data"}},
+		{"no jar", "安装包里没有", map[string]string{"README": "data"}},
+		{"invalid jar", "不是有效的 JAR", map[string]string{companionJar: "bad jar"}},
+		{"no main class", "缺少启动类", map[string]string{companionJar: string(buildZip(t, map[string]string{"META-INF/MANIFEST.MF": "Manifest-Version: 1.0\nMain-Class: Missing\n\n"}))}},
+		{"invalid java", "无法在", map[string]string{companionJar: jar2, "jre/bin/java.exe": "bad runtime"}},
 	} {
-		bad := filepath.Join(t.TempDir(), "bad.zip")
-		os.WriteFile(bad, buildZip(t, files), 0o644)
-		if _, err := c.InstallCompanion(ctx, bad, nil); err == nil {
-			t.Fatalf("%s archive should be rejected", name)
-		}
-		if _, err := os.Stat(filepath.Join(profile, "evil.txt")); !os.IsNotExist(err) {
-			t.Fatalf("%s wrote outside the engine dir", name)
-		}
-		if b, _ := os.ReadFile(filepath.Join(engine, companionJar)); string(b) != "JAR2" {
-			t.Fatalf("%s should leave the installed engine alone, jar = %q", name, b)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			bad := writeFile(t, filepath.Join(t.TempDir(), "bad.zip"), string(buildZip(t, tc.files)))
+			if _, err := c.InstallCompanion(ctx, bad, nil); err == nil || !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("import error = %v, want %q", err, tc.message)
+			}
+			if _, err := os.Stat(filepath.Join(profile, "outside.txt")); !os.IsNotExist(err) {
+				t.Fatal("import wrote outside the engine dir")
+			}
+			if b, _ := os.ReadFile(filepath.Join(engine, companionJar)); string(b) != jar2 {
+				t.Fatal("a rejected import changed the installed engine")
+			}
+		})
 	}
 	if _, err := newCompanionClient(t, Config{}).InstallCompanion(ctx, src, nil); err == nil {
 		t.Fatal("install without a target dir should fail")
+	}
+}
+
+func TestImportCompanionUsesDetectedDirectory(t *testing.T) {
+	c := newCompanionClient(t, Config{ProfileDir: t.TempDir()})
+	root := t.TempDir()
+	envDir, customDir := filepath.Join(root, "env-engine"), filepath.Join(root, "custom-engine")
+	t.Setenv(companionEnvDir, envDir)
+	jar := engineTestJar(t, "local class")
+	src := writeFile(t, filepath.Join(t.TempDir(), "local.zip"), string(buildZip(t, map[string]string{companionJar: jar})))
+	for _, dir := range []string{envDir, customDir} {
+		st := c.CompanionStatus()
+		if dir == customDir {
+			st = c.ConfigureCompanion(dir, "", "")
+		}
+		if st.EngineDir != dir {
+			t.Fatalf("detected engine dir = %q, want %q", st.EngineDir, dir)
+		}
+		installed, err := c.InstallCompanion(context.Background(), src, nil)
+		if err != nil || !installed.Installed || installed.EngineDir != dir {
+			t.Fatalf("import at %q = %+v, %v", dir, installed, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(dir, companionJar)); err != nil || string(b) != jar {
+			t.Fatalf("JAR was not installed at %q: %v", dir, err)
+		}
+	}
+}
+
+func TestParseEnginePackage(t *testing.T) {
+	t.Parallel()
+	const goodURL = "https://engine.example/客户端下载.zip?mirror=1"
+	goodSum := strings.Repeat("ab", sha256.Size)
+	for _, tc := range []struct {
+		name, platform, address, hash, message string
+	}{
+		{"match", "darwin-arm64", goodURL, goodSum, ""},
+		{"other platform", "darwin-amd64", goodURL, goodSum, "暂时没有"},
+		{"no host", "darwin-arm64", "https:///engine.zip", goodSum, "下载地址无效"},
+		{"credentials", "darwin-arm64", "https://user@engine.example/file.zip", goodSum, "下载地址无效"},
+		{"local scheme", "darwin-arm64", "file:///engine.zip", goodSum, "下载地址无效"},
+		{"non-hex checksum", "darwin-arm64", goodURL, strings.Repeat("zz", sha256.Size), "校验值无效"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := fmt.Sprintf(`{"packages":{"darwin-arm64":{"url":%q,"sha256":%q},"windows-amd64":{"url":"https://engine.example/windows.zip","sha256":%q}}}`, tc.address, tc.hash, goodSum)
+			p, err := parseEnginePackage([]byte(manifest), tc.platform)
+			if tc.message == "" {
+				if err != nil || p.URL != goodURL || p.SHA256 != goodSum {
+					t.Fatalf("package = %+v, %v", p, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("error = %v, want %q", err, tc.message)
+			}
+		})
 	}
 }
 
@@ -458,7 +521,8 @@ func TestInstallOfficialEngine(t *testing.T) {
 	c := newCompanionClient(t, Config{ProfileDir: profile})
 	engine := filepath.Join(profile, "engine")
 
-	pkg := buildZip(t, map[string]string{"companion-service.jar": "OFFICIAL", "jre/bin/java": "j"})
+	jar := engineTestJar(t, "official class")
+	pkg := buildZip(t, map[string]string{companionJar: jar})
 	good := sha256.Sum256(pkg)
 	sum := hex.EncodeToString(good[:])
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -474,19 +538,22 @@ func TestInstallOfficialEngine(t *testing.T) {
 	engineManifestURL = srv.URL + "/tvbox-engine.json"
 	defer func() { engineManifestURL = old }()
 
+	if u, err := c.CompanionDownloadURL(ctx); err != nil || u != srv.URL+"/engine.zip" {
+		t.Fatalf("independent download = %q, %v", u, err)
+	}
 	if _, err := c.InstallCompanion(ctx, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(engine, companionJar)); string(b) != "OFFICIAL" {
-		t.Fatalf("official install jar = %q", b)
+	if b, _ := os.ReadFile(filepath.Join(engine, companionJar)); string(b) != jar {
+		t.Fatal("official package JAR was not installed")
 	}
 
 	sum = strings.Repeat("0", 64)
 	if _, err := c.InstallCompanion(ctx, "", nil); err == nil || !strings.Contains(err.Error(), "不完整") {
 		t.Fatalf("checksum mismatch err = %v", err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(engine, companionJar)); string(b) != "OFFICIAL" {
-		t.Fatalf("a bad download should leave the installed engine alone, jar = %q", b)
+	if b, _ := os.ReadFile(filepath.Join(engine, companionJar)); string(b) != jar {
+		t.Fatal("a bad download changed the installed engine")
 	}
 }
 
@@ -708,6 +775,14 @@ func TestCompanionLaunchFailures(t *testing.T) {
 	if time.Since(start) > 5*time.Second {
 		t.Fatalf("hung process was not stopped promptly: %v", time.Since(start))
 	}
+}
+
+func engineTestJar(t *testing.T, main string) string {
+	t.Helper()
+	return string(buildZip(t, map[string]string{
+		"META-INF/MANIFEST.MF": "Manifest-Version: 1.0\r\nMain-Class: example.Main\r\n\r\n",
+		"example/Main.class":   main,
+	}))
 }
 
 func buildZip(t *testing.T, files map[string]string) []byte {

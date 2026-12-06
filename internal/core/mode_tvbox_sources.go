@@ -226,7 +226,7 @@ func (t *tvboxMode) playLive(ctx context.Context, scope *PlayScope, req PlayRequ
 	line := start
 	for i := range ch.URLs {
 		line = (start + i) % len(ch.URLs)
-		u, err = scope.Stream(ctx, ch.URLs[line], media.StreamOptions{Headers: ch.Headers, Client: t.svc.MediaClient()}, false)
+		u, err = scope.Stream(ctx, ch.URLs[line], media.StreamOptions{Headers: ch.Headers, Client: t.svc.LiveMediaClient()}, false)
 		if err == nil || ctx.Err() != nil {
 			break
 		}

@@ -197,6 +197,16 @@ class ContractJsonTest {
         assertFalse(script.contains("eval("))
     }
 
+    /** Android 5.1's stock WebView cannot parse those async scripts: it is turned away up front (#221). */
+    @Test
+    fun aWebViewBeforeChrome66IsTooOldForTheCoreScripts() {
+        val stock51 = "Mozilla/5.0 (Linux; Android 5.1.1; MiBOX3 Build/LMY47V; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/39.0.0.0 Safari/537.36"
+        val updated = "Mozilla/5.0 (Linux; Android 12; sdk_google_atv64_arm64 Build/STTE.230319.008; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/95.0.4638.74 Mobile Safari/537.36"
+        assertTrue(NativeReverseBridge.chromeMajor(stock51)!! < NativeReverseBridge.MIN_WEBVIEW_CHROME)
+        assertTrue(NativeReverseBridge.chromeMajor(updated)!! >= NativeReverseBridge.MIN_WEBVIEW_CHROME)
+        assertEquals(null, NativeReverseBridge.chromeMajor("Dalvik/2.1.0 (Linux; U; Android 5.1.1)"))
+    }
+
     @Test
     fun unknownFieldsAndMissingOptionalsAreTolerated() {
         val card = CoreJson.decodeFromString(MediaCard.serializer(), """{"source":"hongguo","id":"d1","aspect":"9:16","coverFormat":"heic","newField":42}""")

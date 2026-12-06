@@ -1,13 +1,16 @@
 package tvbox
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"syscall"
@@ -18,6 +21,35 @@ import (
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestOpenListBrowseReadsAllPagesInNaturalOrder(t *testing.T) {
+	t.Parallel()
+	// This server returns one entry per page regardless of the requested size.
+	names := []string{"Ep11.mp4", "Ep10.mp4", "Ep9.mp4", "Ep8.mp4", "Ep7.mp4", "Ep6.mp4", "Ep5.mp4", "Ep4.mp4", "Ep3.mp4", "Ep2.mp4", "Ep1.MP4", "Ep1.srt"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Page int }
+		if r.URL.Path != "/api/fs/list" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Page < 1 || req.Page > len(names) {
+			http.Error(w, "unexpected list request", http.StatusBadRequest)
+			return
+		}
+		fmt.Fprintf(w, `{"code":200,"data":{"total":%d,"content":[{"name":%q}]}}`, len(names), names[req.Page-1])
+	}))
+	defer srv.Close()
+	lib := RemoteLibrary{Kind: RemoteOpenList, BaseURL: srv.URL}
+	entries, err := newTestClient().BrowseRemote(context.Background(), lib, "/series")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, entry := range entries {
+		got = append(got, entry.Name)
+	}
+	want := slices.Clone(names[:len(names)-1])
+	slices.Reverse(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("directory videos = %v, want %v", got, want)
+	}
+}
 
 func TestRemoteLibraryScheme(t *testing.T) {
 	t.Parallel()

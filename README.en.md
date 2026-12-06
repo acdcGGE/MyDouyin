@@ -28,7 +28,7 @@
 
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/mydouyin)
 
-**[Download Latest Release](https://github.com/margbug01/MyDouyin/releases/latest)** · [What It Is](#what-is-mydouyin) · [Comparison](#why-use-mydouyin-instead-of-web-electron-or-android-emulators) · [Douyin](#mydouyin-mode-orbit-native-playback-live-rooms-and-comments) · [Hongguo](#myhongguo-mode-desktop-short-dramas-and-animated-dramas-without-login) · [TikTok](#mytiktok-mode-for-you-multilingual-subtitles-live-rooms-and-overseas-proxy) · [bilibili](#mybili-mode-videos-anime-segmented-danmaku-live-rooms-and-qr-sign-in) · [YouTube](#myyoutube-mode-pure-go-sabr-playback-bilingual-subtitles-and-one-click-oauth) · [Renren Video](#myrenren-mode-global-tv-series-movies-danmaku-and-native-resume) · [MyTV](#mytv-mode-tvbox-subscriptions-network-drives-live-tv-and-casting) · [Benchmarks](#measured-performance-and-resource-usage) · [Install](#installation-and-updates) · [FAQ](#faq)
+**[Download Latest Release](https://github.com/margbug01/MyDouyin/releases/latest)** · [What It Is](#what-is-mydouyin) · [Comparison](#why-use-mydouyin-instead-of-web-electron-or-android-emulators) · [Douyin](#mydouyin-mode-orbit-native-playback-live-rooms-and-comments) · [Hongguo](#myhongguo-mode-desktop-short-dramas-and-animated-dramas-without-login) · [TikTok](#mytiktok-mode-for-you-multilingual-subtitles-live-rooms-and-overseas-proxy) · [bilibili](#mybili-mode-videos-anime-segmented-danmaku-live-rooms-and-qr-sign-in) · [YouTube](#myyoutube-mode-pure-go-sabr-playback-bilingual-subtitles-and-one-click-oauth) · [Renren Video](#myrenren-mode-global-tv-series-movies-danmaku-and-native-resume) · [MyTV](#mytv-mode-tvbox-subscriptions-network-drives-live-tv-and-casting) · [Benchmarks](#measured-performance-and-resource-usage) · [Install](#installation-and-updates) · [Roadmap](ROADMAP.md) · [FAQ](#faq)
 
 <br>
 
@@ -266,6 +266,10 @@ go test ./...
 - **Windows (PowerShell 7)**: Run `./scripts/build-windows.ps1`, which also prunes old `build.noindex/release-*` directories automatically.
 
 ## FAQ
+
+### Can I use MyDouyin in English?
+
+Yes. Open **Settings** (the gear at the top right of the window) and pick **English** under **Language · 界面语言** at the top of its side list. The whole window switches at once: sidebar, tabs, every settings page, player controls, menus, and messages. Your choice is kept for the next launch. Videos, titles, comments, and names stay as their authors wrote them.
 
 ### Is there a desktop client for Hongguo Short Dramas without using an Android emulator?
 

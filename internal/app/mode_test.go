@@ -15,8 +15,12 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/bili"
 	"douyin/internal/dy"
 	"douyin/internal/hg"
+	"douyin/internal/rr"
+	"douyin/internal/tvbox"
+	"douyin/internal/yt"
 )
 
 type fakeHGService struct {
@@ -502,5 +506,145 @@ func TestModeLogosTransparentCorners(t *testing.T) {
 				t.Fatalf("%s corner (%d,%d) alpha = %d, want 0 (transparent rounded corner)", asset.name, pt[0], pt[1], alpha)
 			}
 		}
+	}
+}
+
+// allModesApp is an app on 抖音 whose other modes open on stubs.
+func allModesApp(t *testing.T) (*app, *ui.Tester) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir()) // tiktok.New reads TikTok/cookies.json under it
+	a := withRoots(&app{
+		pages:          []*page{stub("推荐", 1)},
+		posted:         make(chan func(), 256),
+		hgDirect:       true,
+		newHGService:   func(hg.Config) (hg.Service, error) { return &fakeHGService{}, nil },
+		newBiliService: func(bili.Config) bili.Service { return &stubBiliService{} },
+		newYTService:   func(yt.Config) yt.Service { return &stubYTService{} },
+		newRRService:   func(rr.Config) rr.Service { return &stubRRService{} },
+		newTVService:   func(tvbox.Config) tvbox.Service { return &fakeTVService{} },
+	})
+	tt := newTester(a)
+	tt.Frame()
+	return a, tt
+}
+
+// 循环切换模式 (#194) goes round the modes in the brand menu's order, from
+// any page, and past the one 分屏 plays beside the main pane.
+func TestCycleModeKey(t *testing.T) {
+	a, tt := allModesApp(t)
+	var got []appMode
+	for range modeCount {
+		tt.Key(0, ui.KeyM)
+		tt.Frame()
+		got = append(got, a.mode)
+	}
+	if want := append(modeLayout{}.ordered()[1:], modeDouyin); !slices.Equal(got, want) {
+		t.Fatalf("M went %v, want %v", got, want)
+	}
+
+	a.split.on, a.split.side = true, modeHongguo
+	a.cycleMode()
+	if a.mode != modeTikTok {
+		t.Fatalf("with 红果 beside, from 抖音 to %v; want TikTok", a.mode)
+	}
+}
+
+// The modes' order and the ones hidden (#197) load from the settings, a
+// damaged list as far as it reads, and go into a backup and out of it.
+func TestModeLayoutSettings(t *testing.T) {
+	t.Parallel()
+	if s := settingsApp(t, `{}`).current(); s.ModeOrder != nil || s.HiddenModes != nil {
+		t.Fatalf("a first launch saves order %q hidden %q", s.ModeOrder, s.HiddenModes)
+	}
+	a := settingsApp(t, `{"modeOrder":["youtube","douyin","bogus","youtube"],
+		"hiddenModes":["douyin","hongguo","tiktok","bilibili","youtube","renren","tvbox","acfun"]}`)
+	if got, want := a.modes.ordered(), []appMode{modeYouTube, modeDouyin, modeHongguo, modeTikTok, modeBili, modeRenren, modeTVBox, modeAcfun}; !slices.Equal(got, want) {
+		t.Fatalf("order %v, want %v", got, want)
+	}
+	if got := a.modes.shown(); !slices.Equal(got, []appMode{modeYouTube}) {
+		t.Fatalf("with every mode hidden the lists show %v, want the first", got)
+	}
+	s := a.current()
+	if !slices.Equal(s.ModeOrder, []string{"youtube", "douyin", "hongguo", "tiktok", "bilibili", "renren", "tvbox", "acfun"}) ||
+		!slices.Equal(s.HiddenModes, []string{"douyin", "hongguo", "tiktok", "bilibili", "renren", "tvbox", "acfun"}) {
+		t.Fatalf("saved order %q hidden %q", s.ModeOrder, s.HiddenModes)
+	}
+
+	data, err := a.settingsBackupJSON(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := settingsApp(t, `{"edgeDockOff":true}`)
+	if _, err := to.restoreSettings(data); err != nil {
+		t.Fatal(err)
+	}
+	if to.modes != a.modes || to.dockOff {
+		t.Fatalf("restored order %v shown %v dock off %v", to.modes.ordered(), to.modes.shown(), to.dockOff)
+	}
+
+	a.modes.move(modeYouTube, 1)
+	a.modes.move(modeYouTube, 1)
+	a.modes.move(modeYouTube, 1)
+	a.modes.move(modeYouTube, 1)
+	if got := a.modes.ordered(); !slices.Equal(got, modeLayout{}.ordered()) {
+		t.Fatalf("YouTube moved down four: %v", got)
+	}
+	if order, _ := a.modes.names(); order != nil {
+		t.Fatalf("back in appMode's order the settings keep %q", order)
+	}
+}
+
+// The brand menu and 循环切换模式 (#197) list the modes in the order set,
+// without the hidden ones.
+func TestModeListsFollowLayout(t *testing.T) {
+	a, tt := allModesApp(t)
+	a.modes.move(modeHongguo, -1)
+	for _, m := range []appMode{modeTikTok, modeBili, modeYouTube, modeRenren, modeTVBox, modeAcfun} {
+		a.modes.hide(m, true)
+	}
+	if err := tt.Click("切换模式"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	hgItem, okHG := tt.Find("切换到 MyHongguo")
+	dyItem, okDY := tt.Find("切换到 MyDouyin")
+	if _, bili := tt.Find("切换到 MyBili"); !okHG || !okDY || bili || hgItem.Y >= dyItem.Y {
+		t.Fatalf("menu: 红果 %v at %v, 抖音 %v at %v, B站 listed %v", okHG, hgItem.Y, okDY, dyItem.Y, bili)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	var got []appMode
+	for range 3 {
+		tt.Key(0, ui.KeyM)
+		tt.Frame()
+		got = append(got, a.mode)
+	}
+	if want := []appMode{modeHongguo, modeDouyin, modeHongguo}; !slices.Equal(got, want) {
+		t.Fatalf("M went %v, want %v", got, want)
+	}
+}
+
+// 设置 → 模式 (#197) moves a mode up, and keeps the last one shown.
+func TestModeSettingsPage(t *testing.T) {
+	t.Parallel()
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	tt := newTester(a)
+	for _, m := range []appMode{modeTikTok, modeBili, modeYouTube, modeRenren, modeTVBox, modeAcfun} {
+		a.modes.hide(m, true)
+	}
+	a.openSettings(settingsModes)
+	tt.Frame()
+	for _, label := range []string{"MyHongguo 上移", "显示 MyHongguo", "显示 MyDouyin"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		tt.Frame()
+	}
+	if got := a.modes.ordered()[0]; got != modeHongguo {
+		t.Fatalf("上移 left %v first", got)
+	}
+	if got := a.modes.shown(); !slices.Equal(got, []appMode{modeDouyin}) {
+		t.Fatalf("after hiding 红果 and then 抖音, the last shown, the lists show %v; want 抖音 kept", got)
 	}
 }

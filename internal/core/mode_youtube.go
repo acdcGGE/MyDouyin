@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -378,6 +379,14 @@ func (m *ytMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 	}
 	if ws.PlayabilityErr != "" {
 		if ws.NeedSignIn {
+			reason := strings.ToLower(ws.PlayabilityErr)
+			if strings.Contains(reason, "bot") || strings.Contains(reason, "机器人") || strings.Contains(reason, "機器人") {
+				return PlaySession{}, &Error{Status: http.StatusForbidden, Code: "youtube_verification", Action: ActionProxy,
+					Message: "YouTube 要求验证当前网络。请换一个代理节点后重试，重复扫码登录无法完成此验证。"}
+			}
+			if m.svc.HasSession() {
+				return PlaySession{}, ErrUnsupported("YouTube 网页播放器限制了此视频：" + ws.PlayabilityErr)
+			}
 			return PlaySession{}, ErrNeedLogin("YouTube 提示：" + ws.PlayabilityErr)
 		}
 		return PlaySession{}, ErrUnsupported("YouTube 提示：" + ws.PlayabilityErr)
@@ -653,8 +662,8 @@ func (m *ytMode) QRStart(ctx context.Context) (QRStart, error) {
 	m.mu.Unlock()
 	return QRStart{
 		SessionID: sid, QRURL: code.ActivateURL, UserCode: code.UserCode, VerificationURL: code.VerificationURL,
-		ExpiresInSec: code.ExpiresIn,
-		Hint:         "用手机扫码，或在手机/电脑上打开 " + code.VerificationURL + " 输入代码 " + code.UserCode,
+		ExpiresInSec: code.ExpiresIn, PollIntervalSec: code.Interval,
+		Hint: "用手机扫码，或在手机/电脑上打开 " + code.VerificationURL + " 输入代码 " + code.UserCode,
 	}, nil
 }
 
@@ -677,6 +686,8 @@ func (m *ytMode) QRPoll(ctx context.Context, sid string) (QRPoll, error) {
 		delete(m.devCodes, sid)
 		m.mu.Unlock()
 		return QRPoll{Status: QRConfirmed, Account: r.Account.Name, Message: r.Message}, nil
+	case yt.DeviceAuthSlowDown:
+		return QRPoll{Status: QRWaiting, Message: r.Message, SlowDown: true}, nil
 	case yt.DeviceAuthExpired:
 		return QRPoll{Status: QRExpired, Message: r.Message}, nil
 	case yt.DeviceAuthDenied:

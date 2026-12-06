@@ -450,16 +450,14 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key, _ := hex.DecodeString(d.Key)
-	conn, err := websocket.Accept(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer conn.CloseNow()
+	// Register before Accept: the TV counts itself online once the upgrade
+	// answers, so a Handoff from then on must find this stream.
 	ch := make(chan Event, 16)
 	s.mu.Lock()
-	// The device may have been forgotten or paired again during the upgrade.
+	// The device may have been forgotten or paired again since verify.
 	if current, ok := s.state.Devices[d.ID]; !ok || current.Key != d.Key {
 		s.mu.Unlock()
+		http.Error(w, errUnpaired.Error(), http.StatusUnauthorized)
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
@@ -477,6 +475,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Unlock()
 	}()
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
 	ctx = conn.CloseRead(ctx)
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()

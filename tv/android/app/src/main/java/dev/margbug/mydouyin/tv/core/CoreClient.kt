@@ -102,15 +102,15 @@ class CoreClient(
 
     // --- search ---
 
-    suspend fun search(query: String, mode: Mode? = null, cursor: String = ""): SearchResponse =
+    suspend fun search(query: String, mode: Mode?, cursor: String = ""): SearchResponse =
         get(
             v1("search").addQueryParameter("q", query)
                 .addQueryParameter("mode", mode?.id ?: "all")
                 .addQueryParameter("cursor", cursor),
         )
 
-    suspend fun suggest(query: String, mode: Mode? = null): SuggestResponse =
-        get(v1("search", "suggest").addQueryParameter("q", query).addQueryParameter("mode", mode?.id ?: "all"))
+    suspend fun suggest(query: String, mode: Mode): SuggestResponse =
+        get(v1("search", "suggest").addQueryParameter("q", query).addQueryParameter("mode", mode.id))
 
     /** Deletes one recent query, or all of them when [query] is empty. */
     suspend fun deleteRecent(query: String = "") {

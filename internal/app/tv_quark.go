@@ -358,11 +358,11 @@ func (a *app) tvPanLoginOverlay(c *ui.Context, t *tvApp) {
 			}
 			ui.Box(c).Grow(1)
 			if t.panErr != "" {
-				ui.Text(c, t.panErr).FontSize(12).TextColor(pal.accent).SingleLine()
+				ui.Text(c, tl(t.panErr)).FontSize(12).TextColor(pal.accent).SingleLine()
 			} else if cur.domain == "" {
-				ui.Text(c, "支持移动/迅雷/123/天翼及网盘排序").FontSize(12).TextColor(pal.muted).SingleLine()
+				ui.Text(c, tl("支持移动/迅雷/123/天翼及网盘排序")).FontSize(12).TextColor(pal.muted).SingleLine()
 			} else {
-				ui.Text(c, "登录成功后自动写入 Cookie").FontSize(12).TextColor(pal.muted).SingleLine()
+				ui.Text(c, tl("登录成功后自动写入 Cookie")).FontSize(12).TextColor(pal.muted).SingleLine()
 			}
 			if cur.domain != "" {
 				if a.rrPill(c, "tv-pan-relogin", "切换账号", false) && !t.panSaving {

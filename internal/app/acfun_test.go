@@ -249,7 +249,7 @@ func TestAcfunLoginFlow(t *testing.T) {
 		posted:       make(chan func(), 64),
 		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
 		volume:       1,
-		speed:        1,
+		speeds:       [modeCount]float64{modeAcfun: 1},
 		mode:         modeAcfun,
 	})
 	d := &acfunApp{svc: svc}
@@ -327,7 +327,7 @@ func TestAcfunDownload(t *testing.T) {
 		posted:       make(chan func(), 64),
 		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
 		volume:       1,
-		speed:        1,
+		speeds:       [modeCount]float64{modeAcfun: 1},
 		mode:         modeAcfun,
 	})
 	d := &acfunApp{svc: svc}
@@ -358,7 +358,7 @@ func TestAcfunAuthorClick(t *testing.T) {
 		posted:       make(chan func(), 64),
 		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
 		volume:       1,
-		speed:        1,
+		speeds:       [modeCount]float64{modeAcfun: 1},
 		mode:         modeAcfun,
 		openAcfunStream: func(_ context.Context, rawURL string, opts media.StreamOptions, _, _ bool) (players, error) {
 			return players{vp: &fakeHGVideoPlayer{url: rawURL, opts: opts, dur: 2 * time.Minute, volume: 1, speed: 1}}, nil
@@ -395,7 +395,7 @@ func TestAcfunModeViewFlow(t *testing.T) {
 		posted:       make(chan func(), 64),
 		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
 		volume:       1,
-		speed:        1,
+		speeds:       [modeCount]float64{modeAcfun: 1},
 		mode:         modeAcfun,
 		openAcfunStream: func(_ context.Context, rawURL string, opts media.StreamOptions, _, _ bool) (players, error) {
 			return players{vp: &fakeHGVideoPlayer{url: rawURL, opts: opts, dur: 2 * time.Minute, volume: 1, speed: 1}}, nil

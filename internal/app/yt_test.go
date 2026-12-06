@@ -379,7 +379,6 @@ func TestYTModeSwitchLazyInitAndPersistence(t *testing.T) {
 		posted:       make(chan func(), 64),
 		settingsFile: settingsPath,
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service {
 			initCalls++
 			return svc
@@ -456,7 +455,7 @@ func TestYTDisplayRejectsHDRAndResumesWithSDR(t *testing.T) {
 			}
 			a := withRoots(&app{
 				pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 128),
-				settingsFile: filepath.Join(t.TempDir(), "settings.json"), volume: 1, speed: 1,
+				settingsFile: filepath.Join(t.TempDir(), "settings.json"), volume: 1,
 				newYTService: func(yt.Config) yt.Service { return svc },
 				prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 					return ws.ServerABRURL, nil, nil
@@ -568,7 +567,6 @@ func TestYTDirectVideoURLOpensSABRPlayerWithSubtitlesAndChapters(t *testing.T) {
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(dir, "settings.json"),
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
 		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return strings.Replace(ws.ServerABRURL, "rawN", "solvedN", 1), []byte("po-token-bytes"), nil
@@ -927,7 +925,6 @@ func TestYTWatchBelowStageScrollAndStageHeight(t *testing.T) {
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(dir, "settings.json"),
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
 		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return ws.ServerABRURL, []byte("po"), nil
@@ -950,17 +947,17 @@ func TestYTWatchBelowStageScrollAndStageHeight(t *testing.T) {
 	})
 	tt.Frame()
 
-	// Collapsed state: click the description, as B 站's, to expand.
+	// Collapsed state: 展开 under the description, as B 站's, expands it.
 	if a.yt.player.descOpen {
 		t.Fatal("expected description collapsed initially")
 	}
-	if err := tt.Click("简介"); err != nil {
-		t.Fatalf("click 简介: %v", err)
+	if err := tt.Click("展开"); err != nil {
+		t.Fatalf("click 展开: %v", err)
 	}
 	tt.Frame()
 
 	if !a.yt.player.descOpen {
-		t.Fatal("expected description expanded after clicking 简介")
+		t.Fatal("expected description expanded after clicking 展开")
 	}
 
 	subRect, ok := tt.Find("简介")
@@ -991,15 +988,15 @@ func TestYTWatchBelowStageScrollAndStageHeight(t *testing.T) {
 	}
 	t.Logf("below-stage verified: subRect.Y=%.1f scrollY=%.1f scrollMaxY=%.1f", subRect.Y, a.yt.player.belowScroll.Y, a.yt.player.belowScroll.MaxY)
 
-	// Scroll back to top and collapse by clicking the description again.
-	a.yt.player.belowScroll.Y = 0
+	// 收起 at the description's end folds it.
+	a.yt.player.belowScroll.Y = a.yt.player.belowScroll.MaxY
 	tt.Frame()
-	if err := tt.Click("简介"); err != nil {
-		t.Fatalf("click 简介: %v", err)
+	if err := tt.Click("收起"); err != nil {
+		t.Fatalf("click 收起: %v", err)
 	}
 	tt.Frame()
 	if a.yt.player.descOpen {
-		t.Fatal("expected description collapsed after clicking 简介 again")
+		t.Fatal("expected description collapsed after clicking 收起")
 	}
 }
 
@@ -1026,7 +1023,6 @@ func TestYTProgressBarClickSeeks(t *testing.T) {
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
 		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return ws.ServerABRURL, nil, nil
@@ -1108,7 +1104,6 @@ func TestYTSignInRefusalOffersVerify(t *testing.T) {
 				posted:       make(chan func(), 128),
 				settingsFile: filepath.Join(t.TempDir(), "settings.json"),
 				volume:       1,
-				speed:        1,
 				newYTService: func(yt.Config) yt.Service { return svc },
 			})
 			tt := newTester(a)
@@ -1145,7 +1140,6 @@ func TestYTSeekShowsSpinnerUntilVideoPlaysOn(t *testing.T) {
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
 		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return ws.ServerABRURL, nil, nil
@@ -1221,7 +1215,6 @@ func TestYTWatchStartsStreamBeforeDetailArrives(t *testing.T) {
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
 		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return ws.ServerABRURL, nil, nil
@@ -1357,7 +1350,6 @@ func TestYTHoverPrefetchDebouncesConsumesOnceAndPreconnects(t *testing.T) {
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
 		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return ws.ServerABRURL, nil, nil
@@ -1440,7 +1432,7 @@ func ytPlayerHarness(t *testing.T, settingsFile string, formats map[string][]yt.
 	}
 	a := withRoots(&app{
 		pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 128),
-		settingsFile: settingsFile, volume: 1, speed: 1,
+		settingsFile: settingsFile, volume: 1,
 		newYTService: func(yt.Config) yt.Service { return svc },
 		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return ws.ServerABRURL, nil, nil
@@ -1468,6 +1460,84 @@ func ytOpenAndWait(t *testing.T, a *app, tt *ui.Tester, id string) *ytPlayer {
 	a.ytOpenVideo(yt.Video{ID: id, Title: "video " + id})
 	waitYTPost(t, a, tt, func() bool { yp := a.yt.player; return yp.pl.vp != nil && !yp.loading })
 	return a.yt.player
+}
+
+type downloadYTService struct {
+	*stubYTService
+	ws *yt.WatchSession
+}
+
+func (s downloadYTService) Watch(context.Context, string) (*yt.WatchSession, error) { return s.ws, nil }
+func (s downloadYTService) Image(context.Context, string) ([]byte, error) {
+	return []byte{0xff, 0xd8, 0xff, 0xe0}, nil
+}
+func (s downloadYTService) FetchSubtitles(context.Context, yt.SubtitleTrack) ([]yt.SubtitleCue, error) {
+	return []yt.SubtitleCue{{Start: time.Second + 234*time.Millisecond, End: 3 * time.Second, Text: "字幕内容"}}, nil
+}
+
+func TestYTDownloadOptionsAndResumeFromList(t *testing.T) {
+	dir := t.TempDir()
+	old := downloadsDir
+	downloadsDir = func() (string, error) { return dir, nil }
+	t.Cleanup(func() { downloadsDir = old })
+	path := filepath.Join(dir, "settings.json")
+	a, tt, _ := ytPlayerHarness(t, path, nil, nil)
+	const videoID = "dQw4w9WgXcQ"
+	stub := a.yt.svc.(*stubYTService)
+	ws, _ := stub.Watch(t.Context(), videoID)
+	ws.Detail.Video = yt.Video{ID: videoID, Title: "下载测试", Cover: "https://example.test/cover", Author: "频道"}
+	ws.Subtitles = []yt.SubtitleTrack{{Name: "中文", Lang: "zh", BaseURL: "https://example.test/subtitle"}}
+	svc := downloadYTService{stub, ws}
+	a.yt.svc = svc
+	a.subtitlesOff = true
+	a.saveYTSABR = func(ctx context.Context, _ *http.Client, _ map[string]string, src media.SABRSource, dst string, progress func(time.Duration, time.Duration)) error {
+		if src.Video.Height != 720 {
+			t.Errorf("download height = %d", src.Video.Height)
+		}
+		if err := os.WriteFile(dst+".part", []byte("checkpoint"), 0o600); err != nil {
+			return err
+		}
+		progress(time.Second, 2*time.Second)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ytOpenAndWait(t, a, tt, videoID)
+	click := func(tt *ui.Tester, name string) {
+		t.Helper()
+		if err := tt.Click(name); err != nil {
+			t.Fatalf("click %q: %v (texts %q)", name, err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	click(tt, "下载")
+	click(tt, "画质")
+	click(tt, "720p")
+	click(tt, "同时下载封面")
+	click(tt, "字幕")
+	click(tt, "1. 中文")
+	click(tt, "开始下载")
+	waitYTPost(t, a, tt, func() bool { return tt.HasText("下载中 50%") })
+	click(tt, "暂停")
+	waitYTPost(t, a, tt, func() bool { return tt.HasText("待续传") })
+
+	a2, tt2, _ := ytPlayerHarness(t, path, nil, nil)
+	a2.yt.svc = svc
+	a2.saveYTSABR = func(_ context.Context, _ *http.Client, _ map[string]string, src media.SABRSource, dst string, _ func(time.Duration, time.Duration)) error {
+		if data, err := os.ReadFile(dst + ".part"); string(data) != "checkpoint" || err != nil || src.Video.Height != 720 {
+			t.Errorf("resume lost selection or checkpoint: %d, %q, %v", src.Video.Height, data, err)
+		}
+		return os.Rename(dst+".part", dst)
+	}
+	tt2.Frame()
+	click(tt2, "下载列表")
+	click(tt2, "继续下载")
+	waitYTPost(t, a2, tt2, func() bool { return tt2.HasText("已完成") })
+	if _, err := os.Stat(filepath.Join(dir, "YouTube-频道-"+videoID+"-720p.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(filepath.Join(dir, "YouTube-频道-"+videoID+"-720p.srt")); err != nil || !strings.Contains(string(body), "00:00:01,234 --> 00:00:03,000\n字幕内容") {
+		t.Fatalf("subtitle: %s, %v", body, err)
+	}
 }
 
 // A height picked in the quality menu is where every later video starts,

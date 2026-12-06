@@ -84,7 +84,7 @@ func (a *app) acfunTopBar(c *ui.Context, d *acfunApp) {
 				if iconButton(c.Key("acfun-back"), iconBack, 18, pal.muted, "返回").Clicked() {
 					a.acfunBack(d)
 				}
-				ui.Text(c, a.acfunTitle(d)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(260)
+				ui.Text(c, tl(a.acfunTitle(d))).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(260)
 				return
 			}
 			a.brandSwitcher(c)
@@ -100,7 +100,7 @@ func (a *app) acfunTopBar(c *ui.Context, d *acfunApp) {
 		}
 		field.Children(func() {
 			in := ui.TextInputBase(c.Key("acfun-search"), &a.query).Bind(&d.searchBox).Grow(1).
-				Placeholder("搜索 AcFun 视频…").FontSize(13.5).Label("搜索")
+				Placeholder(tl("搜索 AcFun 视频…")).FontSize(13.5).Label(tl("搜索"))
 			if d.focusSearch {
 				in.Focus()
 				d.focusSearch = false
@@ -141,7 +141,7 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 				for _, ch := range acfunChannelList(d) {
 					on := acfunChannelID(d) == ch.ID
 					b := ui.ButtonBase(c.Key("acfun-channel:" + ch.ID)).Height(28).PaddingX(12).Radius(14).
-						FocusRing(false).Label(ch.Name)
+						FocusRing(false).Label(tl(ch.Name))
 					switch {
 					case on:
 						b.Background(pal.accent)
@@ -151,7 +151,7 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 						b.Background(pal.searchTint).Border(1, pal.searchBorder)
 					}
 					b.Children(func() {
-						ui.Text(c, ch.Name).FontSize(12.5).FontWeight(onOff(on, 600, 500)).
+						ui.Text(c, tl(ch.Name)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).
 							TextColor(onOff(on, white, pal.muted)).SingleLine()
 					})
 					if b.Clicked() && !on {
@@ -165,7 +165,7 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 					for _, sc := range options {
 						on := (d.subChannel == "" && sc.ID == "0") || d.subChannel == sc.ID
 						b := ui.ButtonBase(c.Key("acfun-sub:" + sc.ID)).Height(24).PaddingX(9).Radius(12).
-							FocusRing(false).Label(sc.Name)
+							FocusRing(false).Label(tl(sc.Name))
 						switch {
 						case on:
 							b.Background(pal.accent.Alpha(0.1)).Border(1, pal.accent.Alpha(0.5))
@@ -173,7 +173,7 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 							b.Background(pal.hover)
 						}
 						b.Children(func() {
-							ui.Text(c, sc.Name).FontSize(11.5).FontWeight(onOff(on, 600, 500)).
+							ui.Text(c, tl(sc.Name)).FontSize(11.5).FontWeight(onOff(on, 600, 500)).
 								TextColor(onOff(on, pal.accent, pal.faint)).SingleLine()
 						})
 						if b.Clicked() && !on {
@@ -186,7 +186,7 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 				for i, tab := range acfunTabs {
 					on := d.tab == i
 					b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-tab:%d", i))).Height(28).PaddingX(12).Radius(8).
-						FocusRing(false).Label(tab.label)
+						FocusRing(false).Label(tl(tab.label))
 					switch {
 					case on:
 						b.Background(pal.accent.Alpha(0.12))
@@ -194,7 +194,7 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 						b.Background(pal.hover)
 					}
 					b.Children(func() {
-						ui.Text(c, tab.label).FontSize(13).FontWeight(onOff(on, 700, 500)).
+						ui.Text(c, tl(tab.label)).FontSize(13).FontWeight(onOff(on, 700, 500)).
 							TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
 					})
 					if b.Clicked() && !on {
@@ -217,18 +217,18 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 				if name := acfunSubChannelName(d); name != "" {
 					sub += " · " + name
 				}
-				ui.Text(c, sub).FontSize(12).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl(sub)).FontSize(12).TextColor(pal.faint).SingleLine()
 				ui.Box(c).Grow(1)
 				if d.tab == len(acfunTabs)-1 {
 					page := max(1, d.feed.page)
 					if page > 1 {
-						if ui.Button(c.Key("acfun-top-prev"), "上一页").Clicked() && !d.feed.loading {
+						if ui.Button(c.Key("acfun-top-prev"), tl("上一页")).Clicked() && !d.feed.loading {
 							a.acfunLoadFeed(d, page-1)
 						}
 					}
-					ui.Text(c, fmt.Sprintf("第 %d 页", page)).FontSize(12).TextColor(pal.faint).SingleLine()
+					ui.Text(c, tl(fmt.Sprintf("第 %d 页", page))).FontSize(12).TextColor(pal.faint).SingleLine()
 					if d.feed.hasMore {
-						if ui.Button(c.Key("acfun-top-next"), "下一页").Clicked() && !d.feed.loading {
+						if ui.Button(c.Key("acfun-top-next"), tl("下一页")).Clicked() && !d.feed.loading {
 							a.acfunLoadFeed(d, page+1)
 						}
 					}
@@ -300,23 +300,23 @@ func (a *app) acfunGrid(c *ui.Context, d *acfunApp, l *acfunList, more, retry fu
 					text = "没有更多了"
 				}
 				if text != "" {
-					ui.Text(c, text).FontSize(12.5).TextColor(onOff(l.err != "", pal.accent, pal.faint)).MaxLines(2)
+					ui.Text(c, tl(text)).FontSize(12.5).TextColor(onOff(l.err != "", pal.accent, pal.faint)).MaxLines(2)
 				}
 				if l.err != "" {
-					if ui.Button(c.Key("acfun-grid-retry"), "重试").Clicked() {
+					if ui.Button(c.Key("acfun-grid-retry"), tl("重试")).Clicked() {
 						retry()
 					}
 				}
 				if pageNav != nil {
 					ui.Row(c.Key("acfun-pager")).Gap(8).AlignItems(ui.Center).Children(func() {
 						if l.page > 1 {
-							if ui.Button(c.Key("acfun-page-prev"), "上一页").Clicked() && !l.loading {
+							if ui.Button(c.Key("acfun-page-prev"), tl("上一页")).Clicked() && !l.loading {
 								pageNav(l.page - 1)
 							}
 						}
-						ui.Text(c, fmt.Sprintf("第 %d 页", max(1, l.page))).FontSize(12.5).TextColor(pal.faint).SingleLine()
+						ui.Text(c, tl(fmt.Sprintf("第 %d 页", max(1, l.page)))).FontSize(12.5).TextColor(pal.faint).SingleLine()
 						if l.hasMore {
-							if ui.Button(c.Key("acfun-page-next"), "下一页").Clicked() && !l.loading {
+							if ui.Button(c.Key("acfun-page-next"), tl("下一页")).Clicked() && !l.loading {
 								pageNav(l.page + 1)
 							}
 						}
@@ -340,7 +340,7 @@ func (a *app) acfunGrid(c *ui.Context, d *acfunApp, l *acfunList, more, retry fu
 }
 
 func (a *app) acfunCard(c *ui.Context, d *acfunApp, v acfun.Video) ui.Element {
-	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(v.Title)
+	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(tl(v.Title))
 	b.Children(func() {
 		cover := ui.Box(c).AspectRatio(16.0 / 9.0).Radius(10).Clip().Background(pal.well)
 		cover.Children(func() {
@@ -355,11 +355,11 @@ func (a *app) acfunCard(c *ui.Context, d *acfunApp, v acfun.Video) ui.Element {
 			if v.Duration > 0 {
 				ui.Row(c).Absolute().Right(6).Bottom(6).Height(20).PaddingX(6).Radius(5).
 					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
-					ui.Text(c, clockShort(v.Duration)).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
+					ui.Text(c, tl(clockShort(v.Duration))).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
 				})
 			}
 		})
-		title := ui.Text(c, v.Title).FontSize(14).TextColor(pal.text).MaxLines(2)
+		title := ui.Text(c, tl(v.Title)).FontSize(14).TextColor(pal.text).MaxLines(2)
 		if b.Hovered() {
 			title.TextColor(pal.strong)
 		}
@@ -372,7 +372,7 @@ func (a *app) acfunCard(c *ui.Context, d *acfunApp, v acfun.Video) ui.Element {
 			}
 		}
 		if sub != "" {
-			ui.Text(c, sub).FontSize(12).TextColor(pal.faint).SingleLine()
+			ui.Text(c, tl(sub)).FontSize(12).TextColor(pal.faint).SingleLine()
 		}
 	})
 	if b.Clicked() {
@@ -385,10 +385,10 @@ func (a *app) acfunCard(c *ui.Context, d *acfunApp, v acfun.Video) ui.Element {
 func (a *app) acfunMonkeyView(c *ui.Context, d *acfunApp) {
 	ui.Column(c.Key("acfun-monkey")).Fill().Children(func() {
 		ui.Row(c.Key("acfun-monkey-head")).Height(46).Padding(0, 24, 10, 24).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "猴子推荐").FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
-			ui.Text(c, "吃我五蕉啦！").FontSize(12).TextColor(pal.faint).SingleLine()
+			ui.Text(c, tl("猴子推荐")).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
+			ui.Text(c, tl("吃我五蕉啦！")).FontSize(12).TextColor(pal.faint).SingleLine()
 			ui.Box(c).Grow(1)
-			if ui.Button(c.Key("acfun-monkey-refresh"), "刷新").Clicked() {
+			if ui.Button(c.Key("acfun-monkey-refresh"), tl("刷新")).Clicked() {
 				a.acfunLoadMonkey(d, true)
 			}
 		})
@@ -405,28 +405,28 @@ func (a *app) acfunLiveView(c *ui.Context, d *acfunApp) {
 	l := &d.live
 	ui.Column(c.Key("acfun-live")).Fill().Children(func() {
 		ui.Row(c.Key("acfun-live-head")).Height(46).Padding(0, 24, 10, 24).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "直播").FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
-			ui.Text(c, "点击直播间在应用内播放").FontSize(12).TextColor(pal.faint).SingleLine()
+			ui.Text(c, tl("直播")).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
+			ui.Text(c, tl("点击直播间在应用内播放")).FontSize(12).TextColor(pal.faint).SingleLine()
 			ui.Box(c).Grow(1)
-			if ui.Button(c.Key("acfun-live-refresh"), "刷新").Clicked() {
+			if ui.Button(c.Key("acfun-live-refresh"), tl("刷新")).Clicked() {
 				a.acfunLoadLive(d, true)
 			}
 		})
 		switch {
 		case l.err != "" && len(l.items) == 0:
 			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
-				ui.Text(c, l.err).FontSize(12.5).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
-				if ui.Button(c.Key("acfun-live-retry"), "重试").Clicked() {
+				ui.Text(c, tl(l.err)).FontSize(12.5).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
+				if ui.Button(c.Key("acfun-live-retry"), tl("重试")).Clicked() {
 					a.acfunLoadLive(d, true)
 				}
 			})
 		case len(l.items) == 0 && !l.loaded:
 			ui.Column(c).Grow(1).Center().Children(func() {
-				ui.Text(c, "载入直播中…").FontSize(12.5).TextColor(pal.faint)
+				ui.Text(c, tl("载入直播中…")).FontSize(12.5).TextColor(pal.faint)
 			})
 		case len(l.items) == 0:
 			ui.Column(c).Grow(1).Center().Children(func() {
-				ui.Text(c, "暂无直播").FontSize(12.5).TextColor(pal.faint)
+				ui.Text(c, tl("暂无直播")).FontSize(12.5).TextColor(pal.faint)
 			})
 		default:
 			nRows := (len(l.items) + cols - 1) / cols
@@ -449,7 +449,7 @@ func (a *app) acfunLiveView(c *ui.Context, d *acfunApp) {
 }
 
 func (a *app) acfunLiveCard(c *ui.Context, d *acfunApp, r acfun.LiveRoom) ui.Element {
-	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(r.Title)
+	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(tl(r.Title))
 	b.Children(func() {
 		cover := ui.Box(c).AspectRatio(16.0 / 9.0).Radius(10).Clip().Background(pal.well)
 		cover.Children(func() {
@@ -460,21 +460,21 @@ func (a *app) acfunLiveCard(c *ui.Context, d *acfunApp, r acfun.LiveRoom) ui.Ele
 			}
 			ui.Row(c).Absolute().Left(6).Top(6).Height(20).PaddingX(6).Radius(5).
 				AlignItems(ui.Center).Background(pal.accent).Children(func() {
-				ui.Text(c, "直播中").FontSize(10.5).FontWeight(700).TextColor(white).SingleLine()
+				ui.Text(c, tl("直播中")).FontSize(10.5).FontWeight(700).TextColor(white).SingleLine()
 			})
 			if r.Online != "" {
 				ui.Row(c).Absolute().Right(6).Bottom(6).Height(20).PaddingX(6).Radius(5).
 					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.68)).Children(func() {
-					ui.Text(c, r.Online+" 在看").FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
+					ui.Text(c, tl(r.Online+" 在看")).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
 				})
 			}
 		})
-		title := ui.Text(c, r.Title).FontSize(14).TextColor(pal.text).MaxLines(2)
+		title := ui.Text(c, tl(r.Title)).FontSize(14).TextColor(pal.text).MaxLines(2)
 		if b.Hovered() {
 			title.TextColor(pal.strong)
 		}
 		if r.User != "" {
-			ui.Text(c, r.User).FontSize(12).TextColor(pal.faint).SingleLine()
+			ui.Text(c, tl(r.User)).FontSize(12).TextColor(pal.faint).SingleLine()
 		}
 	})
 	if b.Clicked() {
@@ -492,22 +492,22 @@ func (a *app) acfunTheaterView(c *ui.Context, d *acfunApp) {
 	l := &d.theater
 	ui.Column(c.Key("acfun-theater")).Fill().Children(func() {
 		ui.Row(c.Key("acfun-theater-head")).Height(46).Padding(0, 24, 10, 24).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "剧场").FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
-			ui.Text(c, "点击剧集在应用内播放").FontSize(12).TextColor(pal.faint).SingleLine()
+			ui.Text(c, tl("剧场")).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
+			ui.Text(c, tl("点击剧集在应用内播放")).FontSize(12).TextColor(pal.faint).SingleLine()
 			ui.Box(c).Grow(1)
 			page := max(1, l.page)
 			if page > 1 {
-				if ui.Button(c.Key("acfun-theater-prev"), "上一页").Clicked() && !l.loading {
+				if ui.Button(c.Key("acfun-theater-prev"), tl("上一页")).Clicked() && !l.loading {
 					a.acfunLoadTheater(d, page-1)
 				}
 			}
-			ui.Text(c, fmt.Sprintf("第 %d 页", page)).FontSize(12).TextColor(pal.faint).SingleLine()
+			ui.Text(c, tl(fmt.Sprintf("第 %d 页", page))).FontSize(12).TextColor(pal.faint).SingleLine()
 			if l.hasMore {
-				if ui.Button(c.Key("acfun-theater-next"), "下一页").Clicked() && !l.loading {
+				if ui.Button(c.Key("acfun-theater-next"), tl("下一页")).Clicked() && !l.loading {
 					a.acfunLoadTheater(d, page+1)
 				}
 			}
-			if ui.Button(c.Key("acfun-theater-refresh"), "刷新").Clicked() {
+			if ui.Button(c.Key("acfun-theater-refresh"), tl("刷新")).Clicked() {
 				a.acfunLoadTheater(d, 1)
 			}
 		})
@@ -516,7 +516,7 @@ func (a *app) acfunTheaterView(c *ui.Context, d *acfunApp) {
 			for _, k := range acfunTheaterKinds {
 				on := current == k.id
 				b := ui.ButtonBase(c.Key("acfun-kind:" + k.id)).Height(24).PaddingX(9).Radius(12).
-					FocusRing(false).Label(k.name)
+					FocusRing(false).Label(tl(k.name))
 				switch {
 				case on:
 					b.Background(pal.accent.Alpha(0.1)).Border(1, pal.accent.Alpha(0.5))
@@ -524,7 +524,7 @@ func (a *app) acfunTheaterView(c *ui.Context, d *acfunApp) {
 					b.Background(pal.hover)
 				}
 				b.Children(func() {
-					ui.Text(c, k.name).FontSize(11.5).FontWeight(onOff(on, 600, 500)).
+					ui.Text(c, tl(k.name)).FontSize(11.5).FontWeight(onOff(on, 600, 500)).
 						TextColor(onOff(on, pal.accent, pal.faint)).SingleLine()
 				})
 				if b.Clicked() && !on {
@@ -535,18 +535,18 @@ func (a *app) acfunTheaterView(c *ui.Context, d *acfunApp) {
 		switch {
 		case l.err != "" && len(l.items) == 0:
 			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
-				ui.Text(c, l.err).FontSize(12.5).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
-				if ui.Button(c.Key("acfun-theater-retry"), "重试").Clicked() {
+				ui.Text(c, tl(l.err)).FontSize(12.5).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
+				if ui.Button(c.Key("acfun-theater-retry"), tl("重试")).Clicked() {
 					a.acfunLoadTheater(d, 1)
 				}
 			})
 		case len(l.items) == 0 && !l.loaded:
 			ui.Column(c).Grow(1).Center().Children(func() {
-				ui.Text(c, "载入剧场中…").FontSize(12.5).TextColor(pal.faint)
+				ui.Text(c, tl("载入剧场中…")).FontSize(12.5).TextColor(pal.faint)
 			})
 		case len(l.items) == 0:
 			ui.Column(c).Grow(1).Center().Children(func() {
-				ui.Text(c, "暂无剧集").FontSize(12.5).TextColor(pal.faint)
+				ui.Text(c, tl("暂无剧集")).FontSize(12.5).TextColor(pal.faint)
 			})
 		default:
 			nRows := (len(l.items) + cols - 1) / cols
@@ -569,7 +569,7 @@ func (a *app) acfunTheaterView(c *ui.Context, d *acfunApp) {
 }
 
 func (a *app) acfunTheaterCard(c *ui.Context, d *acfunApp, t acfun.Theater) ui.Element {
-	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(t.Title)
+	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(tl(t.Title))
 	b.Children(func() {
 		cover := ui.Box(c).AspectRatio(3.0 / 4.0).Radius(10).Clip().Background(pal.well)
 		cover.Children(func() {
@@ -581,11 +581,11 @@ func (a *app) acfunTheaterCard(c *ui.Context, d *acfunApp, t acfun.Theater) ui.E
 			if t.Status != "" {
 				ui.Row(c).Absolute().Right(6).Bottom(6).Height(20).PaddingX(6).Radius(5).
 					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.68)).Children(func() {
-					ui.Text(c, t.Status).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
+					ui.Text(c, tl(t.Status)).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
 				})
 			}
 		})
-		title := ui.Text(c, t.Title).FontSize(14).TextColor(pal.text).MaxLines(2)
+		title := ui.Text(c, tl(t.Title)).FontSize(14).TextColor(pal.text).MaxLines(2)
 		if b.Hovered() {
 			title.TextColor(pal.strong)
 		}
@@ -597,7 +597,7 @@ func (a *app) acfunTheaterCard(c *ui.Context, d *acfunApp, t acfun.Theater) ui.E
 			sub += t.Followers + " 追剧"
 		}
 		if sub != "" {
-			ui.Text(c, sub).FontSize(12).TextColor(pal.faint).SingleLine()
+			ui.Text(c, tl(sub)).FontSize(12).TextColor(pal.faint).SingleLine()
 		}
 	})
 	if b.Clicked() {
@@ -626,36 +626,36 @@ func (a *app) acfunTheaterDetail(c *ui.Context, d *acfunApp) {
 				}
 			})
 			ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
-				ui.Text(c, s.title).FontSize(19).FontWeight(700).TextColor(pal.strong).MaxLines(2)
+				ui.Text(c, tl(s.title)).FontSize(19).FontWeight(700).TextColor(pal.strong).MaxLines(2)
 				if s.loaded {
-					ui.Text(c, fmt.Sprintf("共 %d 集", len(s.episodes))).FontSize(12).TextColor(pal.faint).SingleLine()
+					ui.Text(c, tl(fmt.Sprintf("共 %d 集", len(s.episodes)))).FontSize(12).TextColor(pal.faint).SingleLine()
 				}
 				if s.intro != "" {
-					ui.Text(c, s.intro).FontSize(12.5).TextColor(pal.muted).MaxLines(5)
+					ui.Text(c, tl(s.intro)).FontSize(12.5).TextColor(pal.muted).MaxLines(5)
 				}
 				if s.loading {
-					ui.Text(c, "载入剧集中…").FontSize(12).TextColor(pal.faint).SingleLine()
+					ui.Text(c, tl("载入剧集中…")).FontSize(12).TextColor(pal.faint).SingleLine()
 				}
 			})
 		})
 		ui.Row(c.Key("acfun-series-title")).Padding(2, 24, 8, 24).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "选集").FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
+			ui.Text(c, tl("选集")).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
 		})
 		switch {
 		case s.err != "":
 			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
-				ui.Text(c, s.err).FontSize(12.5).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
-				if ui.Button(c.Key("acfun-series-retry"), "重试").Clicked() {
+				ui.Text(c, tl(s.err)).FontSize(12.5).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
+				if ui.Button(c.Key("acfun-series-retry"), tl("重试")).Clicked() {
 					a.acfunLoadTheaterSeries(d, s)
 				}
 			})
 		case !s.loaded:
 			ui.Column(c).Grow(1).Center().Children(func() {
-				ui.Text(c, "载入中…").FontSize(12.5).TextColor(pal.faint)
+				ui.Text(c, tl("载入中…")).FontSize(12.5).TextColor(pal.faint)
 			})
 		case len(s.episodes) == 0:
 			ui.Column(c).Grow(1).Center().Children(func() {
-				ui.Text(c, "暂无剧集").FontSize(12.5).TextColor(pal.faint)
+				ui.Text(c, tl("暂无剧集")).FontSize(12.5).TextColor(pal.faint)
 			})
 		default:
 			nRows := (len(s.episodes) + perRow - 1) / perRow
@@ -677,14 +677,14 @@ func (a *app) acfunTheaterDetail(c *ui.Context, d *acfunApp) {
 							label = fmt.Sprintf("第%d集", idx+1)
 						}
 						b := ui.ButtonBase(c.Key("acfun-ep:" + ep.ItemID)).Width(72).Height(32).Radius(8).
-							Center().FocusRing(false).Label(label)
+							Center().FocusRing(false).Label(tl(label))
 						if b.Hovered() {
 							b.Background(pal.hover).Border(1, pal.searchBorder)
 						} else {
 							b.Background(pal.raised).Border(1, pal.cardBorder)
 						}
 						b.Children(func() {
-							ui.Text(c, label).FontSize(12).TextColor(pal.text).SingleLine()
+							ui.Text(c, tl(label)).FontSize(12).TextColor(pal.text).SingleLine()
 						})
 						if b.Clicked() {
 							a.acfunPlayTheater(d, s, ep)
@@ -713,7 +713,7 @@ func (a *app) acfunUserView(c *ui.Context, d *acfunApp) {
 				}
 			})
 			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Text(c, u.name).FontSize(18).FontWeight(700).TextColor(pal.strong).SingleLine()
+				ui.Text(c, tl(u.name)).FontSize(18).FontWeight(700).TextColor(pal.strong).SingleLine()
 				stats := ""
 				if u.followingCount != "" {
 					stats = "关注 " + u.followingCount
@@ -727,15 +727,15 @@ func (a *app) acfunUserView(c *ui.Context, d *acfunApp) {
 				if stats == "" {
 					stats = "视频主"
 				}
-				ui.Text(c, stats).FontSize(12).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl(stats)).FontSize(12).TextColor(pal.faint).SingleLine()
 				if u.bio != "" {
-					ui.Text(c, u.bio).FontSize(12).TextColor(pal.muted).MaxLines(3)
+					ui.Text(c, tl(u.bio)).FontSize(12).TextColor(pal.muted).MaxLines(3)
 				}
 			})
 			a.acfunFollowButton(c, "acfun-user-follow", acfunAuthor{ID: u.id, Name: u.name, Following: u.following}, false)
 		})
 		ui.Row(c.Key("acfun-user-title")).Padding(4, 24, 8, 24).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "TA 的视频").FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
+			ui.Text(c, tl("TA 的视频")).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
 		})
 		a.acfunGrid(c, d, &u.list, func() { a.acfunLoadUserVideos(d, u.list.page+1) }, func() { a.acfunLoadUserVideos(d, 1) }, nil)
 	})
@@ -746,7 +746,7 @@ func (a *app) acfunUserView(c *ui.Context, d *acfunApp) {
 func (a *app) acfunFollowButton(c *ui.Context, key string, author acfunAuthor, onDark bool) {
 	label := onOff(author.Following, "已关注", "关注")
 	b := ui.ButtonBase(c.Key(key)).Height(onOff(onDark, float32(24), float32(30))).PaddingX(12).
-		Radius(onOff(onDark, float32(7), float32(9))).FocusRing(false).Label(label)
+		Radius(onOff(onDark, float32(7), float32(9))).FocusRing(false).Label(tl(label))
 	if author.Following {
 		b.Background(onOff(onDark, ui.RGBA(255, 255, 255, 0.14), pal.raised)).
 			Border(1, onOff(onDark, ui.RGBA(255, 255, 255, 0.3), pal.cardBorder))
@@ -754,7 +754,7 @@ func (a *app) acfunFollowButton(c *ui.Context, key string, author acfunAuthor, o
 		b.Background(pal.accent)
 	}
 	b.Children(func() {
-		ui.Text(c, label).FontSize(onOff(onDark, float32(12), float32(12.5))).FontWeight(600).
+		ui.Text(c, tl(label)).FontSize(onOff(onDark, float32(12), float32(12.5))).FontWeight(600).
 			TextColor(onOff(author.Following, onOff(onDark, ui.RGBA(255, 255, 255, 0.85), pal.muted), white)).SingleLine()
 	})
 	if b.Clicked() {
@@ -844,7 +844,7 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 						ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
 							Background(ui.RGB(0, 0, 0)).Children(func() {
 							if d.img != nil {
-								if bmp := d.img.getFull(dp.video.Cover); bmp != nil {
+								if bmp, _ := d.img.getFull(dp.video.Cover); bmp != nil {
 									ui.Image(c, bmp).Fill().Fit(ui.Cover)
 								}
 							}
@@ -854,22 +854,22 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 				a.acfunDanmakuOverlay(c, d, dp)
 				if dp.loading {
 					ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
-						ui.Text(c, "正在打开…").FontSize(13).TextColor(pal.muted)
+						ui.Text(c, tl("正在打开…")).FontSize(13).TextColor(pal.muted)
 					})
 				} else if dp.err != "" {
 					ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).PassThrough().Children(func() {
-						ui.Text(c, dp.err).FontSize(13).TextColor(white).MaxLines(3).TextAlign(ui.Center)
-						if ui.Button(c.Key("acfun-player-retry"), "重试").Clicked() {
+						ui.Text(c, tl(dp.err)).FontSize(13).TextColor(white).MaxLines(3).TextAlign(ui.Center)
+						if ui.Button(c.Key("acfun-player-retry"), tl("重试")).Clicked() {
 							a.acfunOpenStream(d)
 						}
-						if ui.Button(c.Key("acfun-player-back"), "返回榜单").Clicked() {
+						if ui.Button(c.Key("acfun-player-back"), tl("返回榜单")).Clicked() {
 							a.acfunStopPlayer(d)
 						}
 					})
 				} else if dp.finished {
 					ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).PassThrough().Children(func() {
-						ui.Text(c, "播放完毕").FontSize(13).TextColor(white)
-						if ui.Button(c.Key("acfun-player-replay"), "重播").Clicked() {
+						ui.Text(c, tl("播放完毕")).FontSize(13).TextColor(white)
+						if ui.Button(c.Key("acfun-player-replay"), tl("重播")).Clicked() {
 							a.acfunOpenStream(d)
 						}
 					})
@@ -883,7 +883,7 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 					// with the bottom bar and take no clicks while hidden.
 					ui.Column(c).Absolute().Left(24).Right(24).Top(18).PassThrough().
 						Opacity(barAlpha).IgnoreInput(!wantControls).Children(func() {
-						ui.Text(c, dp.video.Title).FontSize(14).FontWeight(600).TextColor(white).SingleLine()
+						ui.Text(c, tl(dp.video.Title)).FontSize(14).FontWeight(600).TextColor(white).SingleLine()
 					})
 					if dp.author.ID != "" {
 						a.acfunPlayerAuthor(c, d, dp, barAlpha, wantControls)
@@ -961,13 +961,13 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 							dp.speedOpen = !dp.speedOpen
 							dp.qualityOpen = false
 						}
-						ui.Text(c, dp.video.Author).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().MaxWidth(180)
+						ui.Text(c, tl(dp.video.Author)).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().MaxWidth(180)
 						ui.Box(c).Grow(1)
 						// Like / Favorite / Banana / Share — 放到播放时间左边，
 						// 和其他播放控制按钮同列；带当前计数。
 						action := func(key string, icon *ui.SVG, count string, inactive ui.Color, hover bool, click func()) {
 							b := ui.ButtonBase(c.Key(key)).Height(24).PaddingX(5).Radius(6).Gap(3).
-								FocusRing(false).Cursor(ui.CursorPointer).Label(key)
+								FocusRing(false).Cursor(ui.CursorPointer).Label(tl(key))
 							bg := ui.RGBA(0, 0, 0, 0)
 							if hover {
 								bg = ui.RGBA(255, 255, 255, 0.12)
@@ -975,7 +975,7 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 							b.Background(bg).Children(func() {
 								ui.Icon(c, icon).Size(12, 12).TextColor(onOff(b.Hovered(), white, inactive))
 								if count != "" {
-									ui.Text(c, count).FontSize(10.5).TextColor(onOff(b.Hovered(), white, inactive)).SingleLine()
+									ui.Text(c, tl(count)).FontSize(10.5).TextColor(onOff(b.Hovered(), white, inactive)).SingleLine()
 								}
 							})
 							if b.Clicked() {
@@ -1004,7 +1004,7 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 						if dp.live {
 							clock = "直播中"
 						}
-						ui.Text(c, clock).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
+						ui.Text(c, tl(clock)).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
 						if iconButton(c.Key("acfun-ctrl-full"), onOff(a.fullScreen(), iconShrink, iconExpand), 16, white,
 							onOff(a.fullScreen(), "退出全屏", "全屏")).Clicked() {
 							a.toggleFullScreen()
@@ -1041,16 +1041,16 @@ func (a *app) acfunDanmakuComposer(c *ui.Context, d *acfunApp) {
 	ui.Row(c.Key("acfun-dm-compose")).FillWidth().Height(40).PaddingX(12).Gap(8).
 		AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 		in := ui.TextInputBase(c.Key("acfun-dm-input"), &dp.dmDraft).Bind(&dp.dmBox).Width(360).Height(28).Radius(8).
-			PaddingX(8).Background(ui.RGBA(255, 255, 255, 0.12)).Placeholder("发一条弹幕吧").
-			PlaceholderColor(ui.RGBA(255, 255, 255, 0.45)).TextColor(white).FontSize(12.5).Label("弹幕内容")
+			PaddingX(8).Background(ui.RGBA(255, 255, 255, 0.12)).Placeholder(tl("发一条弹幕吧")).
+			PlaceholderColor(ui.RGBA(255, 255, 255, 0.45)).TextColor(white).FontSize(12.5).Label(tl("弹幕内容"))
 		if in.Submitted() {
 			a.acfunSendDanmaku(d)
 		}
 		ready := strings.TrimSpace(dp.dmDraft) != ""
 		b := ui.ButtonBase(c.Key("acfun-dm-send")).Height(28).PaddingX(12).Radius(8).Center().
-			FocusRing(false).Label("发送弹幕")
+			FocusRing(false).Label(tl("发送弹幕"))
 		b.Background(onOff(ready, pal.accent, ui.RGBA(255, 255, 255, 0.14))).Children(func() {
-			ui.Text(c, "发送").FontSize(12).FontWeight(600).TextColor(onOff(ready, white, ui.RGBA(255, 255, 255, 0.5)))
+			ui.Text(c, tl("发送")).FontSize(12).FontWeight(600).TextColor(onOff(ready, white, ui.RGBA(255, 255, 255, 0.5)))
 		})
 		if b.Clicked() {
 			a.acfunSendDanmaku(d)
@@ -1075,7 +1075,7 @@ func (a *app) acfunStagePopovers(c *ui.Context, d *acfunApp) {
 	}
 	opt := func(key, label string, on bool) ui.Element {
 		b := ui.ButtonBase(c.Key(key)).Height(28).PaddingX(10).Radius(6).
-			Justify(ui.Start).AlignItems(ui.Center).FocusRing(false).Label(label)
+			Justify(ui.Start).AlignItems(ui.Center).FocusRing(false).Label(tl(label))
 		switch {
 		case on:
 			b.Background(pal.accent.Alpha(0.25))
@@ -1083,7 +1083,7 @@ func (a *app) acfunStagePopovers(c *ui.Context, d *acfunApp) {
 			b.Background(ui.RGBA(255, 255, 255, 0.10))
 		}
 		b.Children(func() {
-			ui.Text(c, label).FontSize(12.5).FontWeight(onOff(on, 600, 400)).TextColor(onOff(on, pal.accent, white)).SingleLine()
+			ui.Text(c, tl(label)).FontSize(12.5).FontWeight(onOff(on, 600, 400)).TextColor(onOff(on, pal.accent, white)).SingleLine()
 		})
 		return b
 	}
@@ -1104,7 +1104,7 @@ func (a *app) acfunStagePopovers(c *ui.Context, d *acfunApp) {
 				lbl := fmt.Sprintf("%gx", sp)
 				if opt(fmt.Sprintf("acfun-sp:%d", i), lbl, a.playSpeed() == sp).Clicked() {
 					dp.speedOpen = false
-					a.setSpeed(sp)
+					a.setSpeed(modeAcfun, sp)
 				}
 			}
 		})
@@ -1124,7 +1124,7 @@ func (a *app) acfunRailLauncher(c *ui.Context, d *acfunApp, stageH, alpha float3
 	}
 	b := ui.ButtonBase(c.Key("acfun-rail-open")).Absolute().Top(top).Right(16).
 		Size(side, side).Center().Radius(14).Opacity(alpha).
-		Background(pal.accent).FocusRing(false).Cursor(ui.CursorPointer).Label("展开侧栏")
+		Background(pal.accent).FocusRing(false).Cursor(ui.CursorPointer).Label(tl("展开侧栏"))
 	if !active {
 		b.PassThrough()
 	}
@@ -1141,7 +1141,7 @@ func (a *app) acfunPlayerAuthor(c *ui.Context, d *acfunApp, dp *acfunPlayer, alp
 	ui.Row(c.Key("acfun-player-author")).Absolute().Left(24).Top(44).Height(30).Gap(8).AlignItems(ui.Center).
 		Opacity(alpha).IgnoreInput(!active).Children(func() {
 		av := ui.ButtonBase(c.Key("acfun-author-avatar")).Width(28).Height(28).Radius(14).Clip().
-			FocusRing(false).Background(ui.RGBA(255, 255, 255, 0.16)).Label(dp.author.Name)
+			FocusRing(false).Background(ui.RGBA(255, 255, 255, 0.16)).Label(tl(dp.author.Name))
 		av.Children(func() {
 			if d.img != nil {
 				if bmp := d.img.getSized(dp.author.Avatar, 56); bmp != nil {
@@ -1153,9 +1153,9 @@ func (a *app) acfunPlayerAuthor(c *ui.Context, d *acfunApp, dp *acfunPlayer, alp
 			a.acfunOpenUser(d, dp.author)
 		}
 		name := ui.ButtonBase(c.Key("acfun-author-name")).Height(26).PaddingX(2).FocusRing(false).
-			Cursor(ui.CursorPointer).Label(dp.author.Name)
+			Cursor(ui.CursorPointer).Label(tl(dp.author.Name))
 		name.Children(func() {
-			ui.Text(c, dp.author.Name).FontSize(12).FontWeight(500).
+			ui.Text(c, tl(dp.author.Name)).FontSize(12).FontWeight(500).
 				TextColor(onOff(name.Hovered(), white, ui.RGBA(255, 255, 255, 0.8))).SingleLine()
 		})
 		if name.Clicked() {
@@ -1177,7 +1177,7 @@ func (a *app) acfunPlayerStats(c *ui.Context, d *acfunApp, dp *acfunPlayer) {
 		if s == "" {
 			return
 		}
-		ui.Text(c.Key(key), s).FontSize(11).TextColor(text).SingleLine()
+		ui.Text(c.Key(key), tl(s)).FontSize(11).TextColor(text).SingleLine()
 	}
 	ui.Row(c.Key("acfun-player-stats")).FillWidth().Padding(8, 12, 0, 12).Height(18).Gap(14).
 		AlignItems(ui.Center).PassThrough().Children(func() {
@@ -1213,10 +1213,10 @@ func (a *app) acfunDanmakuOverlay(c *ui.Context, d *acfunApp, dp *acfunPlayer) {
 	overlay.Children(func() {
 		switch {
 		case dp.danmaku.loading:
-			ui.Text(c, "弹幕加载中…").Absolute().Right(18).Top(18).FontSize(11).TextColor(ui.RGBA(255, 255, 255, 0.6)).SingleLine()
+			ui.Text(c, tl("弹幕加载中…")).Absolute().Right(18).Top(18).FontSize(11).TextColor(ui.RGBA(255, 255, 255, 0.6)).SingleLine()
 			return
 		case dp.danmaku.err != "":
-			ui.Text(c, dp.danmaku.err).Absolute().Right(18).Top(18).FontSize(11).
+			ui.Text(c, tl(dp.danmaku.err)).Absolute().Right(18).Top(18).FontSize(11).
 				TextColor(ui.RGBA(255, 90, 90, 0.9)).MaxWidth(240).MaxLines(2)
 			return
 		}
@@ -1243,7 +1243,7 @@ func (a *app) acfunDanmakuOverlay(c *ui.Context, d *acfunApp, dp *acfunPlayer) {
 			if lane < 0 {
 				lane = -lane
 			}
-			ui.Text(c, dm.Body).Absolute().Left(x).Top(8 + float32(lane)*26).
+			ui.Text(c, tl(dm.Body)).Absolute().Left(x).Top(8 + float32(lane)*26).
 				FontSize(16).FontWeight(600).TextColor(danmakuColor(dm.Color)).SingleLine()
 			shown++
 			if shown >= 60 {
@@ -1273,7 +1273,7 @@ func (a *app) acfunLiveRail(c *ui.Context, d *acfunApp) {
 		ui.Row(c.Key("acfun-live-profile")).FillWidth().Padding(12, 12, 6, 12).Gap(8).
 			AlignItems(ui.Center).Children(func() {
 			av := ui.ButtonBase(c.Key("acfun-live-avatar")).Width(40).Height(40).Radius(20).Clip().
-				FocusRing(false).Background(pal.well).Cursor(ui.CursorPointer).Label(s.name)
+				FocusRing(false).Background(pal.well).Cursor(ui.CursorPointer).Label(tl(s.name))
 			av.Children(func() {
 				if d.img != nil && s.avatar != "" {
 					if bmp := d.img.getSized(s.avatar, 80); bmp != nil {
@@ -1291,17 +1291,17 @@ func (a *app) acfunLiveRail(c *ui.Context, d *acfunApp) {
 				})
 			}
 			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				ui.Text(c, s.name).FontSize(13).FontWeight(700).TextColor(pal.strong).SingleLine()
+				ui.Text(c, tl(s.name)).FontSize(13).FontWeight(700).TextColor(pal.strong).SingleLine()
 				meta := "直播"
 				if s.fans != "" {
 					meta = "粉丝 " + s.fans
 				}
-				ui.Text(c, meta).FontSize(11).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl(meta)).FontSize(11).TextColor(pal.faint).SingleLine()
 			})
 			fb := ui.ButtonBase(c.Key("acfun-live-follow")).Height(26).PaddingX(10).Radius(13).Center().
-				FocusRing(false).Label("关注")
+				FocusRing(false).Label(tl("关注"))
 			fb.Background(onOff(!s.following, pal.accent, pal.well)).Children(func() {
-				ui.Text(c, onOff(s.following, "已关注", "+ 关注")).FontSize(11.5).FontWeight(600).
+				ui.Text(c, tl(onOff(s.following, "已关注", "+ 关注"))).FontSize(11.5).FontWeight(600).
 					TextColor(onOff(s.following, pal.muted, white))
 			})
 			if fb.Clicked() {
@@ -1314,17 +1314,17 @@ func (a *app) acfunLiveRail(c *ui.Context, d *acfunApp) {
 		ui.Row(c.Key("acfun-live-stats")).FillWidth().Padding(0, 12, 8, 12).Gap(8).
 			AlignItems(ui.Center).Children(func() {
 			if s.category != "" {
-				ui.Text(c, s.category).FontSize(11.5).TextColor(pal.muted).SingleLine().Shrink(1)
+				ui.Text(c, tl(s.category)).FontSize(11.5).TextColor(pal.muted).SingleLine().Shrink(1)
 			}
 			online := s.watching
 			if online == "" {
 				online = dp.online
 			}
 			if online != "" {
-				ui.Text(c, online+" 人在线").FontSize(11.5).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl(online+" 人在线")).FontSize(11.5).TextColor(pal.faint).SingleLine()
 			}
 			if dp.liveDmErr != "" {
-				ui.Text(c, dp.liveDmErr).FontSize(11).TextColor(ui.RGBA(255, 90, 90, 0.9)).SingleLine()
+				ui.Text(c, tl(dp.liveDmErr)).FontSize(11).TextColor(ui.RGBA(255, 90, 90, 0.9)).SingleLine()
 			}
 			ui.Box(c).Grow(1)
 			if iconButton(c.Key("acfun-live-like"), iconHeart, 14, onOff(s.likeBusy, pal.accent, white), "点赞").Clicked() {
@@ -1334,7 +1334,7 @@ func (a *app) acfunLiveRail(c *ui.Context, d *acfunApp) {
 			if likes == "" {
 				likes = "0"
 			}
-			ui.Text(c, likes).FontSize(11.5).TextColor(pal.muted).SingleLine()
+			ui.Text(c, tl(likes)).FontSize(11.5).TextColor(pal.muted).SingleLine()
 			if iconButton(c.Key("acfun-live-share"), iconShare, 14, white, "分享").Clicked() {
 				a.acfunShareLive(d)
 			}
@@ -1345,7 +1345,7 @@ func (a *app) acfunLiveRail(c *ui.Context, d *acfunApp) {
 			for i, tab := range tabs {
 				on := s.tab == i
 				b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-live-tab:%d", i))).Grow(1).Basis(0).Height(26).
-					Radius(6).Center().FocusRing(false).Label(tab)
+					Radius(6).Center().FocusRing(false).Label(tl(tab))
 				switch {
 				case on:
 					b.Background(pal.accent.Alpha(0.1))
@@ -1353,7 +1353,7 @@ func (a *app) acfunLiveRail(c *ui.Context, d *acfunApp) {
 					b.Background(pal.hover)
 				}
 				b.Children(func() {
-					ui.Text(c, tab).FontSize(11.5).FontWeight(onOff(on, 700, 500)).
+					ui.Text(c, tl(tab)).FontSize(11.5).FontWeight(onOff(on, 700, 500)).
 						TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
 				})
 				if b.Clicked() {
@@ -1390,7 +1390,7 @@ func (a *app) acfunLiveChats(c *ui.Context, d *acfunApp) {
 	}
 	if len(dp.liveChat) == 0 {
 		ui.Column(c).Grow(1).Center().Padding(0, 16).Children(func() {
-			ui.Text(c, "等待弹幕…").FontSize(12.5).TextColor(pal.faint)
+			ui.Text(c, tl("等待弹幕…")).FontSize(12.5).TextColor(pal.faint)
 		})
 		return
 	}
@@ -1437,7 +1437,7 @@ func (a *app) acfunLiveChatDecor(c *ui.Context, m *acfunLiveChat) {
 		if m.MedalClub != "" || m.MedalLevel > 0 {
 			if m.MedalLevel > 0 {
 				// Small circled-number "tag" like ⑰.
-				ui.Text(c, circledNumber(m.MedalLevel)).
+				ui.Text(c, tl(circledNumber(m.MedalLevel))).
 					FontSize(11).FontWeight(700).
 					TextColor(ui.Hex("#ffffff")).
 					Background(ui.Hex("#4a90e2")).
@@ -1445,7 +1445,7 @@ func (a *app) acfunLiveChatDecor(c *ui.Context, m *acfunLiveChat) {
 					SingleLine()
 			}
 			if m.MedalClub != "" {
-				ui.Text(c, m.MedalClub).
+				ui.Text(c, tl(m.MedalClub)).
 					FontSize(10.5).FontWeight(600).
 					TextColor(ui.Hex("#ffffff")).
 					Background(ui.Hex("#e74c3c")).
@@ -1455,7 +1455,7 @@ func (a *app) acfunLiveChatDecor(c *ui.Context, m *acfunLiveChat) {
 		}
 		// Manager badge — small 房管 tag before the name.
 		if m.Manager {
-			ui.Text(c, "房管").
+			ui.Text(c, tl("房管")).
 				FontSize(10).FontWeight(700).
 				TextColor(ui.Hex("#ffffff")).
 				Background(ui.Hex("#2ecc71")).
@@ -1479,7 +1479,7 @@ func (a *app) acfunLiveChatDecor(c *ui.Context, m *acfunLiveChat) {
 		case acfunLiveChatShare:
 			colon = ""
 		}
-		ui.Text(c, name+colon).
+		ui.Text(c, tl(name+colon)).
 			FontSize(12).FontWeight(kindWeight).
 			TextColor(kindColor).
 			SingleLine()
@@ -1509,7 +1509,7 @@ func (a *app) acfunLiveChatBody(c *ui.Context, m *acfunLiveChat) {
 	}
 
 	ui.Column(c).Grow(1).Children(func() {
-		ui.Text(c, m.Text).
+		ui.Text(c, tl(m.Text)).
 			FontSize(12.5).FontWeight(bodyWeight).
 			TextColor(bodyColor).
 			MaxLines(3)
@@ -1525,7 +1525,7 @@ func (a *app) acfunLiveRankList(c *ui.Context, d *acfunApp, users []acfunLiveUse
 			text = "载入中…"
 		}
 		ui.Column(c).Grow(1).Center().Children(func() {
-			ui.Text(c, text).FontSize(12.5).TextColor(pal.faint)
+			ui.Text(c, tl(text)).FontSize(12.5).TextColor(pal.faint)
 		})
 		return
 	}
@@ -1539,7 +1539,7 @@ func (a *app) acfunLiveRankList(c *ui.Context, d *acfunApp, users []acfunLiveUse
 			ui.Text(c, fmt.Sprintf("%d", i+1)).Width(18).FontSize(11.5).
 				TextColor(onOff(i < 3, pal.accent, pal.faint)).SingleLine()
 			av := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-live-user-avatar:%d", i))).Width(22).Height(22).Radius(11).Clip().
-				FocusRing(false).Cursor(ui.CursorPointer).Background(pal.well).Label(u.Name)
+				FocusRing(false).Cursor(ui.CursorPointer).Background(pal.well).Label(tl(u.Name))
 			av.Children(func() {
 				if d.img != nil && u.Avatar != "" {
 					if bmp := d.img.getSized(u.Avatar, 44); bmp != nil {
@@ -1553,20 +1553,20 @@ func (a *app) acfunLiveRankList(c *ui.Context, d *acfunApp, users []acfunLiveUse
 			// Medal decoration — level circle + club name, same style as chat rail.
 			if u.MedalLevel > 0 || u.MedalClub != "" {
 				if u.MedalLevel > 0 {
-					ui.Text(c, circledNumber(u.MedalLevel)).FontSize(9.5).FontWeight(700).
+					ui.Text(c, tl(circledNumber(u.MedalLevel))).FontSize(9.5).FontWeight(700).
 						TextColor(ui.Hex("#ffffff")).Background(ui.Hex("#4a90e2")).
 						Padding(0, 4).Radius(4).SingleLine()
 				}
 				if u.MedalClub != "" {
-					ui.Text(c, u.MedalClub).FontSize(9).FontWeight(600).
+					ui.Text(c, tl(u.MedalClub)).FontSize(9).FontWeight(600).
 						TextColor(ui.Hex("#ffffff")).Background(ui.Hex("#e74c3c")).
 						Padding(0, 4).Radius(4).SingleLine()
 				}
 			}
 			nameBtn := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-live-user-name:%d", i))).Height(18).PaddingX(2).
-				FocusRing(false).Cursor(ui.CursorPointer).Label(u.Name)
+				FocusRing(false).Cursor(ui.CursorPointer).Label(tl(u.Name))
 			nameBtn.Children(func() {
-				ui.Text(c, u.Name).FontSize(12).TextColor(pal.text).SingleLine().Shrink(1)
+				ui.Text(c, tl(u.Name)).FontSize(12).TextColor(pal.text).SingleLine().Shrink(1)
 			})
 			if nameBtn.Clicked() && u.ID != "" {
 				a.acfunOpenUser(d, acfunAuthor{ID: u.ID, Name: u.Name, Avatar: u.Avatar})
@@ -1579,7 +1579,7 @@ func (a *app) acfunLiveRankList(c *ui.Context, d *acfunApp, users []acfunLiveUse
 				if strings.HasSuffix(u.Note, "AC币") {
 					noteColor = ui.Hex("#ff9f43")
 				}
-				ui.Text(c, u.Note).FontSize(10.5).TextColor(noteColor).SingleLine()
+				ui.Text(c, tl(u.Note)).FontSize(10.5).TextColor(noteColor).SingleLine()
 			}
 		})
 	}).Grow(1).MinHeight(0)
@@ -1594,7 +1594,7 @@ func (a *app) acfunLiveGiftGrid(c *ui.Context, d *acfunApp) {
 			text = "载入中…"
 		}
 		ui.Column(c).Grow(1).Center().Children(func() {
-			ui.Text(c, text).FontSize(12.5).TextColor(pal.faint)
+			ui.Text(c, tl(text)).FontSize(12.5).TextColor(pal.faint)
 		})
 		return
 	}
@@ -1611,7 +1611,7 @@ func (a *app) acfunLiveGiftGrid(c *ui.Context, d *acfunApp) {
 				}
 				g := s.gifts[idx]
 				b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-live-gift:%d", g.ID))).Grow(1).Basis(0).
-					Height(74).Radius(8).Center().Gap(2).FocusRing(false).Label(g.Name)
+					Height(74).Radius(8).Center().Gap(2).FocusRing(false).Label(tl(g.Name))
 				if b.Hovered() {
 					b.Background(pal.hover)
 				}
@@ -1624,8 +1624,8 @@ func (a *app) acfunLiveGiftGrid(c *ui.Context, d *acfunApp) {
 							}
 						}
 					})
-					ui.Text(c, g.Name).FontSize(10.5).TextColor(pal.muted).SingleLine()
-					ui.Text(c, fmt.Sprintf("%d AC币", g.Price)).FontSize(9.5).TextColor(pal.faint).SingleLine()
+					ui.Text(c, tl(g.Name)).FontSize(10.5).TextColor(pal.muted).SingleLine()
+					ui.Text(c, tl(fmt.Sprintf("%d AC币", g.Price))).FontSize(9.5).TextColor(pal.faint).SingleLine()
 				})
 				if b.Clicked() {
 					a.acfunSendGiftTo(d, g)
@@ -1644,16 +1644,16 @@ func (a *app) acfunLiveComposer(c *ui.Context, d *acfunApp) {
 	ui.Row(c.Key("acfun-live-compose")).FillWidth().Height(46).Padding(8, 10, 8, 10).Gap(8).
 		AlignItems(ui.Center).Border(1, pal.hairline).Children(func() {
 		in := ui.TextInputBase(c.Key("acfun-live-input"), &dp.liveDraft).Grow(1).MinWidth(0).Height(30).
-			Placeholder("发一条弹幕吧").PlaceholderColor(pal.faint).TextColor(pal.strong).
-			FontSize(12.5).Label("弹幕内容")
+			Placeholder(tl("发一条弹幕吧")).PlaceholderColor(pal.faint).TextColor(pal.strong).
+			FontSize(12.5).Label(tl("弹幕内容"))
 		if in.Submitted() {
 			a.acfunSubmitLiveComment(d)
 		}
 		ready := strings.TrimSpace(dp.liveDraft) != ""
 		b := ui.ButtonBase(c.Key("acfun-live-send")).Height(30).PaddingX(12).Radius(8).Center().
-			FocusRing(false).Label("发送弹幕")
+			FocusRing(false).Label(tl("发送弹幕"))
 		b.Background(onOff(ready, pal.accent, pal.well)).Children(func() {
-			ui.Text(c, "发送").FontSize(12).FontWeight(600).TextColor(onOff(ready, white, pal.faint))
+			ui.Text(c, tl("发送")).FontSize(12).FontWeight(600).TextColor(onOff(ready, white, pal.faint))
 		})
 		if b.Clicked() {
 			a.acfunSubmitLiveComment(d)
@@ -1678,7 +1678,7 @@ func (a *app) acfunTheaterRail(c *ui.Context, d *acfunApp) {
 				}
 				on := d.railTab == i
 				b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-theater-tab:%d", i))).Grow(1).Basis(0).Height(30).
-					Radius(8).FocusRing(false).Label(label)
+					Radius(8).FocusRing(false).Label(tl(label))
 				switch {
 				case on:
 					b.Background(pal.accent.Alpha(0.1))
@@ -1686,7 +1686,7 @@ func (a *app) acfunTheaterRail(c *ui.Context, d *acfunApp) {
 					b.Background(pal.hover)
 				}
 				b.Children(func() {
-					ui.Text(c, label).FontSize(13).FontWeight(onOff(on, 700, 500)).
+					ui.Text(c, tl(label)).FontSize(13).FontWeight(onOff(on, 700, 500)).
 						TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
 				})
 				if b.Clicked() {
@@ -1719,18 +1719,18 @@ func (a *app) acfunEpisodePane(c *ui.Context, d *acfunApp) {
 	switch {
 	case s.err != "" && len(s.episodes) == 0:
 		ui.Column(c).Grow(1).Center().Gap(8).Padding(0, 14).Children(func() {
-			ui.Text(c, s.err).FontSize(12).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
-			if ui.Button(c.Key("acfun-rail-ep-retry"), "重试").Clicked() {
+			ui.Text(c, tl(s.err)).FontSize(12).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
+			if ui.Button(c.Key("acfun-rail-ep-retry"), tl("重试")).Clicked() {
 				a.acfunLoadTheaterSeries(d, s)
 			}
 		})
 	case !s.loaded && len(s.episodes) == 0:
 		ui.Column(c).Grow(1).Center().Children(func() {
-			ui.Text(c, "载入剧集中…").FontSize(12.5).TextColor(pal.faint)
+			ui.Text(c, tl("载入剧集中…")).FontSize(12.5).TextColor(pal.faint)
 		})
 	case len(s.episodes) == 0:
 		ui.Column(c).Grow(1).Center().Children(func() {
-			ui.Text(c, "暂无剧集").FontSize(12.5).TextColor(pal.faint)
+			ui.Text(c, tl("暂无剧集")).FontSize(12.5).TextColor(pal.faint)
 		})
 	default:
 		s.list.KeepOffset = true
@@ -1749,7 +1749,7 @@ func (a *app) acfunEpisodePane(c *ui.Context, d *acfunApp) {
 			on := dp != nil && ep.VideoID != "" && ep.VideoID == dp.itemVideoID
 			text := fmt.Sprintf("%d. %s", i+1, label)
 			b := ui.ButtonBase(c.Key("acfun-rail-ep:" + ep.ItemID)).FillWidth().Height(34).PaddingX(10).
-				Radius(6).Justify(ui.Start).AlignItems(ui.Center).FocusRing(false).Label(text)
+				Radius(6).Justify(ui.Start).AlignItems(ui.Center).FocusRing(false).Label(tl(text))
 			switch {
 			case on:
 				b.Background(pal.accent.Alpha(0.12))
@@ -1757,7 +1757,7 @@ func (a *app) acfunEpisodePane(c *ui.Context, d *acfunApp) {
 				b.Background(pal.hover)
 			}
 			b.Children(func() {
-				ui.Text(c, text).FontSize(12.5).FontWeight(onOff(on, 700, 500)).
+				ui.Text(c, tl(text)).FontSize(12.5).FontWeight(onOff(on, 700, 500)).
 					TextColor(onOff(on, pal.accent, pal.text)).SingleLine()
 			})
 			if b.Clicked() {
@@ -1782,7 +1782,7 @@ func (a *app) acfunRelatedPane(c *ui.Context, d *acfunApp) {
 				}
 				on := d.railTab == i
 				b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-rail-tab:%d", i))).Grow(1).Basis(0).Height(30).
-					Radius(8).FocusRing(false).Label(label)
+					Radius(8).FocusRing(false).Label(tl(label))
 				switch {
 				case on:
 					b.Background(pal.accent.Alpha(0.1))
@@ -1790,7 +1790,7 @@ func (a *app) acfunRelatedPane(c *ui.Context, d *acfunApp) {
 					b.Background(pal.hover)
 				}
 				b.Children(func() {
-					ui.Text(c, label).FontSize(13).FontWeight(onOff(on, 700, 500)).
+					ui.Text(c, tl(label)).FontSize(13).FontWeight(onOff(on, 700, 500)).
 						TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
 				})
 				if b.Clicked() {
@@ -1819,18 +1819,18 @@ func (a *app) acfunRecommendPane(c *ui.Context, d *acfunApp, sideW float32) {
 	switch {
 	case l.loading && len(l.items) == 0:
 		ui.Column(c).Grow(1).Center().Children(func() {
-			ui.Text(c, "载入中…").FontSize(12.5).TextColor(pal.faint)
+			ui.Text(c, tl("载入中…")).FontSize(12.5).TextColor(pal.faint)
 		})
 	case l.err != "":
 		ui.Column(c).Grow(1).Center().Gap(8).Padding(0, 14).Children(func() {
-			ui.Text(c, l.err).FontSize(12).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
-			if ui.Button(c.Key("acfun-related-retry"), "重试").Clicked() && d.player != nil {
+			ui.Text(c, tl(l.err)).FontSize(12).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
+			if ui.Button(c.Key("acfun-related-retry"), tl("重试")).Clicked() && d.player != nil {
 				a.acfunLoadRelated(d, d.player.video.ID)
 			}
 		})
 	case len(l.items) == 0:
 		ui.Column(c).Grow(1).Center().Children(func() {
-			ui.Text(c, "暂无推荐").FontSize(12.5).TextColor(pal.faint)
+			ui.Text(c, tl("暂无推荐")).FontSize(12.5).TextColor(pal.faint)
 		})
 	default:
 		l.list.KeepOffset = true
@@ -1852,7 +1852,7 @@ func (a *app) acfunRecommendPane(c *ui.Context, d *acfunApp, sideW float32) {
 			}
 			clicked := sideRow(c, "acfun-rel:"+v.ID, v.Title, v.Cover != "", bmp, clockShort(v.Duration), sideW, false, func() {
 				if sub != "" {
-					ui.Text(c, sub).FontSize(12).TextColor(pal.faint).SingleLine()
+					ui.Text(c, tl(sub)).FontSize(12).TextColor(pal.faint).SingleLine()
 				}
 			}).Clicked()
 			if clicked {
@@ -1883,16 +1883,16 @@ func (a *app) acfunCommentComposer(c *ui.Context, d *acfunApp) {
 	ui.Row(c.Key("acfun-comment-compose")).FillWidth().Height(46).Padding(8, 10, 8, 10).Gap(8).
 		AlignItems(ui.Center).Border(1, pal.hairline).Children(func() {
 		in := ui.TextInputBase(c.Key("acfun-comment-input"), &dp.commentDraft).Grow(1).MinWidth(0).Height(30).
-			Placeholder("发一条评论吧").PlaceholderColor(pal.faint).TextColor(pal.strong).
-			FontSize(12.5).Label("评论内容")
+			Placeholder(tl("发一条评论吧")).PlaceholderColor(pal.faint).TextColor(pal.strong).
+			FontSize(12.5).Label(tl("评论内容"))
 		if in.Submitted() {
 			a.acfunSubmitComment(d)
 		}
 		ready := strings.TrimSpace(dp.commentDraft) != ""
 		b := ui.ButtonBase(c.Key("acfun-comment-send")).Height(30).PaddingX(12).Radius(8).Center().
-			FocusRing(false).Label("发送评论")
+			FocusRing(false).Label(tl("发送评论"))
 		b.Background(onOff(ready, pal.accent, pal.well)).Children(func() {
-			ui.Text(c, "发送").FontSize(12).FontWeight(600).TextColor(onOff(ready, white, pal.faint))
+			ui.Text(c, tl("发送")).FontSize(12).FontWeight(600).TextColor(onOff(ready, white, pal.faint))
 		})
 		if b.Clicked() {
 			a.acfunSubmitComment(d)
@@ -1910,18 +1910,18 @@ func (a *app) acfunCommentList(c *ui.Context, d *acfunApp) {
 	switch {
 	case cm.err != "" && len(cm.items) == 0:
 		ui.Column(c).Grow(1).Center().Gap(8).Padding(0, 14).Children(func() {
-			ui.Text(c, cm.err).FontSize(12).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
-			if ui.Button(c.Key("acfun-comments-retry"), "重试").Clicked() {
+			ui.Text(c, tl(cm.err)).FontSize(12).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
+			if ui.Button(c.Key("acfun-comments-retry"), tl("重试")).Clicked() {
 				a.acfunLoadComments(d, 1)
 			}
 		})
 	case len(cm.items) == 0 && !cm.loaded:
 		ui.Column(c).Grow(1).Center().Children(func() {
-			ui.Text(c, "载入评论中…").FontSize(12.5).TextColor(pal.faint)
+			ui.Text(c, tl("载入评论中…")).FontSize(12.5).TextColor(pal.faint)
 		})
 	case len(cm.items) == 0:
 		ui.Column(c).Grow(1).Center().Children(func() {
-			ui.Text(c, "暂无评论").FontSize(12.5).TextColor(pal.faint)
+			ui.Text(c, tl("暂无评论")).FontSize(12.5).TextColor(pal.faint)
 		})
 	default:
 		cm.list.KeepOffset = true
@@ -1942,9 +1942,9 @@ func (a *app) acfunCommentList(c *ui.Context, d *acfunApp) {
 					case cm.err != "":
 						text = cm.err
 					}
-					ui.Text(c, text).FontSize(11.5).TextColor(onOff(cm.err != "", pal.accent, pal.faint)).MaxLines(2)
+					ui.Text(c, tl(text)).FontSize(11.5).TextColor(onOff(cm.err != "", pal.accent, pal.faint)).MaxLines(2)
 					if cm.err != "" {
-						if ui.Button(c.Key("acfun-comment-more"), "重试").Clicked() {
+						if ui.Button(c.Key("acfun-comment-more"), tl("重试")).Clicked() {
 							a.acfunLoadComments(d, cm.page+1)
 						}
 					}
@@ -1960,7 +1960,7 @@ func (a *app) acfunCommentRow(c *ui.Context, d *acfunApp, cm acfun.Comment) {
 	ui.Column(c.Key(fmt.Sprintf("acfun-comment:%d", cm.ID))).FillWidth().Padding(10, 12, 10, 12).Gap(5).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			who := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-comment-user:%d", cm.ID))).Height(22).Padding(0).Gap(8).
-				FocusRing(false).Cursor(ui.CursorPointer).Label(cm.User)
+				FocusRing(false).Cursor(ui.CursorPointer).Label(tl(cm.User))
 			who.Children(func() {
 				av := ui.Box(c).Width(22).Height(22).Radius(11).Clip().Background(pal.well)
 				av.Children(func() {
@@ -1970,7 +1970,7 @@ func (a *app) acfunCommentRow(c *ui.Context, d *acfunApp, cm acfun.Comment) {
 						}
 					}
 				})
-				ui.Text(c, cm.User).FontSize(12).FontWeight(600).TextColor(pal.muted).SingleLine().Shrink(1)
+				ui.Text(c, tl(cm.User)).FontSize(12).FontWeight(600).TextColor(pal.muted).SingleLine().Shrink(1)
 				if cm.IsUp {
 					ui.Text(c, "UP").FontSize(9.5).FontWeight(700).TextColor(pal.accent).
 						Padding(2, 4).Radius(4).Background(pal.accent.Alpha(0.12))
@@ -1980,11 +1980,11 @@ func (a *app) acfunCommentRow(c *ui.Context, d *acfunApp, cm acfun.Comment) {
 				a.acfunOpenUser(d, acfunAuthor{ID: cm.UserID, Name: cm.User})
 			}
 			ui.Box(c).Grow(1)
-			ui.Text(c, cm.Date).FontSize(11).TextColor(pal.faint).SingleLine()
+			ui.Text(c, tl(cm.Date)).FontSize(11).TextColor(pal.faint).SingleLine()
 		})
-		ui.Text(c, cm.Text).FontSize(12.5).TextColor(pal.text).MaxLines(4)
+		ui.Text(c, tl(cm.Text)).FontSize(12.5).TextColor(pal.text).MaxLines(4)
 		if cm.Likes > 0 {
-			ui.Text(c, fmt.Sprintf("赞 %d", cm.Likes)).FontSize(11).TextColor(pal.faint).SingleLine()
+			ui.Text(c, tl(fmt.Sprintf("赞 %d", cm.Likes))).FontSize(11).TextColor(pal.faint).SingleLine()
 		}
 	})
 }
@@ -1993,7 +1993,7 @@ func (a *app) acfunProgress(c *ui.Context, dp *acfunPlayer, at, dur time.Duratio
 	if dp == nil {
 		return
 	}
-	bar := ui.Box(c.Key("acfun-progress")).Grow(1).Height(18).Cursor(ui.CursorPointer).Label("进度")
+	bar := ui.Box(c.Key("acfun-progress")).Grow(1).Height(18).Cursor(ui.CursorPointer).Label(tl("进度"))
 	w := bar.Bounds().W
 	frac := func(x float32) float32 {
 		if w <= 0 {

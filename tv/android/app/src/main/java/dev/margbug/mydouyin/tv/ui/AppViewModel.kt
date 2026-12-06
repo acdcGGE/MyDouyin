@@ -1,6 +1,7 @@
 package dev.margbug.mydouyin.tv.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.ComponentCallbacks2
 import android.net.wifi.WifiManager
 import android.os.SystemClock
@@ -66,6 +67,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -83,6 +85,8 @@ sealed interface CoreUi {
     data object Ready : CoreUi
     data class Missing(val reason: String) : CoreUi
     data class Failed(val message: String) : CoreUi
+    /** The last start killed the process (#224); [report] is CoreRuntime.previousCrash's. */
+    data class Crashed(val report: String) : CoreUi
 }
 
 /** Content panes reachable from the rail; a channel's own kind decides how [FEED] renders. */
@@ -96,9 +100,19 @@ data class FeedState(
 
 data class DetailUi(val card: MediaCard, val load: Load<Detail> = Load.Loading, val routeId: String = "", val group: Int = 0)
 
-/** The vertical feed being watched; [cards] grows as the feed pages in. */
-data class ShortQueue(val cards: List<MediaCard>, val index: Int, val feedKey: String?) {
+private fun MediaCard.reservationOnly() = extra["reservationOnly"] == JsonPrimitive(true)
+
+/** The feed being watched. Its queue grows as more cards load. */
+data class PlaybackQueue(val cards: List<MediaCard>, val index: Int, val feedKey: String?) {
     val current: MediaCard get() = cards[index]
+
+    fun step(delta: Int): PlaybackQueue? = (index + delta).takeIf { it in cards.indices }?.let { copy(index = it) }
+
+    fun append(items: List<MediaCard>): PlaybackQueue {
+        val action = openActionFor(current)
+        val playable = items.filter { !it.reservationOnly() && (action != OpenAction.LONG_PLAYER || openActionFor(it) == action) }
+        return copy(cards = cards + playable)
+    }
 }
 
 /** Live channels the player can step through with CH+/CH- or the channel list. */
@@ -113,11 +127,16 @@ data class SearchUi(
     val t9Digits: String = "",
     val layout: KeyboardLayout = KeyboardLayout.T9,
     val suggest: SuggestResponse = SuggestResponse(),
-    val results: Load<SearchResponse>? = null,
-    val submitted: String = "",
+    val submission: SearchSubmission? = null,
 )
 
-data class LoginUi(val mode: Mode, val start: Load<QrStart> = Load.Loading, val message: String = "")
+data class SearchSubmission(
+    val query: String,
+    val mode: Mode?,
+    val load: Load<SearchResponse> = Load.Loading,
+)
+
+data class LoginUi(val mode: Mode, val start: Load<QrStart> = Load.Loading, val message: String = "", val retry: Boolean = false)
 
 internal data class WebLoginUi(val site: WebLoginSite, val importing: Boolean = false, val error: String = "")
 
@@ -132,6 +151,13 @@ const val NEED_SOURCE = "need_source"
 
 /** [AppViewModel.restoreFocusKey] value asking the page's first card to take focus once it exists. */
 const val FOCUS_FIRST = "\u0000first"
+
+internal fun startupMode(lastModeId: String?, defaultMode: Mode, modes: List<ModeInfo>): Mode {
+    val available = modes.map { it.id }
+    return Mode.fromId(lastModeId.orEmpty())?.takeIf { it in available }
+        ?: defaultMode.takeIf { it in available }
+        ?: Mode.TVBOX
+}
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     var core by mutableStateOf<CoreUi>(CoreUi.Starting)
@@ -158,6 +184,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var lastBackAt = 0L
 
     // --- browsing ---
+    private val modePreferences = app.getSharedPreferences("browsing", Context.MODE_PRIVATE)
+    private var channelsJob: Job? = null
+
     var modes by mutableStateOf(Mode.entries.map { ModeInfo(it) })
         private set
     var mode by mutableStateOf(Mode.TVBOX)
@@ -184,7 +213,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var settings by mutableStateOf(TvSettings())
         private set
     val playback = PlaybackController(app, viewModelScope, { client }, { settings }, ::onPlaybackEnded)
-    var shortQueue by mutableStateOf<ShortQueue?>(null)
+    var playbackQueue by mutableStateOf<PlaybackQueue?>(null)
         private set
     var liveList by mutableStateOf<LiveList?>(null)
         private set
@@ -221,7 +250,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     init {
-        startCore()
+        val app = getApplication<Application>()
+        // Starting again would only crash again: show why, and start on 重试.
+        val crash = CoreRuntime.previousCrash(CoreRuntime.dataDir(app), CoreRuntime.deviceLine(app))
+        if (crash != null) core = CoreUi.Crashed(crash) else startCore()
     }
 
     fun startCore() {
@@ -241,7 +273,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     launch { c.events(onConnected = { viewModelScope.launch { refreshCompanion() } }).collect(::onEvent) }
                     settings = runCatching { c.settings() }.getOrDefault(TvSettings())
                     loadModes()
-                    selectMode(settings.defaultMode)
+                    val lastModeId = modePreferences.all["lastMode"] as? String
+                    selectMode(startupMode(lastModeId, settings.defaultMode, modes))
                     refreshHistory()
                     launch { refreshCompanion() }
                     launch { runCatching { c.health() }.onSuccess { if (it.remoteWebUrl.isNotEmpty()) remoteWebUrl = it.remoteWebUrl } }
@@ -257,15 +290,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- remote control
 
-    /** Bumped by every key while a player is up, so its chrome can show and auto-hide. */
-    var playerKeyTick by mutableIntStateOf(0)
+    var playerInputTick by mutableIntStateOf(0)
         private set
+
+    fun showPlayerChrome() {
+        playerInputTick++
+    }
 
     /** Feeds one key into the state machine; false hands it to Compose focus. */
     fun onKey(input: KeyInput): Boolean {
         if (restoreFocusKey == FOCUS_FIRST) restoreFocusKey = null
         if (input.key == RemoteKey.BACK && input.phase == KeyPhase.DOWN && remote == RemoteState.BrowseContent && backInsidePage()) return true
-        if (remote is RemoteState.LongPlayer || remote is RemoteState.ShortFeed) playerKeyTick++
+        if (remote is RemoteState.LongPlayer || remote is RemoteState.ShortFeed) showPlayerChrome()
         return apply(RemoteMachine.onKey(remote, input))
     }
 
@@ -308,7 +344,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             Effect.ClosePlayer -> {
                 resolveJob?.cancel()
                 playback.close()
-                shortQueue = null
+                playbackQueue = null
                 liveList = null
                 comments = null
                 prefetched.clear()
@@ -316,9 +352,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             Effect.TogglePlayPause -> playback.togglePlayPause()
             is Effect.SetPlaying -> playback.playWhenReady(effect.playing)
             is Effect.SeekBy -> playback.seekBy(effect.seconds)
-            is Effect.SetSpeed -> playback.setPlaybackSpeed(effect.speed)
+            is Effect.Boost -> playback.boost(effect.on)
             is Effect.FeedStep -> shortStep(effect.delta)
-            is Effect.EpisodeStep -> episodeStep(effect.delta)
+            is Effect.VideoStep -> videoStep(effect.delta)
             is Effect.ChannelStep -> liveStep(effect.delta)
         }
     }
@@ -329,6 +365,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         when (event) {
             is CoreEvent.RemoteSearch -> {
                 leaveOverlays()
+                setSearchText(event.query.trim())
                 showPage(Page.SEARCH)
                 submitSearch(event.query)
                 _focus.tryEmit(Effect.FocusContent)
@@ -402,7 +439,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val detail = (e as? CoreException)?.detail
         val hint = when (detail?.action) {
             ErrorAction.LOGIN -> "（到 设置 → 账号 扫码登录）"
-            ErrorAction.PROXY -> "（需要代理：手机扫码助手里填写）"
+            ErrorAction.PROXY -> if (detail.code == "youtube_verification") "" else "（需要代理：手机扫码助手里填写）"
             ErrorAction.COMPANION -> "（需要桌面伴侣在线）"
             else -> if (detail?.code == NEED_SOURCE) "（MyTV → 片源，或用手机扫码助手粘贴订阅）" else ""
         }
@@ -421,7 +458,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun modeInfo(m: Mode = mode): ModeInfo = modes.firstOrNull { it.id == m } ?: ModeInfo(m)
 
+    fun chooseMode(m: Mode) {
+        if (modes.none { it.id == m }) return
+        modePreferences.edit().putString("lastMode", m.id).apply()
+        selectMode(m)
+    }
+
     fun selectMode(m: Mode) {
+        if (m != mode) {
+            searchJob?.cancel()
+            suggestJob?.cancel()
+            search = search.copy(suggest = SuggestResponse(), submission = null)
+        }
         if (m != mode || channels !is Load.Ready) {
             mode = m
             hero = null
@@ -433,11 +481,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun loadChannels(m: Mode) {
         val c = client ?: return
+        channelsJob?.cancel()
         channels = Load.Loading
-        viewModelScope.launch {
-            channels = runCatching { c.channels(m) }.fold({ Load.Ready(it) }, { Load.Failed(errorOf(it)) })
+        channelsJob = viewModelScope.launch {
+            val result = runCatching { c.channels(m) }
+            ensureActive()
+            channels = result.fold({ Load.Ready(it) }, { Load.Failed(errorOf(it)) })
             val list = channels.valueOrNull.orEmpty()
-            if (mode == m && (channelId == null || list.none { it.id == channelId })) list.firstOrNull()?.let { selectChannel(it) }
+            if (channelId == null || list.none { it.id == channelId }) list.firstOrNull()?.let { selectChannel(it) }
         }
     }
 
@@ -471,7 +522,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun ensureFeed(m: Mode, channel: String) {
         val key = feedKey(m, channel)
         val st = feeds[key]
-        if (st == null || st.load is Load.Failed) loadFeed(m, channel, st?.filter ?: emptyMap())
+        if (st == null || st.load is Load.Failed || (m == Mode.HONGGUO && channel == "track")) {
+            loadFeed(m, channel, st?.filter ?: emptyMap())
+        }
     }
 
     fun reloadFeed() {
@@ -513,7 +566,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (feeds[key] !== pending) return@launch
             val merged = if (next == null) pageNow else pageNow.copy(items = pageNow.items + next.items, nextCursor = next.nextCursor, hasMore = next.hasMore)
             feeds[key] = st.copy(load = Load.Ready(merged))
-            shortQueue?.let { q -> if (q.feedKey == key && next != null) shortQueue = q.copy(cards = q.cards + next.items) }
+            playbackQueue?.let { q -> if (q.feedKey == key && next != null) playbackQueue = q.append(next.items) }
         }
     }
 
@@ -537,12 +590,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- opening things
 
-    /** OK on a card. [list] is its row/grid, used as the vertical feed or live channel list. */
+    /** OK on a card. [list] is its row or grid, used for adjacent videos or live channels. */
     fun openCard(card: MediaCard, list: List<MediaCard> = listOf(card), feedKey: String? = null) {
+        if (card.reservationOnly()) {
+            showToast("这部短剧还未上线")
+            return
+        }
         restoreFocusKey = lastFocusKey
         when (openActionFor(card)) {
             OpenAction.DETAIL -> openDetail(card)
             OpenAction.LONG_PLAYER -> {
+                val cards = list.filter { openActionFor(it) == OpenAction.LONG_PLAYER }.ifEmpty { listOf(card) }
+                playbackQueue = PlaybackQueue(cards, cards.indexOf(card).coerceAtLeast(0), feedKey)
                 playOrigin = card
                 play(requestFor(card), live = false)
             }
@@ -553,10 +612,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 play(requestFor(card), live = true)
             }
             OpenAction.SHORT_FEED -> {
-                val cards = list.ifEmpty { listOf(card) }
-                shortQueue = ShortQueue(cards, cards.indexOf(card).coerceAtLeast(0), feedKey)
+                val cards = list.filterNot { it.reservationOnly() }.ifEmpty { listOf(card) }
+                playbackQueue = PlaybackQueue(cards, cards.indexOf(card).coerceAtLeast(0), feedKey)
                 intent(UiIntent.PlayShort)
-                playShortCurrent()
+                playQueuedCard()
             }
         }
     }
@@ -684,10 +743,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // --- vertical feed ---
 
-    private fun playShortCurrent() {
-        val q = shortQueue ?: return
+    private fun playQueuedCard() {
+        val q = playbackQueue ?: return
         playOrigin = q.current
-        resolve(requestFor(q.current))
+        resolve(queuedRequestFor(q.current))
+    }
+
+    /** A quality picked while playing a queue carries to the next card from the same source. */
+    private fun queuedRequestFor(card: MediaCard): PlayRequest {
+        val now = playback.request
+        return requestFor(card).copy(quality = now?.quality?.takeIf { now.source == card.source }.orEmpty())
     }
 
     /** ↑/↓ in the vertical stage: a drama steps episodes, a feed steps videos. */
@@ -697,16 +762,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             episodeStep(delta)
             return
         }
-        val q = shortQueue ?: return
-        val i = q.index + delta
-        if (i !in q.cards.indices) {
+        stepQueue(delta)
+    }
+
+    private fun videoStep(delta: Int) {
+        val session = playback.session ?: return
+        if (session.episodes.size > 1) episodeStep(delta) else stepQueue(delta)
+    }
+
+    private fun stepQueue(delta: Int) {
+        val q = playbackQueue?.step(delta)
+        if (q == null) {
             showToast(if (delta > 0) "没有更多了" else "已经是第一个")
             return
         }
-        shortQueue = q.copy(index = i)
-        playShortCurrent()
+        playbackQueue = q
+        playQueuedCard()
         val key = q.feedKey
-        if (key != null && i >= q.cards.size - 3) {
+        if (key != null && q.index >= q.cards.size - 3) {
             val (m, ch) = key.split('/', limit = 2)
             Mode.fromId(m)?.let { loadMore(it, ch) }
         }
@@ -714,9 +787,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Resolves the next video in the background so ↓ starts at once. */
     private fun prefetchNext() {
-        val q = shortQueue ?: return
+        val q = playbackQueue ?: return
         val next = q.cards.getOrNull(q.index + 1) ?: return
-        val req = requestFor(next)
+        val req = queuedRequestFor(next)
         val key = keyOf(req)
         if (prefetched.containsKey(key)) return
         val c = client ?: return
@@ -753,7 +826,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun authorIdOf(s: PlaySession): String =
-        shortQueue?.current?.takeIf { it.id == s.id }?.authorId ?: ""
+        playbackQueue?.current?.takeIf { it.id == s.id }?.authorId ?: ""
 
     private fun actionToast(action: InteractAction, a: dev.margbug.mydouyin.tv.core.PlayActions) = when (action) {
         InteractAction.LIKE -> if (a.liked) "已点赞" else "已取消点赞"
@@ -825,14 +898,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var suggestJob: Job? = null
+    private var searchJob: Job? = null
 
     private fun loadSuggest() {
         val c = client ?: return
         val q = search.text
+        val currentMode = mode
         suggestJob?.cancel()
         suggestJob = viewModelScope.launch {
             delay(250)
-            runCatching { c.suggest(q) }.onSuccess { search = search.copy(suggest = it) }
+            runCatching { c.suggest(q, currentMode) }.onSuccess {
+                ensureActive()
+                search = search.copy(suggest = it)
+            }
         }
     }
 
@@ -843,14 +921,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return if (s.layout == KeyboardLayout.T9 && s.t9Digits.isNotEmpty()) pool.filter { T9.matches(s.t9Digits, it) } else pool
     }
 
-    fun submitSearch(query: String) {
+    fun submitSearch(query: String, allSources: Boolean = false) {
         val q = query.trim()
         if (q.isEmpty()) return
+        runSearch(SearchSubmission(q, if (allSources) null else mode))
+    }
+
+    fun retrySearch() {
+        search.submission?.let { runSearch(it.copy(load = Load.Loading)) }
+    }
+
+    private fun runSearch(submission: SearchSubmission) {
         val c = client ?: return
-        search = search.copy(submitted = q, results = Load.Loading)
-        viewModelScope.launch {
-            val r = runCatching { c.search(q) }
-            if (search.submitted == q) search = search.copy(results = r.fold({ Load.Ready(it) }, { Load.Failed(errorOf(it)) }))
+        searchJob?.cancel()
+        search = search.copy(submission = submission)
+        searchJob = viewModelScope.launch {
+            val result = runCatching { c.search(submission.query, submission.mode) }
+            ensureActive()
+            val load = result.fold({ Load.Ready(it) }, { Load.Failed(errorOf(it)) })
+            search = search.copy(submission = submission.copy(load = load))
             loadSuggest()
         }
     }
@@ -917,15 +1006,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 login = login?.copy(start = Load.Failed(errorOf(it)))
                 return@launch
             }
-            login = login?.copy(start = Load.Ready(start))
+            var code = start
+            login = login?.copy(start = Load.Ready(code))
             val deadline = SystemClock.uptimeMillis() + start.expiresInSec * 1000L
+            var interval = start.pollIntervalSec.coerceAtLeast(2) * 1_000L
             while (SystemClock.uptimeMillis() < deadline) {
-                delay(2_000)
+                delay(interval)
+                if (SystemClock.uptimeMillis() >= deadline) break
                 val poll = runCatching { c.qrPoll(m, start.sessionId) }.getOrElse {
                     if (it is CancellationException) throw it
                     null
                 } ?: continue
-                login = login?.copy(message = poll.message.ifEmpty { pollLabel(poll.status) })
+                if (poll.slowDown) interval += 5_000
+                if (poll.qrUrl.isNotEmpty()) code = code.copy(qrUrl = poll.qrUrl)
+                login = login?.copy(start = Load.Ready(code), message = poll.message.ifEmpty { pollLabel(poll.status) }, retry = poll.dead)
                 if (poll.done) {
                     showToast("${m.fallbackLabel} 登录成功 ${poll.account}")
                     refreshAuth()
@@ -934,9 +1028,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     closeLogin()
                     return@launch
                 }
-                if (poll.dead) break
+                if (poll.dead) return@launch
             }
-            login = login?.copy(message = "二维码已过期，按 OK 刷新")
+            login = login?.copy(message = "二维码已过期", retry = true)
         }
     }
 
@@ -988,10 +1082,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    var accountMode by mutableStateOf(Mode.YOUTUBE)
+        private set
+
+    fun openAccount(m: Mode) {
+        accountMode = m
+        intent(UiIntent.OpenModal(ModalKind.LOGOUT))
+    }
+
     fun logout(m: Mode) {
         val c = client ?: return
         viewModelScope.launch {
             runCatching { c.logout(m) }.onSuccess {
+                if ((remote as? RemoteState.Modal)?.kind == ModalKind.LOGOUT) closeModal()
                 showToast("已退出 ${m.fallbackLabel}")
                 refreshAuth()
                 loadModes()
@@ -1015,7 +1118,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val c = client ?: return
         peers = Load.Loading
         viewModelScope.launch {
-            val wifi = getApplication<Application>().getSystemService(WifiManager::class.java)
+            val appContext = getApplication<Application>().applicationContext
+            val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             val lock = runCatching { wifi?.createMulticastLock("mydouyin-companion")?.apply { setReferenceCounted(false); acquire() } }.getOrNull()
             try {
                 peers = runCatching { c.discoverCompanions() }.fold({ Load.Ready(it) }, { Load.Failed(errorOf(it)) })

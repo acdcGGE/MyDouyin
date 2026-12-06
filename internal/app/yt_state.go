@@ -144,6 +144,11 @@ type ytApp struct {
 	player   *ytPlayer
 	prefetch ytWatchPrefetch
 
+	downloads           []*ytDownloadJob
+	downloadsOpen       bool
+	downloadOptions     *ytDownloadOptions
+	downloadOptionsOpen bool
+
 	authChecked       bool
 	signedIn          bool
 	account           yt.Account

@@ -55,7 +55,12 @@ func (c *Client) BrowseRemote(ctx context.Context, lib RemoteLibrary, dirPath st
 	if strings.TrimSpace(dirPath) != "" {
 		dir = cleanRemotePath(dirPath)
 	}
-	items, err := c.listRemote(ctx, lib, dir)
+	var items []remoteItem
+	if lib.Kind == RemoteOpenList {
+		items, err = c.alistList(ctx, lib, dir, 0)
+	} else {
+		items, err = c.davList(ctx, lib, dir)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +141,7 @@ func (c *Client) listRemote(ctx context.Context, lib RemoteLibrary, dir string) 
 	if lib.Kind == RemoteWebDAV {
 		return c.davList(ctx, lib, dir)
 	}
-	return c.alistList(ctx, lib, dir)
+	return c.alistList(ctx, lib, dir, remoteMaxPages)
 }
 
 // walkSearch lists the root and then at most remoteWalkDirs subfolders, two
@@ -189,9 +194,10 @@ type alistObj struct {
 	RawURL   string `json:"raw_url"`
 }
 
-func (c *Client) alistList(ctx context.Context, lib RemoteLibrary, dir string) ([]remoteItem, error) {
+// A zero maxPages reads the whole directory for browsing and playlists.
+func (c *Client) alistList(ctx context.Context, lib RemoteLibrary, dir string, maxPages int) ([]remoteItem, error) {
 	var out []remoteItem
-	for page := 1; page <= remoteMaxPages; page++ {
+	for page := 1; maxPages == 0 || page <= maxPages; page++ {
 		var data struct {
 			Content []alistObj `json:"content"`
 			Total   int        `json:"total"`
@@ -203,7 +209,8 @@ func (c *Client) alistList(ctx context.Context, lib RemoteLibrary, dir string) (
 		for _, o := range data.Content {
 			out = append(out, alistItem(lib, dir, o))
 		}
-		if len(data.Content) < remotePageSize || len(out) >= data.Total {
+		if len(data.Content) == 0 || (data.Total > 0 && len(out) >= data.Total) ||
+			(data.Total == 0 && len(data.Content) < remotePageSize) {
 			break
 		}
 	}

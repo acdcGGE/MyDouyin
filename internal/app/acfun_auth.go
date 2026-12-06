@@ -330,12 +330,12 @@ func (a *app) acfunAccountCapsule(c *ui.Context, nameW float32) {
 	if d.signedIn {
 		name := acfunFirstNonEmpty(d.account.Name, "AcFun 账号")
 		btn := ui.ButtonBase(c.Key("acfun-account")).Height(32).Padding(0, 11, 0, 5).Gap(7).Radius(16).
-			AlignItems(ui.Center).FocusRing(false).Label(name)
+			AlignItems(ui.Center).FocusRing(false).Label(tl(name))
 		on := d.accountOpen
 		btn.Background(onOff(on || btn.Hovered(), pal.pillHoverBg, pal.pillBg)).
 			Border(1, onOff(on, pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
 			a.acfunAvatar(c, d, name, 22)
-			ui.Text(c, name).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
+			ui.Text(c, tl(name)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
 		})
 		if btn.Clicked() {
 			d.accountOpen = !d.accountOpen
@@ -343,10 +343,10 @@ func (a *app) acfunAccountCapsule(c *ui.Context, nameW float32) {
 		return
 	}
 	btn := ui.ButtonBase(c.Key("acfun-login")).Height(32).PaddingX(12).Gap(6).Radius(16).
-		AlignItems(ui.Center).FocusRing(false).Label("登录")
+		AlignItems(ui.Center).FocusRing(false).Label(tl("登录"))
 	btn.Background(onOff(btn.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder).Children(func() {
 		ui.Icon(c, iconUser).Size(14, 14).TextColor(pal.text)
-		ui.Text(c, "登录").FontSize(12.5).FontWeight(500).TextColor(pal.text)
+		ui.Text(c, tl("登录")).FontSize(12.5).FontWeight(500).TextColor(pal.text)
 	})
 	if btn.Clicked() {
 		a.acfunOpenLogin(d)
@@ -365,7 +365,7 @@ func (a *app) acfunAvatar(c *ui.Context, d *acfunApp, name string, size float32)
 		initial = string(r[0])
 	}
 	ui.Box(c).Size(size, size).Radius(size / 2).Background(pal.accent.Alpha(0.16)).Center().Children(func() {
-		ui.Text(c, initial).FontSize(size * 0.48).FontWeight(700).TextColor(pal.accent).SingleLine()
+		ui.Text(c, tl(initial)).FontSize(size * 0.48).FontWeight(700).TextColor(pal.accent).SingleLine()
 	})
 }
 
@@ -380,7 +380,7 @@ func (a *app) acfunLoginDialog(c *ui.Context) {
 		w, h := c.Size()
 		panel.Width(min(880, w-48)).Height(min(640, h-48)).Radius(16).Clip().
 			Background(pal.popover).Border(1, pal.popoverBd).
-			Shadow(0, 20, 48, -12, pal.cardShadow).Label("登录 AcFun")
+			Shadow(0, 20, 48, -12, pal.cardShadow).Label(tl("登录 AcFun"))
 		dlgTheme := *c.Theme()
 		dlgTheme.Background = pal.popover
 		ui.Themed(c, &dlgTheme).Fill().Background(ui.Transparent).Children(func() {
@@ -388,7 +388,7 @@ func (a *app) acfunLoginDialog(c *ui.Context) {
 				if acfunLogo != nil {
 					ui.Image(c, acfunLogo).Size(22, 22).Radius(6).Fit(ui.Cover)
 				}
-				ui.Text(c, "登录 AcFun").FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
+				ui.Text(c, tl("登录 AcFun")).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
 				status := d.webLoginStatus
 				statusColor := pal.muted
 				if d.webLoginErr != "" {
@@ -397,8 +397,8 @@ func (a *app) acfunLoginDialog(c *ui.Context) {
 				} else if status == "" {
 					status = "请在下方页面完成登录，成功后自动保存"
 				}
-				ui.Text(c, status).FontSize(12.5).TextColor(statusColor).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-				if d.webLogin != nil && ui.Button(c.Key("acfun-weblogin-reload"), "刷新").Disabled(d.webLoginSaving).Clicked() {
+				ui.Text(c, tl(status)).FontSize(12.5).TextColor(statusColor).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				if d.webLogin != nil && ui.Button(c.Key("acfun-weblogin-reload"), tl("刷新")).Disabled(d.webLoginSaving).Clicked() {
 					d.webLoginErr = ""
 					d.webLogin.Page().Reload()
 				}
@@ -412,9 +412,9 @@ func (a *app) acfunLoginDialog(c *ui.Context) {
 			} else {
 				ui.Column(c).Grow(1).Center().Padding(24).Gap(10).Children(func() {
 					msg := acfunFirstNonEmpty(d.webLoginErr, "正在准备应用内登录页…")
-					ui.Text(c, msg).FontSize(13).TextColor(pal.muted).TextAlign(ui.Center).MaxLines(3)
+					ui.Text(c, tl(msg)).FontSize(13).TextColor(pal.muted).TextAlign(ui.Center).MaxLines(3)
 					if d.webLoginErr != "" {
-						if ui.Button(c.Key("acfun-weblogin-retry"), "重试").Clicked() {
+						if ui.Button(c.Key("acfun-weblogin-retry"), tl("重试")).Clicked() {
 							a.acfunStartWebLogin(d)
 						}
 					}
@@ -437,7 +437,7 @@ func (a *app) acfunAccountDialog(c *ui.Context) {
 		back.Background(ui.RGBA(0, 0, 0, 0.5))
 		panel.Width(360).Padding(22, 24).Gap(14).Radius(18).
 			AlignItems(ui.Center).Background(pal.popover).Border(1, pal.popoverBd).
-			Shadow(0, 20, 48, -12, pal.cardShadow).Label("AcFun 账号")
+			Shadow(0, 20, 48, -12, pal.cardShadow).Label(tl("AcFun 账号"))
 		dlgTheme := *c.Theme()
 		dlgTheme.Background = pal.popover
 		ui.Themed(c, &dlgTheme).FillWidth().AlignItems(ui.Center).Gap(14).Background(ui.Transparent).Children(func() {
@@ -446,7 +446,7 @@ func (a *app) acfunAccountDialog(c *ui.Context) {
 					if acfunLogo != nil {
 						ui.Image(c, acfunLogo).Size(22, 22).Radius(6).Fit(ui.Cover)
 					}
-					ui.Text(c, "AcFun 账号").FontSize(15.5).FontWeight(700).TextColor(pal.strong)
+					ui.Text(c, tl("AcFun 账号")).FontSize(15.5).FontWeight(700).TextColor(pal.strong)
 				})
 				if iconButton(c.Key("acfun-account-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 					open = false
@@ -454,13 +454,13 @@ func (a *app) acfunAccountDialog(c *ui.Context) {
 			})
 			name := acfunFirstNonEmpty(d.account.Name, "AcFun 账号")
 			a.acfunAvatar(c, d, name, 64)
-			ui.Text(c, name).FontSize(15).FontWeight(600).TextColor(pal.strong).SingleLine()
-			ui.Text(c, "已登录 AcFun").FontSize(12).TextColor(pal.muted).SingleLine()
+			ui.Text(c, tl(name)).FontSize(15).FontWeight(600).TextColor(pal.strong).SingleLine()
+			ui.Text(c, tl("已登录 AcFun")).FontSize(12).TextColor(pal.muted).SingleLine()
 			ui.Row(c).Gap(10).Children(func() {
-				if ui.Button(c.Key("acfun-logout"), "退出登录").Disabled(d.logoutBusy).Clicked() {
+				if ui.Button(c.Key("acfun-logout"), tl("退出登录")).Disabled(d.logoutBusy).Clicked() {
 					a.acfunLogout(d)
 				}
-				if ui.Button(c.Key("acfun-account-done"), "完成").Clicked() {
+				if ui.Button(c.Key("acfun-account-done"), tl("完成")).Clicked() {
 					open = false
 				}
 			})

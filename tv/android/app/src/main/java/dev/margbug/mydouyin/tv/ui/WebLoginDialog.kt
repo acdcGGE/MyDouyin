@@ -2,6 +2,7 @@ package dev.margbug.mydouyin.tv.ui
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.os.Build
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -51,7 +52,16 @@ fun WebLoginDialog(vm: AppViewModel) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("登录 ${vm.modeInfo(site.mode).label}", style = MaterialTheme.typography.titleLarge, color = TvColors.text)
-                Text("请在网页中登录并完成验证，然后点「完成登录」。", style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim)
+                Text(
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                        // Android 5.1's system WebView is too old for some login pages (#144).
+                        "这台电视的系统较老，网页可能打不开；打不开时请改用扫码或「桌面伴侣」登录。"
+                    } else {
+                        "请在网页中登录并完成验证，然后点「完成登录」。"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TvColors.textDim,
+                )
                 AndroidView<View>(
                     factory = { context ->
                         val view = try {
@@ -80,6 +90,13 @@ fun WebLoginDialog(vm: AppViewModel) {
                                     return true
                                 }
 
+                                @Suppress("OVERRIDE_DEPRECATION")
+                                override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
+                                    if (site.allowsNavigation(url)) return false
+                                    pageError = "请使用本站提供的登录方式。"
+                                    return true
+                                }
+
                                 override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                                     if (!site.allowsNavigation(url)) {
                                         view.stopLoading()
@@ -91,6 +108,13 @@ fun WebLoginDialog(vm: AppViewModel) {
 
                                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                                     if (request.isForMainFrame) pageError = "登录页打不开，请关闭后重试。"
+                                }
+
+                                @Suppress("OVERRIDE_DEPRECATION")
+                                override fun onReceivedError(view: WebView, code: Int, description: String?, failingUrl: String?) {
+                                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                                        pageError = "登录页打不开，请关闭后重试。"
+                                    }
                                 }
                             }
                             loadUrl(site.loginUrl)

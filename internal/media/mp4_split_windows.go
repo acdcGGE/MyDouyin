@@ -16,12 +16,11 @@ import (
 // output device, and a streaming voice treats decoder errors like EOF.
 type mp4Sound struct {
 	*AudioDecoder
-	first    []float32
-	frame    int64
-	failed   atomic.Bool
-	ended    atomic.Bool
-	original string
-	proxy    *mp4Split // nil for a file decoded entirely by Source Reader
+	first  []float32
+	frame  int64
+	failed atomic.Bool
+	ended  atomic.Bool
+	proxy  *mp4Split // nil for a file decoded entirely by Source Reader
 }
 
 func (d *mp4Sound) Read(samples []float32) (int, error) {
@@ -57,9 +56,17 @@ func (d *mp4Sound) SetPosition(frame int64) error {
 func openProxiedVideo(ctx context.Context, original string, release func(), vod bool, opts StreamOptions) (*Live, error) {
 	route := localProxy.routeOf(original)
 	base := original[:strings.LastIndexByte(original, '/')+1]
-	if route != nil && route.mp4 != nil {
+	var openSplit func() *Live
+	switch {
+	case route == nil:
+	case route.mp4 != nil:
+		openSplit = func() *Live { return openMP4Split(original, base, release, opts, route.mp4) }
+	case route.dash != nil && route.dash.videoOnlyInit != nil && opts.SplitAudio && vod:
+		openSplit = func() *Live { return openDASHSplit(original, base, release, opts, route.dash) }
+	}
+	if openSplit != nil {
 		stop := context.AfterFunc(ctx, release)
-		l := openMP4Split(original, base, release, opts, route.mp4)
+		l := openSplit()
 		stop()
 		if err := ctx.Err(); err != nil {
 			if l != nil {
@@ -96,7 +103,7 @@ func openMP4Split(original, base string, release func(), opts StreamOptions, s *
 	// Let D3D and the sound decoder open together. Both readers share the
 	// proxy cache and we publish the player only after audio has decoded.
 	sound := make(chan *mp4Sound, 1)
-	go func() { sound <- openMP4Sound(original, base+mp4SplitAudio, s) }()
+	go func() { sound <- openMP4Sound(base+mp4SplitAudio, s) }()
 	vp, err := openVideoURL(base + mp4SplitVideo)
 	if err != nil {
 		s.stopSplit()
@@ -114,13 +121,13 @@ func openMP4Split(original, base string, release func(), opts StreamOptions, s *
 		return nil
 	}
 	l := newLive(vp, release, true, opts)
-	l.split = &splitAudio{mp4: d, p: audio.NewPlayer(d)}
+	l.split = &splitAudio{mp4: d, p: audio.NewPlayer(d), native: original}
 	l.split.p.SetPreservesPitch(true)
-	l.applyVolumeLocked()
+	vp.SetVolume(l.volumeLocked()) // l is not shared yet
 	return l
 }
 
-func openMP4Sound(original, source string, s *mp4Split) *mp4Sound {
+func openMP4Sound(source string, s *mp4Split) *mp4Sound {
 	ensureMTAAnchor()
 	dec, err := openAudioDecoder(source)
 	if err != nil {
@@ -134,42 +141,5 @@ func openMP4Sound(original, source string, s *mp4Split) *mp4Sound {
 		VideoDiagf("split MP4 first audio frame: %v", err)
 		return nil
 	}
-	return &mp4Sound{AudioDecoder: dec, first: first[:n], original: original, proxy: s}
-}
-
-func (l *Live) restoreMP4AudioLocked() {
-	s := l.split
-	if s == nil || s.mp4 == nil || s.mp4.proxy == nil {
-		return
-	}
-	if !s.mp4.failed.Load() && !s.mp4.proxy.failed.Load() && audio.Err() == nil && l.vp.Err() == nil {
-		return
-	}
-	VideoDiagf("split MP4 restoring native playback")
-	vp, err := openVideoURL(s.mp4.original)
-	if err != nil {
-		VideoDiagf("split MP4 native playback: %v", err)
-		return
-	}
-	s.mp4.proxy.stopSplit()
-	old := l.vp
-	if !l.hasPending {
-		l.pendingSeek = old.Position()
-		if l.seeking {
-			l.pendingSeek = l.seekTarget
-		}
-	}
-	l.hasPending = l.pendingSeek > 0
-	l.seeking = l.hasPending
-	l.vp = vp
-	l.split = nil
-	old.Close()
-	s.close()
-	vp.SetLoop(l.loop)
-	vp.SetMuted(l.muted)
-	l.applyVolumeLocked()
-	if !l.paused {
-		vp.SetRate(l.speed)
-		vp.Play()
-	}
+	return &mp4Sound{AudioDecoder: dec, first: first[:n], proxy: s}
 }

@@ -81,6 +81,41 @@ func testDownloadSABR(t *testing.T, codec string) {
 	if !bytes.Contains(b, []byte("mehd")) {
 		t.Error("no mehd: Media Foundation would show no duration")
 	}
+
+	resumed := filepath.Join(t.TempDir(), "resumed.mp4")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := DownloadSABR(ctx, srv.Client(), nil, src, resumed, func(done, _ time.Duration) {
+		if done == 2*time.Second {
+			cancel()
+		}
+	}); err != context.Canceled {
+		t.Fatalf("interrupt: %v", err)
+	}
+	part, err := os.OpenFile(resumed+".part", os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an interruption in the middle of the next complete fragment.
+	if _, err := part.Write([]byte{0, 0, 0, 32, 'm', 'o', 'o', 'f', 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := part.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var reported []time.Duration
+	if err := DownloadSABR(t.Context(), srv.Client(), nil, src, resumed, func(done, _ time.Duration) {
+		reported = append(reported, done)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(reported) != 2 || reported[0] != 2*time.Second || reported[1] != 3*time.Second {
+		t.Fatalf("resumed progress: %v", reported)
+	}
+	out, err := os.ReadFile(resumed)
+	if err != nil || !bytes.Equal(out, b) {
+		t.Fatalf("resumed MP4 differs from uninterrupted download: %v", err)
+	}
 }
 
 // Windows plays AV1, which MPEG-TS cannot carry, as one fMP4 stream of both

@@ -30,13 +30,13 @@ func (a *app) modeDock(c *ui.Context, prefix string, winH float32, items []modeD
 	dock.Width(dockCollapsedW + (dockExpandedW-dockCollapsedW)*progress)
 
 	dock.Children(func() {
-		if dockRow(c, prefix+":hist", iconHistory, "历史", a.hubUI.open, pal.accent, labelAlpha) {
+		if dockRow(c, prefix+":hist", iconHistory, "历史", a.hubUI.open, pal.accent, dockLook{labelAlpha: labelAlpha}, "") {
 			a.openHubHistory()
 		}
 		ui.Box(c.Key(prefix+"-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 		for _, it := range items {
 			b := ui.ButtonBase(c.Key(prefix + ":" + it.key)).Row().Height(dockItemH).PaddingX(11).
-				Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(it.label)
+				Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(it.label))
 			bg, color := ui.Transparent, pal.muted
 			switch {
 			case it.active:
@@ -55,7 +55,7 @@ func (a *app) modeDock(c *ui.Context, prefix string, winH float32, items []modeD
 			b.Children(func() {
 				ui.Icon(c, it.icon).Size(22, 22).TextColor(color).AnimatePose(ui.Pose{Scale: iconScale}, ui.Snappy)
 				if labelAlpha > 0.01 {
-					ui.Text(c, it.label).FontSize(13.5).FontWeight(onOff(it.active, 600, 500)).
+					ui.Text(c, tl(it.label)).FontSize(13.5).FontWeight(onOff(it.active, 600, 500)).
 						TextColor(color).SingleLine().Opacity(labelAlpha).
 						AnimatePose(ui.Pose{X: (1 - labelAlpha) * -6}, ui.Snappy)
 				}

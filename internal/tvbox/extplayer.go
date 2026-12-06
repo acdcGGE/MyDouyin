@@ -72,6 +72,8 @@ func DetectExternalPlayers(custom string) []ExternalPlayer {
 			join(pf86, "DAUM", "PotPlayer", "PotPlayerMini.exe"))
 		add("mpv", "mpv", "mpv.exe", join(pf, "mpv", "mpv.exe"), join(local, "Programs", "mpv", "mpv.exe"),
 			join(home, "scoop", "apps", "mpv", "current", "mpv.exe"), join(os.Getenv("ProgramData"), "chocolatey", "bin", "mpv.exe"))
+		// SVP 4's own mpv, built with the VapourSynth its frame interpolation needs.
+		add("svp-mpv", "mpv（SVP）", join(pf86, "SVP 4", "mpv64", "mpv.exe"), join(pf, "SVP 4", "mpv64", "mpv.exe"))
 		add("mpvnet", "mpv.net", "mpvnet.exe", join(pf, "mpv.net", "mpvnet.exe"), join(local, "Programs", "mpv.net", "mpvnet.exe"))
 		add("vlc", "VLC", "vlc.exe", join(pf, "VideoLAN", "VLC", "vlc.exe"), join(pf86, "VideoLAN", "VLC", "vlc.exe"))
 		add("mpc-hc", "MPC-HC", "mpc-hc64.exe", join(pf, "MPC-HC", "mpc-hc64.exe"),
@@ -121,6 +123,12 @@ func BuildExternalPlayerArgs(player ExternalPlayer, streamURL, title string, hea
 	if strings.HasSuffix(strings.TrimRight(player.Path, "/"), ".app") {
 		return "open", []string{"-a", player.Path, streamURL}, nil
 	}
+	var opts []string
+	for _, a := range player.Args {
+		if a = cleanCLIValue(a); a != "" && a != "--" {
+			opts = append(opts, a)
+		}
+	}
 	title = cleanCLIValue(title)
 	ua, referer := "", ""
 	var other []string
@@ -137,7 +145,7 @@ func BuildExternalPlayerArgs(player ExternalPlayer, streamURL, title string, hea
 			other = append(other, k+": "+v)
 		}
 	}
-	var args []string
+	args := opts
 	switch playerKind(player) {
 	case "mpv":
 		if title != "" {
@@ -165,8 +173,8 @@ func BuildExternalPlayerArgs(player ExternalPlayer, streamURL, title string, hea
 			args = append(args, "--http-referrer="+referer)
 		}
 		args = append(args, "--", streamURL)
-	case "potplayer":
-		args = append(args, streamURL)
+	case "potplayer": // the address first, its /options after
+		args = append([]string{streamURL}, opts...)
 		if ua != "" {
 			args = append(args, "/user_agent="+ua)
 		}
@@ -178,6 +186,10 @@ func BuildExternalPlayerArgs(player ExternalPlayer, streamURL, title string, hea
 	}
 	return player.Path, args, nil
 }
+
+// Kind is the family whose options p takes: "mpv", "vlc", "potplayer", or
+// "" for another program.
+func (p ExternalPlayer) Kind() string { return playerKind(p) }
 
 func playerKind(p ExternalPlayer) string {
 	id := strings.ToLower(p.ID)

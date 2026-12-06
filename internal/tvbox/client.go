@@ -51,6 +51,7 @@ type Client struct {
 	mediaProxyTr *http.Transport
 	api          *http.Client
 	media        *http.Client
+	liveMedia    *http.Client
 	proxy        atomic.Pointer[url.URL]
 
 	// Discovery endpoints; tests point them at httptest servers.
@@ -182,11 +183,16 @@ func New(cfg Config) *Client {
 	c.directTr.ForceAttemptHTTP2 = true // a custom TLS dial turns HTTP/2 off otherwise
 	c.api = &http.Client{Transport: netproxy.WithReleaseMirror(c.tr), Timeout: apiTimeout}
 	c.media = &http.Client{Transport: &mediaRoundTripper{c: c}}
+	c.liveMedia = &http.Client{Transport: &mediaRoundTripper{c: c, proxyFirst: true}}
 	return c
 }
 
 // MediaClient returns a client without a whole-request timeout for streams.
 func (c *Client) MediaClient() *http.Client { return c.media }
+
+// LiveMediaClient uses the configured proxy first for public hosts. A stalled
+// direct connection would otherwise use up the player’s live probe deadline.
+func (c *Client) LiveMediaClient() *http.Client { return c.liveMedia }
 
 func (c *Client) prefersProxy(host string) bool {
 	c.mu.RLock()
@@ -205,9 +211,10 @@ func (c *Client) markProxyHost(host string) {
 
 // mediaRoundTripper connects directly by default so domestic video CDNs are not
 // geo-blocked (403/404) by an overseas proxy, and automatically falls back to
-// c.tr (remembering the host for 30m) when a stream is only reachable via proxy.
+// the proxy (remembering the host for 30m) when it is only reachable that way.
 type mediaRoundTripper struct {
-	c *Client
+	c          *Client
+	proxyFirst bool
 }
 
 func (m *mediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -239,7 +246,7 @@ func (m *mediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		return m.c.directTr.RoundTrip(req)
 	}
 	host := req.URL.Host
-	if m.c.prefersProxy(host) {
+	if m.proxyFirst || m.c.prefersProxy(host) {
 		resp, err := m.c.mediaProxyTr.RoundTrip(req)
 		if err == nil && (resp == nil || resp.StatusCode < 400) {
 			return resp, err

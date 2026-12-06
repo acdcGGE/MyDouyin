@@ -72,8 +72,13 @@ class PlaybackController(
         private set
     var error: String? by mutableStateOf(null)
         private set
+    /** The rate the user picked; it lasts until the player closes. */
     var speed by mutableFloatStateOf(1f)
         private set
+    /** A held 2× (long press, held →) plays over [speed] and hands back to it on release. */
+    var boosted by mutableStateOf(false)
+        private set
+    internal val rate: Float get() = if (boosted) BOOST_SPEED else speed
     var videoAspect by mutableFloatStateOf(16f / 9f)
         private set
     var cues: CueTrack? by mutableStateOf(null)
@@ -136,6 +141,7 @@ class PlaybackController(
         cues = null
         danmaku.clear()
         speed = 1f
+        boosted = false
     }
 
     /** Activity onStop: free the decoders, remember where we were. */
@@ -181,7 +187,12 @@ class PlaybackController(
 
     fun setPlaybackSpeed(value: Float) {
         speed = value
-        player?.setPlaybackSpeed(value)
+        player?.setPlaybackSpeed(rate)
+    }
+
+    fun boost(on: Boolean) {
+        boosted = on
+        player?.setPlaybackSpeed(rate)
     }
 
     fun positionMs(): Long = player?.currentPosition ?: resumeAtMs
@@ -219,7 +230,7 @@ class PlaybackController(
 
     private fun prepare(p: ExoPlayer, s: PlaySession) {
         p.setMediaSource(mediaSource(s), resumeAtMs)
-        p.setPlaybackSpeed(speed)
+        p.setPlaybackSpeed(rate)
         p.playWhenReady = resumePlaying
         p.prepare()
     }
@@ -369,6 +380,10 @@ class PlaybackController(
 
     companion object {
         const val SEGMENT_MS = 360_000L
+        const val BOOST_SPEED = 2f
+
+        /** The rates the speed pickers offer. */
+        val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 
         /** A live frame is one danmaku object or a `{items:[...]}` batch. */
         fun parseLiveFrame(text: String): List<DanmakuItem> =

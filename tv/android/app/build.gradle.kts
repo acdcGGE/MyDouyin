@@ -12,6 +12,14 @@ val keystore = Properties().apply {
     rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
+// -Papi22=true (scripts/build-android-tv.sh --api22) builds the Android 5.1 package
+// (#144): its own application id, build directory and Go core, and the last
+// AndroidX/Media3/Coil releases that still support API 22. The default build is unchanged.
+val api22 = providers.gradleProperty("api22").map(String::toBoolean).getOrElse(false)
+if (api22) {
+    layout.buildDirectory.set(layout.projectDirectory.dir("build/api22"))
+}
+
 android {
     namespace = "dev.margbug.mydouyin.tv"
     // AndroidX dependencies require a newer compile SDK than targetSdk 35.
@@ -21,7 +29,8 @@ android {
 
     defaultConfig {
         applicationId = "dev.margbug.mydouyin.tv"
-        minSdk = 23
+        minSdk = if (api22) 22 else 23
+        if (api22) applicationIdSuffix = ".legacy"
         targetSdk = 35
         // The desktop app's version (mygo.json), so a release names both alike:
         // 0.2.73 is versionCode 273 (major*10000 + minor*100 + patch).
@@ -30,7 +39,7 @@ android {
             ?: error("no version in mygo.json")
         val (major, minor, patch) = desktop.destructured
         versionCode = major.toInt() * 10000 + minor.toInt() * 100 + patch.toInt()
-        versionName = "$major.$minor.$patch-tv"
+        versionName = "$major.$minor.$patch-tv" + if (api22) "-api22" else ""
     }
 
     splits {
@@ -73,9 +82,15 @@ android {
         buildConfig = true
     }
 
+    if (api22) {
+        sourceSets.named("main") {
+            jniLibs.setSrcDirs(listOf("build/api22-jni"))
+        }
+    }
+
     packaging {
-        // The Go core .so must be 16 KB aligned and stored uncompressed.
-        jniLibs.useLegacyPackaging = false
+        // Before API 23 the package installer extracts the 16 KB-aligned Go core.
+        jniLibs.useLegacyPackaging = api22
     }
 
     testOptions {
@@ -84,26 +99,33 @@ android {
 }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    val composeBom = if (api22) "2025.11.00" else "2026.09.00"
+    val tvMaterial = if (api22) "1.0.1" else "1.1.0"
+    val activity = if (api22) "1.11.0" else "1.13.0"
+    val lifecycle = if (api22) "2.9.4" else "2.10.0"
+    val media3 = if (api22) "1.8.0" else "1.11.1"
+    val coil = if (api22) "3.4.0" else "3.6.3"
+
+    implementation(platform("androidx.compose:compose-bom:$composeBom"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.tv:tv-material:1.1.0")
-    implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
+    implementation("androidx.tv:tv-material:$tvMaterial")
+    implementation("androidx.activity:activity-compose:$activity")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:$lifecycle")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:$lifecycle")
 
-    implementation("androidx.media3:media3-exoplayer:1.11.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
-    implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
-    implementation("androidx.media3:media3-ui:1.11.1")
-    implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
+    implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3")
+    implementation("androidx.media3:media3-exoplayer-dash:$media3")
+    implementation("androidx.media3:media3-ui:$media3")
+    implementation("androidx.media3:media3-datasource-okhttp:$media3")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    implementation("io.coil-kt.coil3:coil-compose:3.6.3")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
+    implementation("io.coil-kt.coil3:coil-compose:$coil")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:$coil")
     implementation("com.google.zxing:core:3.5.4")
 
     testImplementation("junit:junit:4.13.2")

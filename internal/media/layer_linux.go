@@ -14,7 +14,7 @@ type Layer struct{}
 func (l *Live) NewLayer() (*Layer, error) {
 	return nil, errors.New("media: native video layers are unavailable on Linux")
 }
-func (l *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radius float32) error {
+func (l *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radius float32, turns int) error {
 	return errors.New("media: native video layers are unavailable on Linux")
 }
 func (l *Layer) Ready() bool                   { return false }

@@ -3,12 +3,27 @@
 package media
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/audio"
+	"github.com/egoist/mygo/ui"
 )
+
+// splitSource is the timeline of a split stream's audio.ts: a VOD HLS
+// stream's segments (hlsSplit) or a DASH stream's audio subsegments
+// (dashPlan).
+type splitSource interface {
+	current() splitState
+	locate(t time.Duration) (int, time.Duration)
+	length() time.Duration
+	leadOf(i int) time.Duration
+	setPlayhead(t time.Duration)
+}
 
 // splitAudio is the sound of a split stream (StreamOptions.SplitAudio):
 // mygo/audio plays it, time-stretched, while Media Foundation plays the
@@ -16,10 +31,14 @@ import (
 // The picture keeps the time: the sound follows it, a little faster or
 // slower while it is near, from where the picture is when it is not.
 type splitAudio struct {
-	split *hlsSplit
+	split splitSource
 	base  string // the route's audio.ts
 	p     *audio.Player
+	dec   *splitDecoder // what p decodes from audio.ts
 	mp4   *mp4Sound
+	// native is the stream with its sound, which Media Foundation plays
+	// once the split one fails (restoreNative); "" for none.
+	native string
 
 	// The picture's and the sound's last positions, and when they moved
 	// to them.
@@ -44,17 +63,16 @@ func (s *splitAudio) state() splitState {
 }
 
 // syncLocked, from Live.Sync, starts the sound once the proxy split the
-// stream, and keeps it with the picture.
-func (s *splitAudio) syncLocked(l *Live) {
+// stream, and keeps it with the picture, which is at v.
+func (s *splitAudio) syncLocked(l *Live, v time.Duration) {
 	if s.p == nil {
-		dec := &splitDecoder{split: s.split, base: s.base}
-		s.p = audio.NewPlayer(dec)
+		s.dec = &splitDecoder{split: s.split, base: s.base}
+		s.p = audio.NewPlayer(s.dec)
 		s.p.SetPreservesPitch(true)
+		s.p.SetVolume(l.splitVolumeLocked())
 		s.speed = 0
-		l.applyVolumeLocked()
 	}
 	now := time.Now()
-	v := l.vp.Position()
 	if s.split != nil {
 		s.split.setPlayhead(v)
 	}
@@ -114,13 +132,111 @@ func (s *splitAudio) close() {
 	}
 }
 
+// failed tells the split sound stopped short of its end.
+func (s *splitAudio) failed() bool {
+	if s.mp4 != nil {
+		return s.mp4.failed.Load() || s.mp4.proxy != nil && s.mp4.proxy.failed.Load()
+	}
+	return s.dec != nil && s.dec.failed.Load()
+}
+
+// openDASHSplit plays the picture of the DASH stream at base without its
+// sound, and the sound, from audio.ts, through mygo/audio, which keeps its
+// pitch at any speed (#223). It returns nil, closing what it opened, when
+// either does not start: the muxed stream plays as before.
+func openDASHSplit(original, base string, release func(), opts StreamOptions, p *dashPlan) *Live {
+	dec := &splitDecoder{split: p, base: base + "audio.ts"}
+	sound := make(chan error, 1)
+	go func() { sound <- dec.prime() }()
+	vp, err := openVideoURL(base + dashSplitVideo)
+	if err != nil {
+		VideoDiagf("DASH split video open: %v", err)
+	}
+	if serr := <-sound; serr != nil || err != nil {
+		if serr != nil {
+			VideoDiagf("DASH split audio: %v", serr)
+		}
+		dec.Close()
+		if vp != nil {
+			vp.Close()
+		}
+		return nil
+	}
+	l := newLive(vp, release, true, opts)
+	l.split = &splitAudio{split: p, dec: dec, p: audio.NewPlayer(dec), native: original}
+	l.split.p.SetPreservesPitch(true)
+	vp.SetVolume(l.volumeLocked()) // l is not shared yet
+	return l
+}
+
+// restoreNative, from Sync, has Media Foundation play the stream's own
+// sound and picture again once the split ones failed, and reports whether
+// it took old, l's player whose error is oldErr, off l.
+func (l *Live) restoreNative(old *ui.VideoPlayer, oldErr error) bool {
+	l.mu.Lock()
+	s := l.split
+	if l.vp != old || s == nil || s.native == "" || !s.failed() && audio.Err() == nil && oldErr == nil {
+		l.mu.Unlock()
+		return false
+	}
+	l.mu.Unlock()
+	VideoDiagf("split sound failed, restoring native playback")
+	oldPos := old.Position()
+	vp, err := openVideoURL(s.native)
+	if err != nil {
+		VideoDiagf("native playback: %v", err)
+		l.mu.Lock()
+		s.native = "" // once: the player's error goes on to its owner
+		l.mu.Unlock()
+		return false
+	}
+
+	l.mu.Lock()
+	if l.closed || l.split != s { // closed, or restored by a frame meanwhile
+		l.mu.Unlock()
+		vp.Close()
+		return true
+	}
+	if s.mp4 != nil {
+		s.mp4.proxy.stopSplit()
+	}
+	if !l.hasPending {
+		l.pendingSeek = oldPos
+		if l.seeking {
+			l.pendingSeek = l.seekTarget
+		}
+	}
+	l.hasPending = l.pendingSeek > 0
+	l.seeking = l.hasPending
+	l.vp, l.split = vp, nil
+	l.afterPins = append(l.afterPins, func() {
+		old.Close()
+		s.close()
+	})
+	loop, muted, paused, speed := l.loop, l.muted, l.paused, l.speed
+	vol := l.volumeLocked()
+	l.unlockPinned()
+	defer l.unpin()
+	vp.SetLoop(loop)
+	vp.SetMuted(muted)
+	vp.SetVolume(vol)
+	if !paused {
+		vp.SetRate(speed)
+		vp.Play()
+	}
+	return true
+}
+
 // splitDecoder decodes audio.ts with Media Foundation, from the segment a
 // position is in. It keeps what it decoded last, as the player decodes about
 // a second ahead of what it plays: catching up with the picture, a seek
 // lands in that, or a little ahead, without opening the stream again.
 type splitDecoder struct {
-	split *hlsSplit
+	split splitSource
 	base  string
+	// failed: the sound stopped short of its end, which, for a stream
+	// with a native one to go back to, ends the split (restoreNative).
+	failed atomic.Bool
 
 	mu      sync.Mutex
 	dec     *AudioDecoder
@@ -168,6 +284,7 @@ func (d *splitDecoder) openLocked(frame int64) error {
 	dec, err := openAudioDecoder(fmt.Sprintf("%s?from=%d", d.base, i))
 	if err != nil {
 		VideoDiagf("split audio open %d: %v", i, err)
+		d.failed.Store(true)
 		return err
 	}
 	d.dec = dec
@@ -188,7 +305,20 @@ func (d *splitDecoder) decode(dst []float32) (int, error) {
 		d.hist = append(d.hist[:0], d.hist[2*over:]...)
 		d.histAt += int64(over)
 	}
+	if err != nil && (!errors.Is(err, io.EOF) || d.decNext < d.Len()-sampleRate/4) {
+		d.failed.Store(true)
+	}
 	return n, err
+}
+
+// prime decodes the sound's first frames, which tells it plays, and goes
+// back to its start.
+func (d *splitDecoder) prime() error {
+	first := make([]float32, 2*1024)
+	if n, err := d.Read(first); n == 0 {
+		return fmt.Errorf("no first frames: %v", err)
+	}
+	return d.SetPosition(0)
 }
 
 func (d *splitDecoder) Read(samples []float32) (int, error) {

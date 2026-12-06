@@ -293,6 +293,10 @@ type ExternalPlayer struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Path string `json:"path"`
+	// Args are options the player starts with, ahead of the address, as
+	// mpv's --vf=d3d11vpp=scale=2:scaling-mode=nvidia. A macOS .app opened
+	// with `open -a` takes none.
+	Args []string `json:"args,omitempty"`
 }
 
 // SkipRule stores per-title intro/outro skip durations in seconds.
@@ -476,6 +480,7 @@ type Service interface {
 	FetchImage(ctx context.Context, rawURL string, headers map[string]string) ([]byte, error)
 	FetchSubtitle(ctx context.Context, track SubtitleTrack, headers map[string]string) ([]SubtitleCue, error)
 	MediaClient() *http.Client
+	LiveMediaClient() *http.Client
 }
 
 // CineService extends Service with metadata discovery (Douban/TMDB), native
@@ -525,6 +530,7 @@ type CompanionService interface {
 	StartCompanion(ctx context.Context) (CompanionStatus, error)
 	StopCompanion() error
 	ResetCompanion(ctx context.Context) error
+	CompanionDownloadURL(ctx context.Context) (string, error)
 	InstallCompanion(ctx context.Context, source string, onProgress func(done, total int64)) (CompanionStatus, error)
 	Close() error
 }

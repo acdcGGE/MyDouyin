@@ -91,6 +91,17 @@ func postPlay(t *testing.T, c *Core, id string) (int, errorEnvelope) {
 	return resp.StatusCode, env
 }
 
+func TestYTBotChallengeDoesNotAskForDeviceLogin(t *testing.T) {
+	c := startYTCore(t)
+	newYTService = func(yt.Config) yt.Service {
+		return &fakeYT{ws: &yt.WatchSession{NeedSignIn: true, PlayabilityErr: "请登录，以便我们确认你不是聊天机器人"}}
+	}
+	status, env := postPlay(t, c, "dQw4w9WgXcQ")
+	if status != http.StatusForbidden || env.Error.Code != "youtube_verification" || env.Error.Action != ActionProxy {
+		t.Fatalf("play test: HTTP %d, %+v", status, env.Error)
+	}
+}
+
 // fakeCompanion is a paired desktop whose YouTube signer fails as told.
 type fakeCompanion struct {
 	mu   sync.Mutex

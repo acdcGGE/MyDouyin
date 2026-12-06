@@ -44,7 +44,7 @@ func (a *app) rrView(c *ui.Context) {
 	r := a.ensureRR()
 	a.rrEnsureActiveLoaded()
 
-	_, winH := c.Size()
+	_, winH := a.roomSize(c)
 	ui.Box(c.Key("rr-root")).Fill().Children(func() {
 		a.mainVideo.background(c, pal.bg)
 		if a.theater && a.rrPlaying() {
@@ -96,25 +96,15 @@ func (a *app) rrDock(c *ui.Context, r *rrApp, winH float32) {
 		{key: "mine", icon: iconUser, label: "我的", root: rrRootMine},
 	}
 
-	const dockItemH = float32(42)
-	estH := float32(16) + float32(len(items))*(dockItemH+5) + dockItemH + 5 + 9 // 历史 and its divider
-	dock := ui.Column(c.Key("rr-dock")).Absolute().Left(dockLeft).Top(max(66, (winH-estH)/2)).
-		Padding(8, 7).Gap(5).Radius(22).Clip().AlignItems(ui.Stretch).
-		Background(pal.dockTint).Border(1, pal.dockBorder).
-		InsetShadow(0, 1, 0, 0, pal.dockInset).Shadow(0, 16, 38, -8, pal.dockShadow).ZIndex(35)
-	progress := dock.AnimateTo("expand", onOff(dock.Hovered(), float32(1), 0), ui.Snappy)
-	progress = min(max(progress, 0), 1)
-	labelAlpha := min(max((progress-0.2)/0.8, 0), 1)
-	dock.Width(dockCollapsedW + (dockExpandedW-dockCollapsedW)*progress)
-
+	dock, look := a.dockFrame(c, "rr-dock", winH, len(items)+1, 1) // 历史 and its divider
 	dock.Children(func() {
-		if dockRow(c, "rr-dock:hist", iconHistory, "历史", a.hubUI.open, pal.accent, labelAlpha) {
+		if dockRow(c, "rr-dock:hist", iconHistory, "历史", a.hubUI.open, pal.accent, look, "") {
 			a.openHubHistory()
 		}
 		ui.Box(c.Key("rr-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 		for _, it := range items {
 			on := len(r.stack) == 0 && r.root == it.root
-			if dockRow(c, "rr-dock:"+it.key, it.icon, it.label, on, pal.accent, labelAlpha) {
+			if dockRow(c, "rr-dock:"+it.key, it.icon, it.label, on, pal.accent, look, "") {
 				a.rrSelectRoot(it.root)
 			}
 		}
@@ -129,7 +119,7 @@ func (a *app) rrTopBar(c *ui.Context, r *rrApp) {
 					a.rrPop()
 				}
 				if top.kind != rrPagePlayer && top.title != "" {
-					ui.Text(c, top.title).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(240)
+					ui.Text(c, tl(top.title)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(240)
 				}
 			} else {
 				a.brandSwitcher(c)
@@ -146,7 +136,7 @@ func (a *app) rrTopBar(c *ui.Context, r *rrApp) {
 		r.searchFieldEl = field
 		field.Children(func() {
 			in := ui.TextInputBase(c.Key("rr-search"), &a.query).Bind(&r.searchBox).Grow(1).MinWidth(0).
-				Placeholder("搜索美剧、韩剧、日剧、电影、动漫…").FontSize(13.5).Label("搜索人人视频")
+				Placeholder(tl("搜索美剧、韩剧、日剧、电影、动漫…")).FontSize(13.5).Label(tl("搜索人人视频"))
 			if in.Submitted() {
 				a.rrSearch(a.query)
 			} else if in.Changed() {
@@ -165,14 +155,14 @@ func (a *app) rrTopBar(c *ui.Context, r *rrApp) {
 			}
 			ui.Box(c).Width(1).Height(16).Background(pal.hairline)
 			goBtn := ui.ButtonBase(c.Key("rr-go")).Height(30).PaddingX(12).Gap(5).Radius(7).
-				AlignItems(ui.Center).FocusRing(false).Label("搜索按钮")
+				AlignItems(ui.Center).FocusRing(false).Label(tl("搜索按钮"))
 			if goBtn.Hovered() {
 				goBtn.Background(pal.hover)
 			}
 			goBtn.Children(func() {
 				ui.Icon(c, iconSearch).Size(14, 14).TextColor(onOff(goBtn.Hovered(), pal.accent, pal.text))
 				if fieldW >= searchIconW {
-					ui.Text(c, "搜索").FontSize(13).FontWeight(600).TextColor(onOff(goBtn.Hovered(), pal.accent, pal.text)).SingleLine()
+					ui.Text(c, tl("搜索")).FontSize(13).FontWeight(600).TextColor(onOff(goBtn.Hovered(), pal.accent, pal.text)).SingleLine()
 				}
 			})
 			if goBtn.Clicked() {
@@ -206,13 +196,9 @@ func (a *app) rrSearchList(c *ui.Context) {
 		}
 		ui.Column(c.Key("rr-sug-list")).Absolute().Top(top).Left(left).Width(width).Padding(8, 6).Radius(10).
 			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
-			a.hubSearchRows(c, q, func(w string) {
-				a.query = w
-				a.rrSearch(w)
-			})
 			for _, w := range words {
 				row := ui.Row(c.Key("rrsug:" + w)).Height(34).PaddingX(10).Gap(10).Radius(6).
-					AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(w)
+					AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(tl(w))
 				row.HandleInput(func(ev ui.InputEvent) bool {
 					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
 						a.query = w
@@ -226,9 +212,10 @@ func (a *app) rrSearchList(c *ui.Context) {
 				}
 				row.Children(func() {
 					ui.Icon(c, iconSearch).Size(13, 13).TextColor(pal.faint)
-					ui.Text(c, w).FontSize(13.5).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					ui.Text(c, tl(w)).FontSize(13.5).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				})
 			}
+			a.hubEverywhereRow(c, q)
 		})
 		return
 	}
@@ -239,16 +226,16 @@ func (a *app) rrSearchList(c *ui.Context) {
 	}
 	ui.Column(c.Key("rr-hot-list")).Absolute().Top(top).Left(left).Width(width).Padding(10, 8).Gap(4).Radius(10).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
-		a.hubSearchRows(c, "", func(w string) {
+		a.hubRecentRows(c, func(w string) {
 			a.query = w
 			a.rrSearch(w)
 		})
 		if len(r.hotSearch) > 0 {
-			ui.Text(c, "人人视频热搜").FontSize(12).FontWeight(600).TextColor(pal.faint).Margin(0, 8, 4, 8)
+			ui.Text(c, tl("人人视频热搜")).FontSize(12).FontWeight(600).TextColor(pal.faint).Margin(0, 8, 4, 8)
 		}
 		for i, it := range r.hotSearch[:min(10, len(r.hotSearch))] {
 			row := ui.Row(c.Key(fmt.Sprintf("rrhot:%d:%s:%s", i, it.DramaID, it.Title))).Height(34).PaddingX(8).Gap(8).Radius(6).
-				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(it.Title)
+				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(tl(it.Title))
 			if row.Hovered() {
 				row.Background(pal.hover)
 			}
@@ -282,18 +269,18 @@ func (a *app) rrSearchList(c *ui.Context) {
 				case 2:
 					numCol = ui.Hex("#f5b82e")
 				}
-				ui.Text(c, fmt.Sprint(i+1)).FontSize(12.5).FontWeight(700).TextColor(numCol).Width(18)
-				ui.Text(c, it.Title).FontSize(13).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				ui.Text(c, tl(fmt.Sprint(i+1))).FontSize(12.5).FontWeight(700).TextColor(numCol).Width(18)
+				ui.Text(c, tl(it.Title)).FontSize(13).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				if it.CornerMark != "" {
 					ui.Row(c).Height(18).PaddingX(5).Radius(4).AlignItems(ui.Center).Background(pal.accent.Alpha(0.14)).Children(func() {
-						ui.Text(c, it.CornerMark).FontSize(10).FontWeight(600).TextColor(pal.accent).SingleLine()
+						ui.Text(c, tl(it.CornerMark)).FontSize(10).FontWeight(600).TextColor(pal.accent).SingleLine()
 					})
 				}
 				if rrHasScore(it.Score) {
-					ui.Text(c, it.Score).FontSize(11.5).FontWeight(700).TextColor(ui.Hex("#ffd166")).SingleLine()
+					ui.Text(c, tl(it.Score)).FontSize(11.5).FontWeight(700).TextColor(ui.Hex("#ffd166")).SingleLine()
 				}
 				if it.Heat != "" {
-					ui.Text(c, it.Heat).FontSize(11).TextColor(pal.faint).SingleLine()
+					ui.Text(c, tl(it.Heat)).FontSize(11).TextColor(pal.faint).SingleLine()
 				}
 			})
 		}
@@ -301,7 +288,7 @@ func (a *app) rrSearchList(c *ui.Context) {
 }
 
 func (a *app) rrPill(c *ui.Context, key, label string, active bool) bool {
-	btn := ui.ButtonBase(c.Key(key)).Height(28).PaddingX(12).Radius(14).Center().FocusRing(false).Label(label)
+	btn := ui.ButtonBase(c.Key(key)).Height(28).PaddingX(12).Radius(14).Center().FocusRing(false).Label(tl(label))
 	bg, tc := pal.pillBg, pal.muted
 	switch {
 	case active:
@@ -314,14 +301,14 @@ func (a *app) rrPill(c *ui.Context, key, label string, active bool) bool {
 		btn.Border(1, pal.pillBorder)
 	}
 	btn.Background(bg).Children(func() {
-		ui.Text(c, label).FontSize(12.5).FontWeight(onOff(active, 600, 500)).TextColor(tc).SingleLine()
+		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(onOff(active, 600, 500)).TextColor(tc).SingleLine()
 	})
 	return btn.Clicked()
 }
 
 func (a *app) rrUnderlineTab(c *ui.Context, key, label string, active bool) bool {
 	btn := ui.ButtonBase(c.Key(key)).Column().Height(38).PaddingX(4).Justify(ui.Center).AlignItems(ui.Center).
-		Gap(5).FocusRing(false).Label(label)
+		Gap(5).FocusRing(false).Label(tl(label))
 	tc := pal.muted
 	if active {
 		tc = pal.accent
@@ -329,7 +316,7 @@ func (a *app) rrUnderlineTab(c *ui.Context, key, label string, active bool) bool
 		tc = pal.text
 	}
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(14.5).FontWeight(onOff(active, 700, 500)).TextColor(tc).SingleLine()
+		ui.Text(c, tl(label)).FontSize(14.5).FontWeight(onOff(active, 700, 500)).TextColor(tc).SingleLine()
 		bar := ui.Box(c).Width(20).Height(2.5).Radius(2)
 		if active {
 			bar.Background(pal.accent)
@@ -340,11 +327,11 @@ func (a *app) rrUnderlineTab(c *ui.Context, key, label string, active bool) bool
 
 func (a *app) rrRefreshBtn(c *ui.Context, key string, loading bool, onClick func()) {
 	rb := ui.ButtonBase(c.Key(key)).Height(30).PaddingX(12).Gap(5).Radius(8).
-		AlignItems(ui.Center).FocusRing(false).Label("刷新")
+		AlignItems(ui.Center).FocusRing(false).Label(tl("刷新"))
 	rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
 	rb.Children(func() {
-		ui.Icon(c, iconRefresh).Size(13, 13).TextColor(onOff(rb.Hovered(), pal.accent, pal.text))
-		ui.Text(c, onOff(loading, "刷新中", "刷新")).FontSize(12.5).FontWeight(500).
+		spinningRefresh(c, rb, iconRefresh, 13).TextColor(onOff(rb.Hovered(), pal.accent, pal.text))
+		ui.Text(c, tl(onOff(loading, "刷新中", "刷新"))).FontSize(12.5).FontWeight(500).
 			TextColor(onOff(rb.Hovered(), pal.accent, pal.text)).SingleLine()
 	})
 	if rb.Clicked() && onClick != nil {
@@ -358,8 +345,8 @@ func (a *app) rrErrorBanner(c *ui.Context, key, msg string, onRetry func()) {
 	}
 	ui.Row(c.Key("rr-err:"+key)).Padding(14, 16).Gap(12).Radius(12).AlignItems(ui.Center).
 		Background(pal.raised).Border(1, pal.accent.Alpha(0.32)).Children(func() {
-		ui.Text(c, msg).FontSize(13).TextColor(pal.text).MaxLines(3).Grow(1).Shrink(1).MinWidth(0)
-		if ui.Button(c.Key("rr-retry:"+key), "重试").Clicked() && onRetry != nil {
+		ui.Text(c, tl(msg)).FontSize(13).TextColor(pal.text).MaxLines(3).Grow(1).Shrink(1).MinWidth(0)
+		if ui.Button(c.Key("rr-retry:"+key), tl("重试")).Clicked() && onRetry != nil {
 			onRetry()
 		}
 	})
@@ -372,13 +359,13 @@ func (a *app) rrNeedLoginCard(c *ui.Context, title, desc string) {
 			if bmp := a.brandLogo(); bmp != nil {
 				ui.Image(c, bmp).Size(40, 40).Radius(10)
 			}
-			ui.Text(c, title).FontSize(16.5).FontWeight(700).TextColor(pal.strong)
-			ui.Text(c, desc).FontSize(13).TextColor(pal.muted).TextAlign(ui.Center)
+			ui.Text(c, tl(title)).FontSize(16.5).FontWeight(700).TextColor(pal.strong)
+			ui.Text(c, tl(desc)).FontSize(13).TextColor(pal.muted).TextAlign(ui.Center)
 			ui.Row(c).Gap(10).Margin(8, 0, 0, 0).Children(func() {
 				btn := ui.ButtonBase(c.Key("rr-need-login-btn")).Height(36).PaddingX(22).Radius(18).
-					Center().FocusRing(false).Label("登录人人视频")
+					Center().FocusRing(false).Label(tl("登录人人视频"))
 				btn.Background(onOff(btn.Hovered(), pal.accent.Alpha(0.88), pal.accent)).Children(func() {
-					ui.Text(c, "登录人人视频").FontSize(13.5).FontWeight(600).TextColor(white)
+					ui.Text(c, tl("登录人人视频")).FontSize(13.5).FontWeight(600).TextColor(white)
 				})
 				if btn.Clicked() {
 					a.rrOpenLogin()
@@ -400,14 +387,14 @@ func (a *app) rrAvatar(c *ui.Context, r *rrApp, url, name string, size float32) 
 		if runes := []rune(strings.TrimSpace(name)); len(runes) > 0 {
 			ch = strings.ToUpper(string(runes[0]))
 		}
-		ui.Text(c, ch).FontSize(size * 0.42).FontWeight(600).TextColor(pal.muted)
+		ui.Text(c, tl(ch)).FontSize(size * 0.42).FontWeight(600).TextColor(pal.muted)
 	})
 }
 
 // --- Home view: channel tabs + hero banner strip + curated shelves ---
 
 func (a *app) rrHomeView(c *ui.Context, r *rrApp) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := rrPageInset(winW)
 
 	// Channel navigation bar
@@ -423,7 +410,7 @@ func (a *app) rrHomeView(c *ui.Context, r *rrApp) {
 					}
 				})
 			} else {
-				ui.Text(c, "精选发现").FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+				ui.Text(c, tl("精选发现")).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
 			}
 			loading := r.chanLoading
 			if ch, ok := r.activeChannel(); ok {
@@ -449,15 +436,15 @@ func (a *app) rrHomeView(c *ui.Context, r *rrApp) {
 	}
 	if r.chanLoading && len(r.channels) == 0 {
 		ui.Column(c.Key("rr-chan-loading")).Grow(1).Center().Children(func() {
-			ui.Text(c, "载入频道中…").FontSize(13).TextColor(pal.faint)
+			ui.Text(c, tl("载入频道中…")).FontSize(13).TextColor(pal.faint)
 		})
 		return
 	}
 	ch, ok := r.activeChannel()
 	if !ok {
 		ui.Column(c.Key("rr-chan-empty")).Grow(1).Center().Gap(10).Children(func() {
-			ui.Text(c, "暂无频道数据").FontSize(13.5).TextColor(pal.muted)
-			if ui.Button(c.Key("rr-chan-reload"), "重新加载").Clicked() {
+			ui.Text(c, tl("暂无频道数据")).FontSize(13.5).TextColor(pal.muted)
+			if ui.Button(c.Key("rr-chan-reload"), tl("重新加载")).Clicked() {
 				a.rrLoadChannels()
 			}
 		})
@@ -514,7 +501,7 @@ func (a *app) rrHomeView(c *ui.Context, r *rrApp) {
 			if line.start < 0 {
 				ui.Row(c).Padding(12, inset+barGutter, 14, inset).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).Width(3.5).Height(16).Radius(2).Background(pal.accent)
-					ui.Text(c, sec.Name).FontSize(16.5).FontWeight(700).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					ui.Text(c, tl(sec.Name)).FontSize(16.5).FontWeight(700).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				})
 				return
 			}
@@ -541,15 +528,15 @@ func (a *app) rrHomeView(c *ui.Context, r *rrApp) {
 			}
 			switch {
 			case feed.loading:
-				ui.Text(c, "载入推荐内容中…").FontSize(12.5).TextColor(pal.faint)
+				ui.Text(c, tl("载入推荐内容中…")).FontSize(12.5).TextColor(pal.faint)
 			case feed.loaded && len(shelves) == 0 && len(feed.banners) == 0:
-				ui.Text(c, "该频道暂无推荐内容").FontSize(13).TextColor(pal.faint)
+				ui.Text(c, tl("该频道暂无推荐内容")).FontSize(13).TextColor(pal.faint)
 			case feed.hasMore && len(shelves) > 0:
-				if ui.Button(c.Key("rr-home-more:"+feedKey), "加载更多").Clicked() {
+				if ui.Button(c.Key("rr-home-more:"+feedKey), tl("加载更多")).Clicked() {
 					a.rrLoadHome(ch, false)
 				}
 			case feed.loaded && !feed.hasMore:
-				ui.Text(c, "已展示全部推荐内容").FontSize(12.5).TextColor(pal.faint)
+				ui.Text(c, tl("已展示全部推荐内容")).FontSize(12.5).TextColor(pal.faint)
 			}
 		})
 	}).Grow(1)
@@ -560,7 +547,7 @@ func (a *app) rrBannerStrip(c *ui.Context, r *rrApp, feedKey string, banners []r
 		Padding(2, 0, barGutter, 0).Gap(16).AlignItems(ui.Start).Children(func() {
 		for i, bn := range banners {
 			card := ui.ButtonBase(c.Key(fmt.Sprintf("rr-bn:%d:%s:%s", i, bn.ID, bn.DramaID))).
-				Width(348).Height(192).Radius(12).Clip().FocusRing(false).Label(rrFirstNonEmpty(bn.Title, "精选推荐"))
+				Width(348).Height(192).Radius(12).Clip().FocusRing(false).Label(tl(rrFirstNonEmpty(bn.Title, "精选推荐")))
 			hovered := card.Hovered()
 			card.Background(pal.well).
 				Border(1, onOff(hovered, pal.cardHoverBd, pal.cardBorder)).
@@ -582,10 +569,10 @@ func (a *app) rrBannerStrip(c *ui.Context, r *rrApp, feedKey string, banners []r
 					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.84), 180).Children(func() {
 					ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 						if bn.Title != "" {
-							ui.Text(c, bn.Title).FontSize(15).FontWeight(700).TextColor(white).SingleLine()
+							ui.Text(c, tl(bn.Title)).FontSize(15).FontWeight(700).TextColor(white).SingleLine()
 						}
 						if bn.Subtitle != "" {
-							ui.Text(c, bn.Subtitle).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.78)).SingleLine()
+							ui.Text(c, tl(bn.Subtitle)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.78)).SingleLine()
 						}
 					})
 					ui.Box(c).Size(30, 30).Radius(15).Center().Shrink(0).
@@ -613,7 +600,7 @@ func (a *app) rrBannerStrip(c *ui.Context, r *rrApp, feedKey string, banners []r
 // --- Category filter view (分类) ---
 
 func (a *app) rrFilterView(c *ui.Context, r *rrApp) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := rrPageInset(winW)
 
 	if r.filterErr != "" && len(r.filterRows) == 0 {
@@ -629,7 +616,7 @@ func (a *app) rrFilterView(c *ui.Context, r *rrApp) {
 				selectedVal := r.filterSel[row.Type]
 				ui.Row(c.Key(fmt.Sprintf("rr-frow:%d:%s", ri, row.Type))).Gap(10).AlignItems(ui.Center).Children(func() {
 					if row.Name != "" {
-						ui.Text(c, row.Name).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Width(48).SingleLine()
+						ui.Text(c, tl(row.Name)).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Width(48).SingleLine()
 					}
 					ui.ScrollHorizontal(c.Key(fmt.Sprintf("rr-fopts:%d:%s", ri, row.Type))).Grow(1).Height(30+barGutter).
 						Padding(0, 0, barGutter, 0).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -643,10 +630,10 @@ func (a *app) rrFilterView(c *ui.Context, r *rrApp) {
 					if ri == 0 {
 						if r.rrHasCustomFilter() {
 							resetBtn := ui.ButtonBase(c.Key("rr-filter-reset")).Height(28).PaddingX(10).Radius(8).
-								Center().FocusRing(false).Label("重置筛选")
+								Center().FocusRing(false).Label(tl("重置筛选"))
 							resetBtn.Background(onOff(resetBtn.Hovered(), pal.hover, ui.Transparent)).Border(1, pal.hairline)
 							resetBtn.Children(func() {
-								ui.Text(c, "重置").FontSize(12).FontWeight(500).TextColor(pal.muted).SingleLine()
+								ui.Text(c, tl("重置")).FontSize(12).FontWeight(500).TextColor(pal.muted).SingleLine()
 							})
 							if resetBtn.Clicked() {
 								a.rrResetFilters()
@@ -662,7 +649,7 @@ func (a *app) rrFilterView(c *ui.Context, r *rrApp) {
 		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 	} else if r.filterLoading {
 		ui.Column(c.Key("rr-filter-loading")).Grow(1).Center().Children(func() {
-			ui.Text(c, "载入筛选项中…").FontSize(13).TextColor(pal.faint)
+			ui.Text(c, tl("载入筛选项中…")).FontSize(13).TextColor(pal.faint)
 		})
 		return
 	}
@@ -678,7 +665,7 @@ func (a *app) rrFilterView(c *ui.Context, r *rrApp) {
 // --- Two-level leaderboard view (榜单) ---
 
 func (a *app) rrRankView(c *ui.Context, r *rrApp) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := rrPageInset(winW)
 
 	if r.rankErr != "" && len(r.rankContainers) == 0 {
@@ -689,7 +676,7 @@ func (a *app) rrRankView(c *ui.Context, r *rrApp) {
 	}
 	if r.rankLoading && len(r.rankContainers) == 0 {
 		ui.Column(c.Key("rr-rank-loading")).Grow(1).Center().Children(func() {
-			ui.Text(c, "载入榜单中…").FontSize(13).TextColor(pal.faint)
+			ui.Text(c, tl("载入榜单中…")).FontSize(13).TextColor(pal.faint)
 		})
 		return
 	}
@@ -733,7 +720,7 @@ func (a *app) rrRankView(c *ui.Context, r *rrApp) {
 					}
 				})
 				if hasBoard && bd.Rules != "" {
-					ui.Text(c, bd.Rules).FontSize(11.5).TextColor(pal.faint).SingleLine().MaxWidth(260)
+					ui.Text(c, tl(bd.Rules)).FontSize(11.5).TextColor(pal.faint).SingleLine().MaxWidth(260)
 				}
 			})
 		}
@@ -741,7 +728,7 @@ func (a *app) rrRankView(c *ui.Context, r *rrApp) {
 
 	if !hasBoard {
 		ui.Column(c.Key("rr-rank-empty")).Grow(1).Center().Children(func() {
-			ui.Text(c, "暂无排行榜数据").FontSize(13).TextColor(pal.faint)
+			ui.Text(c, tl("暂无排行榜数据")).FontSize(13).TextColor(pal.faint)
 		})
 		return
 	}
@@ -779,7 +766,7 @@ func (a *app) rrRankView(c *ui.Context, r *rrApp) {
 					txt = fmt.Sprintf("已展示全部 %d 部上榜作品", nItems)
 				}
 				if txt != "" {
-					ui.Text(c, txt).FontSize(12.5).TextColor(pal.faint)
+					ui.Text(c, tl(txt)).FontSize(12.5).TextColor(pal.faint)
 				}
 			})
 			return
@@ -812,7 +799,7 @@ func rrRankMedalColor(idx int) ui.Color {
 func (a *app) rrRankCard(c *ui.Context, r *rrApp, idx int, d rr.Drama) {
 	btn := ui.ButtonBase(c.Key(fmt.Sprintf("rr-rank-card:%d:%s", idx, d.ID))).Row().
 		Grow(1).Basis(0).MinWidth(0).Padding(12).Gap(14).Radius(14).
-		AlignItems(ui.Stretch).Justify(ui.Start).FocusRing(false).Label(d.Title)
+		AlignItems(ui.Stretch).Justify(ui.Start).FocusRing(false).Label(tl(d.Title))
 	hovered := btn.Hovered()
 	btn.Background(onOff(hovered, pal.hover, pal.raised)).
 		Border(1, onOff(hovered, pal.cardHoverBd, pal.cardBorder))
@@ -826,12 +813,12 @@ func (a *app) rrRankCard(c *ui.Context, r *rrApp, idx int, d rr.Drama) {
 			}
 			ui.Row(c).Absolute().Top(0).Left(0).MinWidth(26).Height(24).PaddingX(7).Radius(8, 0, 8, 0).Center().
 				Background(rrRankMedalColor(idx)).Children(func() {
-				ui.Text(c, fmt.Sprint(idx+1)).FontSize(13).FontWeight(800).TextColor(white).SingleLine()
+				ui.Text(c, tl(fmt.Sprint(idx+1))).FontSize(13).FontWeight(800).TextColor(white).SingleLine()
 			})
 			if rrHasScore(d.Score) {
 				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(16, 6, 4, 6).Justify(ui.End).
 					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.78), 180).Children(func() {
-					ui.Text(c, d.Score).FontSize(11).FontWeight(700).TextColor(ui.Hex("#ffd166")).SingleLine()
+					ui.Text(c, tl(d.Score)).FontSize(11).FontWeight(700).TextColor(ui.Hex("#ffd166")).SingleLine()
 				})
 			}
 		})
@@ -839,38 +826,38 @@ func (a *app) rrRankCard(c *ui.Context, r *rrApp, idx int, d rr.Drama) {
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Padding(2, 0).Gap(6).Justify(ui.SpaceBetween).Children(func() {
 			ui.Column(c).Gap(4).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, d.Title).FontSize(15).FontWeight(700).
+					ui.Text(c, tl(d.Title)).FontSize(15).FontWeight(700).
 						TextColor(onOff(hovered, pal.accent, pal.strong)).SingleLine().Shrink(1).MinWidth(0)
 					if mark := rrDramaCornerBadge(d); mark != "" {
 						ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Shrink(0).
 							Background(pal.accent.Alpha(0.14)).Children(func() {
-							ui.Text(c, mark).FontSize(10).FontWeight(600).TextColor(pal.accent).SingleLine()
+							ui.Text(c, tl(mark)).FontSize(10).FontWeight(600).TextColor(pal.accent).SingleLine()
 						})
 					}
 				})
 				if d.EnName != "" && !strings.EqualFold(d.EnName, d.Title) {
-					ui.Text(c, d.EnName).FontSize(12).TextColor(pal.faint).SingleLine()
+					ui.Text(c, tl(d.EnName)).FontSize(12).TextColor(pal.faint).SingleLine()
 				}
 				if meta := rrDramaMeta(d); meta != "" {
-					ui.Text(c, meta).FontSize(12).TextColor(pal.muted).SingleLine()
+					ui.Text(c, tl(meta)).FontSize(12).TextColor(pal.muted).SingleLine()
 				}
 				desc := rrFirstNonEmpty(d.Brief, d.Subtitle)
 				if desc == "" && d.Actors != "" {
 					desc = "主演：" + d.Actors
 				}
 				if desc != "" {
-					ui.Text(c, strings.Join(strings.Fields(desc), " ")).FontSize(12).TextColor(pal.faint).MaxLines(2)
+					ui.Text(c, tl(strings.Join(strings.Fields(desc), " "))).FontSize(12).TextColor(pal.faint).MaxLines(2)
 				}
 			})
 
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				if st := rrDramaStatusBadge(d); st != "" {
 					ui.Row(c).Height(20).PaddingX(7).Radius(6).AlignItems(ui.Center).Background(pal.pillBg).Border(1, pal.pillBorder).Children(func() {
-						ui.Text(c, st).FontSize(11).FontWeight(500).TextColor(pal.text).SingleLine()
+						ui.Text(c, tl(st)).FontSize(11).FontWeight(500).TextColor(pal.text).SingleLine()
 					})
 				}
 				if lbl := d.DramaTypeLabel(); lbl != "" && lbl != rrDramaStatusBadge(d) {
-					ui.Text(c, lbl).FontSize(11.5).TextColor(pal.faint).SingleLine()
+					ui.Text(c, tl(lbl)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 				}
 			})
 		})
@@ -883,13 +870,13 @@ func (a *app) rrRankCard(c *ui.Context, r *rrApp, idx int, d rr.Drama) {
 // --- Search results view ---
 
 func (a *app) rrSearchView(c *ui.Context, r *rrApp, p *rrPage) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := rrPageInset(winW)
 	ui.Column(c.Key("rr-search-head-wrap")).FillWidth().Children(func() {
 		ui.Row(c.Key("rr-search-head")).Height(44).Padding(0, inset+barGutter, 0, inset).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf("「%s」的搜索结果", p.query)).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
+			ui.Text(c, tl(fmt.Sprintf("「%s」的搜索结果", p.query))).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
 			if p.search != nil && p.search.loaded {
-				ui.Text(c, fmt.Sprintf("已找到 %d 部", len(p.search.items))).FontSize(12.5).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl(fmt.Sprintf("已找到 %d 部", len(p.search.items)))).FontSize(12.5).TextColor(pal.faint).SingleLine()
 			}
 			ui.Spacer(c)
 			a.rrRefreshBtn(c, "rr-search-refresh", p.search != nil && p.search.loading && len(p.search.items) == 0, func() {
@@ -914,7 +901,7 @@ func (a *app) rrMineView(c *ui.Context, r *rrApp) {
 		return
 	}
 
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := rrPageInset(winW)
 	tabs := []string{"观看历史", "我的收藏"}
 
@@ -929,11 +916,11 @@ func (a *app) rrMineView(c *ui.Context, r *rrApp) {
 			ui.Spacer(c)
 			// Compact account badge button to open profile modal
 			accBtn := ui.ButtonBase(c.Key("rr-mine-account")).Height(30).Padding(0, 10, 0, 5).Gap(6).Radius(15).
-				AlignItems(ui.Center).FocusRing(false).Label("账号信息")
+				AlignItems(ui.Center).FocusRing(false).Label(tl("账号信息"))
 			accBtn.Background(onOff(accBtn.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
 			accBtn.Children(func() {
 				a.rrAvatar(c, r, r.account.Avatar, r.account.Nickname, 20)
-				ui.Text(c, rrFirstNonEmpty(r.account.Nickname, "已登录")).FontSize(12).FontWeight(500).TextColor(pal.text).SingleLine().MaxWidth(120)
+				ui.Text(c, tl(rrFirstNonEmpty(r.account.Nickname, "已登录"))).FontSize(12).FontWeight(500).TextColor(pal.text).SingleLine().MaxWidth(120)
 				if r.account.IsVIP {
 					ui.Row(c).Height(16).PaddingX(5).Radius(4).AlignItems(ui.Center).Background(pal.accent.Alpha(0.16)).Children(func() {
 						ui.Text(c, "VIP").FontSize(9.5).FontWeight(700).TextColor(pal.accent).SingleLine()
@@ -1006,7 +993,7 @@ func (a *app) rrHistoryListView(c *ui.Context, r *rrApp, winW, inset float32) {
 					txt = "已展示全部观看历史"
 				}
 				if txt != "" {
-					ui.Text(c, txt).FontSize(12.5).TextColor(pal.faint)
+					ui.Text(c, tl(txt)).FontSize(12.5).TextColor(pal.faint)
 				}
 			})
 			return
@@ -1039,7 +1026,7 @@ func (a *app) rrHistoryCard(c *ui.Context, r *rrApp, idx int, it rr.HistoryItem)
 
 	btn := ui.ButtonBase(c.Key(fmt.Sprintf("rr-hist:%d:%s:%s", idx, it.DramaID, it.EpisodeSID))).Row().
 		Grow(1).Basis(0).MinWidth(0).Padding(12, 14).Gap(14).Radius(14).
-		AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(it.Title)
+		AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(it.Title))
 	hovered := btn.Hovered()
 	btn.Background(onOff(hovered, pal.hover, pal.raised)).
 		Border(1, onOff(hovered, pal.cardHoverBd, pal.cardBorder))
@@ -1067,32 +1054,32 @@ func (a *app) rrHistoryCard(c *ui.Context, r *rrApp, idx int, it rr.HistoryItem)
 		})
 
 		ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, rrFirstNonEmpty(it.Title, "未命名剧集")).FontSize(14.5).FontWeight(600).
+			ui.Text(c, tl(rrFirstNonEmpty(it.Title, "未命名剧集"))).FontSize(14.5).FontWeight(600).
 				TextColor(onOff(hovered, pal.accent, pal.strong)).MaxLines(2)
 
 			ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 				prog := rrHistoryProgressText(it)
 				if prog != "" {
 					ui.Row(c).Height(22).PaddingX(8).Radius(11).AlignItems(ui.Center).Background(pal.accent.Alpha(0.12)).Children(func() {
-						ui.Text(c, prog).FontSize(11.5).FontWeight(600).TextColor(pal.accent).SingleLine()
+						ui.Text(c, tl(prog)).FontSize(11.5).FontWeight(600).TextColor(pal.accent).SingleLine()
 					})
 				}
 				if it.Quality != "" {
 					ui.Row(c).Height(20).PaddingX(6).Radius(5).AlignItems(ui.Center).Background(pal.pillBg).Border(1, pal.pillBorder).Children(func() {
-						ui.Text(c, it.Quality).FontSize(10.5).FontWeight(600).TextColor(pal.muted).SingleLine()
+						ui.Text(c, tl(it.Quality)).FontSize(10.5).FontWeight(600).TextColor(pal.muted).SingleLine()
 					})
 				}
 			})
 
 			if when := ago(it.UpdatedAt, time.Now()); when != "" {
-				ui.Text(c, when).FontSize(11.5).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl(when)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 			}
 		})
 
 		ui.Row(c).Height(30).PaddingX(12).Gap(4).Radius(15).AlignItems(ui.Center).Shrink(0).
 			Background(onOff(hovered, pal.accent, pal.pillBg)).Border(1, onOff(hovered, pal.accent, pal.pillBorder)).Children(func() {
 			ui.Icon(c, iconPlay).Size(10, 10).TextColor(onOff(hovered, white, pal.text))
-			ui.Text(c, onOff(it.Finished, "重看", "续播")).FontSize(12).FontWeight(600).
+			ui.Text(c, tl(onOff(it.Finished, "重看", "续播"))).FontSize(12).FontWeight(600).
 				TextColor(onOff(hovered, white, pal.text)).SingleLine()
 		})
 	})
@@ -1138,7 +1125,7 @@ func (a *app) rrDramaGrid(c *ui.Context, r *rrApp, key string, l *rrDramaList, e
 	if l == nil {
 		return
 	}
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := rrPageInset(winW)
 	cols := rrPosterCols(winW, inset)
 
@@ -1175,7 +1162,7 @@ func (a *app) rrDramaGrid(c *ui.Context, r *rrApp, key string, l *rrDramaList, e
 					txt = "没有更多了"
 				}
 				if txt != "" {
-					ui.Text(c, txt).FontSize(12.5).TextColor(pal.faint)
+					ui.Text(c, tl(txt)).FontSize(12.5).TextColor(pal.faint)
 				}
 			})
 			return
@@ -1199,7 +1186,7 @@ func (a *app) rrDramaCard(c *ui.Context, r *rrApp, d rr.Drama, onRemove func(rr.
 	wrap := ui.Column(c).AlignItems(ui.Stretch).Gap(6)
 	wrap.Children(func() {
 		btn := ui.ButtonBase(c.Key("open")).Column().AlignItems(ui.Stretch).Justify(ui.Start).
-			Gap(8).FocusRing(false).Label(d.Title)
+			Gap(8).FocusRing(false).Label(tl(d.Title))
 		hovered := btn.Hovered()
 		btn.Children(func() {
 			// 2:3 vertical movie/drama poster with hover elevation & border highlight
@@ -1226,7 +1213,7 @@ func (a *app) rrDramaCard(c *ui.Context, r *rrApp, d rr.Drama, onRemove func(rr.
 						bg = pal.accent
 					}
 					ui.Box(c).Absolute().Top(6).Right(6).Padding(2, 6).Radius(5).Background(bg).Children(func() {
-						ui.Text(c, mark).FontSize(10).FontWeight(700).TextColor(white).SingleLine()
+						ui.Text(c, tl(mark)).FontSize(10).FontWeight(700).TextColor(white).SingleLine()
 					})
 				}
 
@@ -1237,23 +1224,23 @@ func (a *app) rrDramaCard(c *ui.Context, r *rrApp, d rr.Drama, onRemove func(rr.
 					ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(24, 8, 7, 8).Gap(6).AlignItems(ui.Center).
 						Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.78), 180).Children(func() {
 						if status != "" {
-							ui.Text(c, status).FontSize(11).FontWeight(600).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+							ui.Text(c, tl(status)).FontSize(11).FontWeight(600).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 						} else {
 							ui.Spacer(c)
 						}
 						if hasScore {
-							ui.Text(c, d.Score).FontSize(12).FontWeight(700).TextColor(ui.Hex("#ffd166")).SingleLine()
+							ui.Text(c, tl(d.Score)).FontSize(12).FontWeight(700).TextColor(ui.Hex("#ffd166")).SingleLine()
 						}
 					})
 				}
 			})
 
 			ui.Box(c).MinHeight(38).Children(func() {
-				ui.Text(c, d.Title).FontSize(13.5).FontWeight(600).LineHeight(1.38).
+				ui.Text(c, tl(d.Title)).FontSize(13.5).FontWeight(600).LineHeight(1.38).
 					TextColor(onOff(hovered, pal.accent, pal.text)).MaxLines(2)
 			})
 			if meta := rrDramaMeta(d); meta != "" {
-				ui.Text(c, meta).FontSize(11.5).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl(meta)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 			}
 		})
 		if btn.Clicked() {
@@ -1262,11 +1249,11 @@ func (a *app) rrDramaCard(c *ui.Context, r *rrApp, d rr.Drama, onRemove func(rr.
 
 		if onRemove != nil {
 			rm := ui.ButtonBase(c.Key("rm")).Row().Height(24).PaddingX(8).Gap(4).Radius(6).
-				AlignItems(ui.Center).Justify(ui.Center).FocusRing(false).Label("取消收藏")
+				AlignItems(ui.Center).Justify(ui.Center).FocusRing(false).Label(tl("取消收藏"))
 			rm.Background(onOff(rm.Hovered(), pal.hover, ui.Transparent)).Border(1, pal.hairline)
 			rm.Children(func() {
 				ui.Icon(c, iconHeartFill).Size(11, 11).TextColor(onOff(rm.Hovered(), pal.accent, pal.muted))
-				ui.Text(c, "取消收藏").FontSize(11).FontWeight(500).TextColor(onOff(rm.Hovered(), pal.text, pal.muted)).SingleLine()
+				ui.Text(c, tl("取消收藏")).FontSize(11).FontWeight(500).TextColor(onOff(rm.Hovered(), pal.text, pal.muted)).SingleLine()
 			})
 			if rm.Clicked() {
 				onRemove(d)

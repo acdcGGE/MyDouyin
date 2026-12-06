@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -63,6 +64,7 @@ import dev.margbug.mydouyin.tv.ui.theme.TvDims
 @Composable
 fun Rail(vm: AppViewModel, requester: FocusRequester, modifier: Modifier = Modifier) {
     val isTv = LocalIsTv.current
+    val focusManager = LocalFocusManager.current
     var expanded by rememberSaveable { mutableStateOf(false) }
     val width by animateDpAsState(if (expanded) TvDims.railExpanded else TvDims.railCollapsed, tween(TvDims.FOCUS_ANIM_MS), label = "rail")
     val interaction = if (isTv) Modifier
@@ -82,14 +84,16 @@ fun Rail(vm: AppViewModel, requester: FocusRequester, modifier: Modifier = Modif
     val overscanH = if (isTv) TvDims.overscanH else 0.dp
     val overscanV = if (isTv) TvDims.overscanV else 4.dp
     fun contentSelected() {
-        if (!isTv) {
-            expanded = false
-            vm.intent(UiIntent.FocusedContent)
-        }
+        expanded = false
+        vm.intent(UiIntent.FocusedContent)
+    }
+    fun leaveRailAfterPointerClick() {
+        focusManager.clearFocus()
+        contentSelected()
     }
     fun openPage(page: Page) {
         vm.showPage(page)
-        contentSelected()
+        if (!isTv) contentSelected()
     }
     Box(
         modifier
@@ -106,8 +110,10 @@ fun Rail(vm: AppViewModel, requester: FocusRequester, modifier: Modifier = Modif
             if (!isTv) {
                 RailItem(Icons.Outlined.Menu, if (expanded) "收起导航" else "展开导航", expanded) { expanded = !expanded }
             }
-            RailItem(Icons.Outlined.Search, "搜索", expanded, selected = vm.page == Page.SEARCH) { openPage(Page.SEARCH) }
-            RailItem(Icons.Outlined.History, "继续观看", expanded, selected = vm.page == Page.HISTORY) { openPage(Page.HISTORY) }
+            RailItem(Icons.Outlined.Search, "搜索", expanded, selected = vm.page == Page.SEARCH,
+                afterPointerClick = ::leaveRailAfterPointerClick) { openPage(Page.SEARCH) }
+            RailItem(Icons.Outlined.History, "继续观看", expanded, selected = vm.page == Page.HISTORY,
+                afterPointerClick = ::leaveRailAfterPointerClick) { openPage(Page.HISTORY) }
             ModeCapsule(vm, expanded)
             Box(Modifier.padding(vertical = 4.dp, horizontal = 12.dp).fillMaxWidth().height(1.dp).background(Color(0x22FFFFFF)))
             val channels = vm.channels.valueOrNull.orEmpty()
@@ -119,9 +125,10 @@ fun Rail(vm: AppViewModel, requester: FocusRequester, modifier: Modifier = Modif
                         expanded = expanded,
                         selected = vm.page == Page.FEED && vm.channelId == tab.id,
                         glyph = tab.title.take(1),
+                        afterPointerClick = ::leaveRailAfterPointerClick,
                     ) {
                         vm.selectChannel(tab)
-                        contentSelected()
+                        if (!isTv) contentSelected()
                     }
                 }
             }
@@ -135,13 +142,15 @@ fun Rail(vm: AppViewModel, requester: FocusRequester, modifier: Modifier = Modif
                 },
                 expanded,
                 selected = vm.page == Page.COMPANION,
+                afterPointerClick = ::leaveRailAfterPointerClick,
                 dot = when {
                     vm.companion.online -> TvColors.ok
                     vm.companion.paired -> Color(0xFFFFB020)
                     else -> null
                 },
             ) { openPage(Page.COMPANION) }
-            RailItem(Icons.Outlined.Settings, "设置", expanded, selected = vm.page == Page.SETTINGS) { openPage(Page.SETTINGS) }
+            RailItem(Icons.Outlined.Settings, "设置", expanded, selected = vm.page == Page.SETTINGS,
+                afterPointerClick = ::leaveRailAfterPointerClick) { openPage(Page.SETTINGS) }
         }
     }
 }
@@ -165,6 +174,7 @@ private fun RailItem(
     selected: Boolean = false,
     dot: Color? = null,
     glyph: String? = null,
+    afterPointerClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val accent = LocalAccent.current
@@ -172,6 +182,12 @@ private fun RailItem(
     val touchLabel = if (isTv) Modifier else Modifier.semantics { contentDescription = label }
     TvSurface(
         onClick = onClick,
+        onPointerClick = afterPointerClick?.let { afterClick ->
+            {
+                onClick()
+                afterClick()
+            }
+        },
         modifier = Modifier.fillMaxWidth().height(if (isTv) 38.dp else 46.dp).then(touchLabel),
         shape = RoundedCornerShape(12.dp),
         container = if (selected) accent.copy(alpha = 0.22f) else Color.Transparent,

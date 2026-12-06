@@ -1,14 +1,21 @@
 package dev.margbug.mydouyin.tv.player
 
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -17,20 +24,32 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -47,28 +66,38 @@ import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.ui.PillButton
 import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
+import kotlinx.coroutines.delay
 import kotlin.math.roundToLong
 
 @OptIn(UnstableApi::class)
 @Composable
-internal fun TouchPlayerSurface(pb: PlaybackController, modifier: Modifier, crop: Boolean = false) {
+internal fun TouchPlayerSurface(pb: PlaybackController, modifier: Modifier) {
     AndroidView(
         factory = { context -> PlayerView(context).apply {
             useController = false
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
             setEnableComposeSurfaceSyncWorkaround(true)
         } },
         modifier = modifier,
         onRelease = { it.player = null },
-        update = { view ->
-            view.resizeMode = if (crop) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
-            view.player = pb.player
-        },
+        update = { it.player = pb.player },
     )
 }
 
 @Composable
-internal fun TouchPlayerHeader(title: String, modifier: Modifier, onBack: () -> Unit) {
+internal fun TouchPlayerHeader(title: String, visible: Boolean, modifier: Modifier, onBack: () -> Unit) {
+    val activity = LocalActivity.current
+    DisposableEffect(activity) {
+        val previous = activity?.requestedOrientation
+        onDispose {
+            if (activity != null && previous != null && activity.requestedOrientation != previous) {
+                activity.requestedOrientation = previous
+            }
+        }
+    }
+    if (!visible) return
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Row(
         modifier.fillMaxWidth()
             .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
@@ -78,8 +107,16 @@ internal fun TouchPlayerHeader(title: String, modifier: Modifier, onBack: () -> 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PillButton("‹ 返回", onBack)
-        if (title.isNotEmpty()) {
-            Text(title, style = MaterialTheme.typography.titleMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.weight(1f)) {
+            if (title.isNotEmpty()) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (activity != null) {
+            PillButton(if (landscape) "竖屏" else "横屏", {
+                activity.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            })
         }
     }
 }
@@ -134,6 +171,75 @@ internal fun TouchSeekBar(positionMs: Long, durationMs: Long, onSeek: (Long) -> 
     Text("${formatTime(displayMs / 1000)} / ${formatTime(durationMs / 1000)}", style = MaterialTheme.typography.labelLarge, color = Color.White)
 }
 
+/**
+ * The touch players' lock against stray touches (#164). Locked, a tap on the picture only brings the
+ * lock icon up; the icon unlocks. The state lives in the player screen, so leaving it unlocks.
+ */
+internal enum class TouchLock {
+    OPEN, LOCKED, LOCKED_ICON;
+
+    val locked get() = this != OPEN
+    fun screenTapped() = if (locked) LOCKED_ICON else OPEN
+    fun iconTapped() = if (locked) OPEN else LOCKED_ICON
+    fun iconTimedOut() = if (this == LOCKED_ICON) LOCKED else this
+
+    companion object {
+        const val ICON_MS = 3_000L
+    }
+}
+
+/**
+ * The lock button, shown with the player's controls. Locked, a layer over the whole player takes every
+ * touch (taps, double taps, long presses, swipes) and only shows the icon for [TouchLock.ICON_MS].
+ */
+@Composable
+internal fun BoxScope.TouchLockLayer(lock: TouchLock, controlsShown: Boolean, onChange: (TouchLock) -> Unit) {
+    val current by rememberUpdatedState(lock)
+    val change by rememberUpdatedState(onChange)
+    var taps by remember { mutableIntStateOf(0) }
+    if (lock.locked) {
+        Box(Modifier.matchParentSize().pointerInput(Unit) {
+            detectTapGestures {
+                taps++
+                change(current.screenTapped())
+            }
+        })
+    }
+    LaunchedEffect(lock, taps) {
+        if (lock == TouchLock.LOCKED_ICON) {
+            delay(TouchLock.ICON_MS)
+            change(current.iconTimedOut())
+        }
+    }
+    if (lock == TouchLock.LOCKED_ICON || (lock == TouchLock.OPEN && controlsShown)) {
+        Row(
+            Modifier.align(Alignment.CenterStart)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
+                .padding(start = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier.size(48.dp).clip(CircleShape).background(Color(0x99000000))
+                    .clickable { change(current.iconTapped()) }
+                    .semantics { contentDescription = if (lock.locked) "解锁屏幕" else "锁定屏幕" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    if (lock.locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen, null,
+                    colorFilter = ColorFilter.tint(Color.White), modifier = Modifier.size(24.dp),
+                )
+            }
+            if (lock.locked) {
+                Text(
+                    "已锁屏，点锁头解锁", style = MaterialTheme.typography.labelLarge, color = Color.White,
+                    modifier = Modifier.background(Color(0x99000000), RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
 internal fun shortFeedSwipeStep(dragPx: Float, thresholdPx: Float): Int? = when {
     dragPx <= -thresholdPx -> 1
     dragPx >= thresholdPx -> -1
@@ -163,7 +269,7 @@ internal fun Modifier.shortFeedTouchGestures(
             onLongPress = if (sessionId != null) {
                 {
                     boosted = true
-                    pb.setPlaybackSpeed(2f)
+                    pb.boost(true)
                 }
             } else null,
             onPress = {
@@ -172,7 +278,7 @@ internal fun Modifier.shortFeedTouchGestures(
                 } finally {
                     if (boosted) {
                         boosted = false
-                        pb.setPlaybackSpeed(1f)
+                        pb.boost(false)
                     }
                 }
             },

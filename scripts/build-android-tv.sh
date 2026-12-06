@@ -5,8 +5,12 @@
 # into tv/android/app/src/main/jniLibs/.
 #
 # Usage:
-#   ./scripts/build-android-tv.sh [--skip-core] [--test] [--release-dir DIR] [debug|release]
+#   ./scripts/build-android-tv.sh [--api22] [--skip-core] [--test] [--release-dir DIR] [debug|release]
 #
+#   --api22        build the Android 5.1 (API 22) APKs instead: package
+#                  dev.margbug.mydouyin.tv.legacy, its own Go core built for
+#                  API 22, output under tv/android/app/build/api22, released
+#                  as mydouyin-tv-api22-<version>-<abi>.apk (#144)
 #   --skip-core    keep whatever .so is already in jniLibs (an APK without one
 #                  starts, then shows "内核缺失" instead of the app)
 #   --test         run the JVM unit tests (testDebugUnitTest) before assembling
@@ -26,13 +30,15 @@ VARIANT=debug
 SKIP_CORE=0
 RUN_TESTS=0
 RELEASE_DIR=""
+API22=0
 while [[ $# -gt 0 ]]; do
 	case "$1" in
+	--api22) API22=1; shift ;;
 	--skip-core) SKIP_CORE=1; shift ;;
 	--test) RUN_TESTS=1; shift ;;
 	debug|release) VARIANT="$1"; shift ;;
 	--release-dir) RELEASE_DIR="$2"; shift 2 ;;
-	-h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+	-h|--help) sed -n '2,23p' "$0"; exit 0 ;;
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 done
@@ -46,14 +52,29 @@ export ANDROID_SDK_ROOT="$ANDROID_HOME"
 [[ -x "$JAVA_HOME/bin/java" ]] || { echo "JDK not found at JAVA_HOME=$JAVA_HOME" >&2; exit 1; }
 [[ -d "$ANDROID_HOME/platforms" ]] || { echo "Android SDK not found at ANDROID_HOME=$ANDROID_HOME" >&2; exit 1; }
 
+gradle=(./gradlew --console=plain)
+app_build="$APP/app/build"
+core_libs="$APP/app/src/main/jniLibs"
+asset_prefix=mydouyin-tv
+if [[ $API22 -eq 1 ]]; then
+	gradle+=(-Papi22=true)
+	app_build="$APP/app/build/api22"
+	core_libs="$APP/app/build/api22-jni"
+	asset_prefix=mydouyin-tv-api22
+fi
+
 if [[ $SKIP_CORE -eq 0 ]]; then
 	echo "==> Go core (scripts/build-android-tv-core.sh)"
-	"$ROOT/scripts/build-android-tv-core.sh"
+	if [[ $API22 -eq 1 ]]; then
+		ANDROID_API=22 "$ROOT/scripts/build-android-tv-core.sh" --no-copy --out "$core_libs"
+	else
+		"$ROOT/scripts/build-android-tv-core.sh"
+	fi
 fi
 
 missing=()
 for abi in arm64-v8a armeabi-v7a; do
-	[[ -f "$APP/app/src/main/jniLibs/$abi/libmydouyin_core.so" ]] || missing+=("$abi")
+	[[ -f "$core_libs/$abi/libmydouyin_core.so" ]] || missing+=("$abi")
 done
 if [[ ${#missing[@]} -gt 0 ]]; then
 	echo "warning: no libmydouyin_core.so for: ${missing[*]} — the app will show the missing-core screen there" >&2
@@ -64,9 +85,9 @@ tasks=()
 [[ $RUN_TESTS -eq 1 ]] && tasks+=(testDebugUnitTest)
 if [[ $VARIANT == release ]]; then tasks+=(assembleRelease); else tasks+=(assembleDebug); fi
 echo "==> gradle ${tasks[*]}"
-./gradlew --console=plain "${tasks[@]}"
+"${gradle[@]}" "${tasks[@]}"
 
-out="$APP/app/build/outputs/apk/$VARIANT"
+out="$app_build/outputs/apk/$VARIANT"
 echo "==> APKs ($VARIANT)"
 found=0
 for apk in "$out"/*.apk; do
@@ -91,7 +112,7 @@ if [[ -n $RELEASE_DIR ]]; then
 	for abi in arm64-v8a armeabi-v7a universal; do
 		apk="$out/app-$abi-release.apk"
 		[[ -f $apk ]] || { echo "missing $apk" >&2; exit 1; }
-		name="mydouyin-tv-$version-$abi.apk"
+		name="$asset_prefix-$version-$abi.apk"
 		cp "$apk" "$RELEASE_DIR/android-tv/$name"
 		# TV owners check the APK against SHA256SUMS before sideloading it (#93).
 		if [[ -f $RELEASE_DIR/SHA256SUMS ]]; then

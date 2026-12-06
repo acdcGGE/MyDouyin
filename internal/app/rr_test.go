@@ -465,7 +465,6 @@ func newRRTestApp(t *testing.T, svc rr.Service, openFn func(ctx context.Context,
 		posted:       make(chan func(), 128),
 		settingsFile: settingsPath,
 		volume:       1,
-		speed:        1,
 		newRRService: func(rr.Config) rr.Service { return svc },
 		openRRStream: openFn,
 	})
@@ -527,7 +526,6 @@ func TestRRModeSwitchPersistenceAndSuspend(t *testing.T) {
 		posted:       make(chan func(), 128),
 		settingsFile: settingsPath,
 		volume:       1,
-		speed:        1,
 		newRRService: func(rr.Config) rr.Service {
 			initCalls++
 			return svc

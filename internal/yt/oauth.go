@@ -274,9 +274,11 @@ func (c *Client) PollDeviceLogin(ctx context.Context, deviceCode string) (Device
 	c.replaceSessionLocked(persistedSession{OAuth: tok, Account: Account{Name: "YouTube 用户"}})
 	gen = c.sessionGen
 	c.mu.Unlock()
-	_ = c.saveSession()
+	if err := c.saveSession(); err != nil {
+		return DeviceAuthPollResult{}, fmt.Errorf("yt: 保存登录态失败：%w", err)
+	}
 
-	acc, err := c.accountForSession(ctx, gen)
+	acc, err := c.accountForSession(ctx, gen, false)
 	if err != nil {
 		return DeviceAuthPollResult{}, err
 	}
@@ -355,14 +357,15 @@ func (c *Client) accessTokenForSession(ctx context.Context, forceRefresh bool, t
 	if err := json.Unmarshal(body, &res); err != nil {
 		return "", fmt.Errorf("yt: 刷新登录态失败：%w", err)
 	}
-	revoked := res.Error == "invalid_grant" || res.Error == "unauthorized_client"
-	if !revoked && res.AccessToken == "" {
-		return "", fmt.Errorf("yt: 刷新登录态失败 (%s HTTP %d)", res.Error, resp.StatusCode)
-	}
+	revoked := resp.StatusCode == http.StatusBadRequest && res.Error == "invalid_grant"
 	c.mu.Lock()
 	if c.sessionGen != gen || c.session.OAuth != tok {
 		c.mu.Unlock()
 		return "", ErrNeedLogin
+	}
+	if !revoked && res.AccessToken == "" {
+		c.mu.Unlock()
+		return "", fmt.Errorf("yt: 刷新登录态失败 (%s HTTP %d)", res.Error, resp.StatusCode)
 	}
 	if revoked {
 		c.replaceSessionLocked(persistedSession{})

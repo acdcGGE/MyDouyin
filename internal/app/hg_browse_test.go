@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/hg"
+	"douyin/internal/hub"
 )
 
 type stubHGService struct {
@@ -637,6 +639,44 @@ func TestHGFilterPanelReloadAndDropStaleGen(t *testing.T) {
 	}
 }
 
+// A press near the top of the dropdown searches this mode: the row that
+// searches every source comes after the suggestions (#172).
+func TestHGSearchDropdownPutsEverySourceBelowSuggestions(t *testing.T) {
+	t.Parallel()
+	svc := &stubHGService{
+		suggestFn: func(_ context.Context, prefix string) ([]string, error) {
+			return []string{prefix + "第二季", prefix + "第三季"}, nil
+		},
+	}
+	a, tt := newHGTestApp(t, svc)
+	a.hub, _ = hub.OpenLog("")
+	a.switchMode(modeHongguo)
+	a.hg.suggestDelay = 10 * time.Millisecond
+	tt.Frame()
+	// 引力场 has a popover of its own; the shared dropdown is on the other pages.
+	if err := tt.Click("发现"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if err := tt.Click("搜索"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("聚宝仙盆")
+	tt.Frame()
+	waitUntil(t, a, tt, "suggest loaded", func() bool { return tt.HasText("聚宝仙盆第三季") })
+
+	first, ok1 := tt.Find("聚宝仙盆第二季")
+	last, ok2 := tt.Find("聚宝仙盆第三季")
+	everywhere, ok3 := tt.Find("在所有来源中搜索")
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("dropdown rows missing: %q", tt.Texts())
+	}
+	if !(first.Y < last.Y && last.Y < everywhere.Y) {
+		t.Fatalf("row order: suggestions at y=%v,%v, every source at y=%v", first.Y, last.Y, everywhere.Y)
+	}
+}
+
 func TestHGSearchSuggestFilterAndEscape(t *testing.T) {
 	t.Parallel()
 	secondPage := make(chan struct{}, 1)
@@ -724,6 +764,44 @@ func TestHGSearchSuggestFilterAndEscape(t *testing.T) {
 	tt.Frame()
 	if len(a.hg.stack) != 0 {
 		t.Fatalf("Escape did not pop hgPageSearch: stack=%d", len(a.hg.stack))
+	}
+}
+
+// 红果 answers its first few search pages, then the same results again with
+// has_more still set: a page with nothing new ends the list instead of
+// asking again every time the end shows.
+func TestHGSearchEndsWhenPagesRepeat(t *testing.T) {
+	t.Parallel()
+	svc := &stubHGService{
+		searchFn: func(_ context.Context, _, cursor string, _ hg.SearchFilter) (hg.Page[hg.Series], error) {
+			if cursor == "" {
+				return hg.Page[hg.Series]{Items: []hg.Series{{ID: "s1", Title: "万妖图录传第一季"}}, HasMore: true, Cursor: "6"}, nil
+			}
+			n, _ := strconv.Atoi(cursor)
+			return hg.Page[hg.Series]{
+				Items:   []hg.Series{{ID: "s1", Title: "万妖图录传第一季"}, {ID: "s2", Title: "万妖图录传第二季"}},
+				HasMore: true, Cursor: strconv.Itoa(n + 20),
+			}, nil
+		},
+	}
+	a, tt := newHGTestApp(t, svc)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	a.hgSearch("万妖图录")
+	waitUntil(t, a, tt, "the list ends", func() bool { return tt.HasText("没有更多了") })
+	for range 5 { // the end in view asks for nothing more
+		tt.Frame()
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	svc.mu.Lock()
+	calls := len(svc.searchCalls)
+	svc.mu.Unlock()
+	if calls != 3 || !tt.HasText("万妖图录传第二季") {
+		t.Fatalf("search requests = %d, want 3: first, the one that adds 第二季, the one that adds nothing", calls)
 	}
 }
 
@@ -1073,5 +1151,57 @@ func TestHGTrackOpensOnRecentWithoutFavorites(t *testing.T) {
 	tt.Frame()
 	if tt.HasText("只看没追的剧") {
 		t.Fatalf("picking 我的追剧 should show favorites only: %q", tt.Texts())
+	}
+}
+
+// #155: 收起筛选 folds the filter rows to one of what is picked, the 全部
+// options left out, and 展开筛选 in its place, or a pick, unfolds them.
+func TestHGFilterFold(t *testing.T) {
+	t.Parallel()
+	svc := &stubHGService{
+		filterPanelFn: func(context.Context, string) ([]hg.FilterRow, error) {
+			return []hg.FilterRow{
+				{Key: "theme", Options: []hg.FilterOption{{Name: "全部题材", Value: "", Selected: true}, {Name: "古装", Value: "ancient"}}},
+				{Key: "sort", Options: []hg.FilterOption{{Name: "全部推荐", Value: "0", Selected: true}, {Name: "最高热度", Value: "2"}}},
+			}, nil
+		},
+		filterFn: func(context.Context, string, map[string]string, string) (hg.Page[hg.Series], error) {
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "1", Title: "某部剧"}}}, nil
+		},
+	}
+	a, tt := newHGTestApp(t, svc)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	if err := tt.Click("分类"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "filter loaded", func() bool { return a.hg.filterPanelLoaded && a.hg.filterResult.loaded })
+	if err := tt.Click("古装"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "古装 loaded", func() bool { return a.hg.filterResult.loaded && !a.hg.filterResult.loading })
+
+	if err := tt.Click("收起筛选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("古装") || tt.HasText("全部题材") || tt.HasText("最高热度") || !tt.HasText("某部剧") {
+		t.Fatalf("folded: %q", tt.Texts())
+	}
+	if err := tt.Click("展开筛选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("全部题材") || !tt.HasText("最高热度") {
+		t.Fatalf("unfolded: %q", tt.Texts())
+	}
+	tt.Click("收起筛选")
+	tt.Frame()
+	if err := tt.Click("古装"); err != nil { // the pick unfolds too
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("全部题材") {
+		t.Fatalf("a pick clicked, still folded: %q", tt.Texts())
 	}
 }

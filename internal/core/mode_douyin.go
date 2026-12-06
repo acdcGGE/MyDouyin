@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,8 @@ type dyMode struct {
 	account        string
 	cookieFileInfo os.FileInfo
 	cookieSignedIn bool
+	qrSession      string
+	qrExpires      time.Time
 }
 
 func newDYMode(e *env) (adapter, error) {
@@ -347,11 +350,79 @@ func (m *dyMode) Auth(context.Context) AuthState {
 	m.mu.Lock()
 	acc := m.account
 	m.mu.Unlock()
-	return AuthState{SignedIn: m.signedIn(), Account: acc, CanImport: true}
+	return AuthState{SignedIn: m.signedIn(), Account: acc, CanQR: m.e.bridge != nil && m.e.bridge.Connected(), CanImport: true}
 }
 
 func (m *dyMode) QRStart(context.Context) (QRStart, error) {
-	return QRStart{}, ErrUnsupported("抖音扫码登录要在网页里完成，电视上做不到：请在电脑版 MyDouyin 登录后用「客厅伴侣」同步，或在手机遥控页导入 cookies.json")
+	if m.e.bridge == nil || !m.e.bridge.Connected() {
+		return QRStart{}, ErrUnsupported("抖音扫码需要电视 WebView，请稍后重试，或通过手机助手导入 Cookie")
+	}
+	const lifetime = 180
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.qrSession = randHex(12)
+	m.qrExpires = time.Now().Add(lifetime * time.Second)
+	return QRStart{SessionID: m.qrSession, ExpiresInSec: lifetime, Hint: "打开抖音 App，点左上角的扫一扫"}, nil
+}
+
+func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
+	expired := QRPoll{Status: QRExpired, Message: "二维码已过期，请刷新"}
+	m.mu.Lock()
+	active := id != "" && id == m.qrSession && time.Now().Before(m.qrExpires)
+	m.mu.Unlock()
+	if !active {
+		return expired, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, webEvalTimeout)
+	defer cancel()
+	// The consumer site can serve a phone-only login form in Android WebView.
+	page := "https://creator.douyin.com/?tv_login=" + id
+	r, err := bridgeEval(ctx, m.e.bridge, page, dy.LoginStateJS, false)
+	if err != nil {
+		return QRPoll{Status: QRFailed, Message: "抖音登录页打不开：" + err.Error()}, nil
+	}
+	var st struct {
+		Src                      string
+		Scanned, Expired, Verify bool
+	}
+	if err := json.Unmarshal(r.Value, &st); err != nil {
+		return QRPoll{}, err
+	}
+	if st.Verify {
+		return QRPoll{Status: QRFailed, Message: "抖音要求额外验证。请在手机或电脑完成验证后重试，或通过手机助手导入登录态。"}, nil
+	}
+	if st.Src == "" && slices.ContainsFunc(r.Cookies, func(c webCookie) bool { return c.Name == "sessionid" && c.Value != "" }) {
+		confirmed, err := bridgeEval(ctx, m.e.bridge, dy.LoginURL, dy.LoginCheckJS, false)
+		if err == nil && string(confirmed.Value) == `"valid"` {
+			cs := make([]dy.Cookie, 0, len(confirmed.Cookies))
+			for _, c := range confirmed.Cookies {
+				cs = append(cs, dy.Cookie{Name: c.Name, Value: c.Value, Domain: c.Domain, Path: c.Path})
+			}
+			if !dy.LoggedIn(cs) {
+				return QRPoll{Status: QRWaiting, Message: "正在同步抖音主站登录态…"}, nil
+			}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if id != m.qrSession || time.Now().After(m.qrExpires) {
+				return expired, nil
+			}
+			if err := m.c.SaveCookies(cs); err != nil {
+				return QRPoll{Status: QRFailed, Message: "无法保存抖音登录态：" + err.Error()}, nil
+			}
+			m.qrSession, m.account = "", ""
+			return QRPoll{Status: QRConfirmed, Message: "抖音登录成功"}, nil
+		}
+	}
+	if st.Scanned {
+		return QRPoll{Status: QRScanned, Message: "已扫码，请在手机上确认登录"}, nil
+	}
+	if st.Expired {
+		return QRPoll{Status: QRWaiting, Message: "二维码已过期，正在刷新"}, nil
+	}
+	if st.Src == "" {
+		return QRPoll{Status: QRWaiting, Message: "正在获取抖音二维码…"}, nil
+	}
+	return QRPoll{Status: QRWaiting, QRURL: st.Src}, nil
 }
 
 // ImportAuth takes cookies.json as the desktop keeps it (a JSON array of
@@ -385,8 +456,8 @@ func (m *dyMode) ImportAuth(_ context.Context, raw []byte) (AuthState, error) {
 
 func (m *dyMode) Logout(context.Context) error {
 	m.mu.Lock()
-	m.account = ""
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	m.account, m.qrSession = "", ""
 	return m.c.Logout()
 }
 

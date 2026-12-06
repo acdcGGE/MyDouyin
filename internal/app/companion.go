@@ -229,7 +229,7 @@ func fmtClock(d time.Duration) string {
 func (a *app) companionRows(c *ui.Context, row func(label, note string, control func())) {
 	row("客厅伴侣服务", "让同一局域网的 MyDouyin 电视版同步这台电脑的订阅、登录和观看记录，并代算 YouTube、抖音、TikTok 签名", func() {
 		on := a.comp.on
-		if ui.Switch(c.Key("companion"), &on).Label("客厅伴侣服务开关").Changed() {
+		if ui.Switch(c.Key("companion"), &on).Label(tl("客厅伴侣服务开关")).Changed() {
 			a.setCompanion(on)
 		}
 	})
@@ -246,7 +246,7 @@ func (a *app) companionRows(c *ui.Context, row func(label, note string, control 
 		code, note = "——", "点「生成」得到配对码"
 	}
 	row("配对码 "+code, note, func() {
-		if ui.Button(c.Key("companion-code"), "生成").Clicked() {
+		if ui.Button(c.Key("companion-code"), tl("生成")).Clicked() {
 			a.comp.code, a.comp.codeExp = srv.NewCode()
 		}
 	})
@@ -255,7 +255,7 @@ func (a *app) companionRows(c *ui.Context, row func(label, note string, control 
 	row(label, fmt.Sprintf("端口 %d", srv.Port()), nil)
 	for _, d := range devs {
 		row(d.Name, "配对于 "+d.PairedAt.Format("2006-01-02 15:04"), func() {
-			if ui.Button(c.Key("companion-forget:"+d.ID), "解除配对").Clicked() {
+			if ui.Button(c.Key("companion-forget:"+d.ID), tl("解除配对")).Clicked() {
 				if err := srv.Forget(d.ID); err != nil {
 					a.toast = "解除配对失败：" + err.Error()
 				} else {

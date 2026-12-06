@@ -9,6 +9,7 @@ import android.net.ProxyInfo
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceError
@@ -16,6 +17,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.annotation.RequiresApi
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -86,7 +88,7 @@ class NativeReverseBridge(
     private val client: CoreClient,
     private val scope: CoroutineScope,
 ) {
-    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private var lastProxy: String? = null
     private var bridgeJob: Job? = null
     private val proxyCallback = object : ConnectivityManager.NetworkCallback() {
@@ -174,12 +176,29 @@ class NativeReverseBridge(
     private var seq = 0L
 
     /**
+     * Why this WebView cannot run the core's scripts, or null. They are async functions using `catch {}`
+     * (internal/core/web.go bridgeEval, mode_youtube_sign.go): an engine before Chrome 66, such as
+     * Android 5.1's stock Chrome 39, cannot parse them, and evaluateJavascript then never answers, so a
+     * YouTube play waited out the 45s signing timeout with nothing to tell (#221).
+     */
+    private val oldWebView: String? by lazy {
+        val chrome = chromeMajor(runCatching { WebSettings.getDefaultUserAgent(context) }.getOrDefault(""))
+        if (chrome == null || chrome >= MIN_WEBVIEW_CHROME) {
+            null
+        } else {
+            "这台电视的 WebView 是 Chrome $chrome，太旧，跑不了网页签名：请在电脑上打开 MyDouyin 的「客厅伴侣服务」并配对，" +
+                "或把 Android System WebView 升级到 Chrome $MIN_WEBVIEW_CHROME 以上"
+        }
+    }
+
+    /**
      * Runs [WebEvalParams.js] (an expression whose value may be a Promise resolving to a JSON string,
      * internal/core/web.go bridgeEval) in the page at [WebEvalParams.url]. `evaluateJavascript` does not
      * await Promises, so the settled value comes back through a JS interface keyed by call id.
      */
     private suspend fun evalInWebView(params: WebEvalParams): WebEvalResult = evalLock.withLock {
         withContext(Dispatchers.Main) {
+            oldWebView?.let { throw IllegalStateException(it) }
             withTimeout(params.timeoutMs) {
                 val view = page(params.url, params.blank)
                 val value = suspendCancellableCoroutine { cont ->
@@ -210,10 +229,19 @@ class NativeReverseBridge(
                 }, JS_CALLBACK)
                 v.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView, finished: String?) { pageReady?.complete(Unit) }
+                    @RequiresApi(Build.VERSION_CODES.M)
                     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                        if (!request.isForMainFrame) return
+                        if (request.isForMainFrame) failPage(error.description.toString())
+                    }
+
+                    @Suppress("OVERRIDE_DEPRECATION")
+                    override fun onReceivedError(view: WebView, code: Int, description: String?, failingUrl: String?) {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) failPage(description.orEmpty())
+                    }
+
+                    private fun failPage(description: String) {
                         pageUrl = null // load it again next time
-                        pageReady?.completeExceptionally(IllegalStateException("页面打不开：${error.description}"))
+                        pageReady?.completeExceptionally(IllegalStateException("页面打不开：$description"))
                     }
                 }
                 webView = v
@@ -230,6 +258,14 @@ class NativeReverseBridge(
                 WebSettings.getDefaultUserAgent(context)
             }
             if (view.settings.userAgentString != userAgent) view.settings.userAgentString = userAgent
+            if (!blank && WebLoginSite.DOUYIN.allowsNavigation(url)) {
+                // A detached WebView otherwise has a 0px viewport, hiding the centered login prompt.
+                view.measure(
+                    View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+                )
+                view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+            }
             pageUrl = key
             pageReady = CompletableDeferred()
             if (blank) {
@@ -243,8 +279,15 @@ class NativeReverseBridge(
     }
 
     companion object {
-        fun currentProxy(context: Context): String =
-            proxyUrl(context.getSystemService(ConnectivityManager::class.java)?.defaultProxy)
+        fun currentProxy(context: Context): String {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                return proxyUrl(connectivity?.defaultProxy)
+            }
+            val host = System.getProperty("http.proxyHost")?.takeIf { it.isNotBlank() } ?: return ""
+            val port = System.getProperty("http.proxyPort")?.toIntOrNull() ?: return ""
+            return if (port > 0) "http://$host:$port" else ""
+        }
 
         fun proxyUrl(info: ProxyInfo?): String {
             val host = info?.host?.takeIf { it.isNotBlank() } ?: return ""
@@ -252,6 +295,12 @@ class NativeReverseBridge(
         }
 
         private const val JS_CALLBACK = "__mydouyinBridge"
+
+        /** The first Chrome whose JavaScript has both async functions (55) and `catch {}` (66). */
+        const val MIN_WEBVIEW_CHROME = 66
+
+        /** The Chrome major version in a WebView's default user agent, or null when it names none. */
+        fun chromeMajor(userAgent: String): Int? = Regex("""\bChrome/(\d+)\.""").find(userAgent)?.groupValues?.get(1)?.toIntOrNull()
 
         /**
          * Settles [js], an expression whose value may be a Promise, and reports it to [JS_CALLBACK] under

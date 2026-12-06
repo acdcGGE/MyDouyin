@@ -865,17 +865,17 @@ func (a *app) rrLoginDialog(c *ui.Context) {
 			w, h := c.Size()
 			panel.Width(min(880, w-48)).Height(min(640, h-48)).Radius(16).Clip().
 				Background(pal.popover).Border(1, pal.popoverBd).
-				Shadow(0, 20, 48, -12, pal.cardShadow).Label("登录人人视频")
+				Shadow(0, 20, 48, -12, pal.cardShadow).Label(tl("登录人人视频"))
 			dlgTheme := *c.Theme()
 			dlgTheme.Background = pal.popover
 			ui.Themed(c, &dlgTheme).Fill().Background(ui.Transparent).Children(func() {
 				ui.Row(c.Key("rr-weblogin-bar")).FillWidth().Height(52).PaddingX(16).Gap(10).AlignItems(ui.Center).Children(func() {
 					backBtn := ui.ButtonBase(c.Key("rr-weblogin-back")).Height(30).PaddingX(10).Radius(8).
-						Center().Gap(4).FocusRing(false).Label("返回手机号登录")
+						Center().Gap(4).FocusRing(false).Label(tl("返回手机号登录"))
 					backBtn.Background(onOff(backBtn.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
 					backBtn.Children(func() {
 						ui.Icon(c, iconBack).Size(13, 13).TextColor(pal.text)
-						ui.Text(c, "返回").FontSize(12).FontWeight(500).TextColor(pal.text).SingleLine()
+						ui.Text(c, tl("返回")).FontSize(12).FontWeight(500).TextColor(pal.text).SingleLine()
 					})
 					if backBtn.Clicked() {
 						a.rrCloseWebLogin()
@@ -890,9 +890,9 @@ func (a *app) rrLoginDialog(c *ui.Context) {
 					} else if status == "" {
 						status = "请在下方页面完成登录，成功后自动保存"
 					}
-					ui.Text(c, status).FontSize(13).FontWeight(600).TextColor(statusColor).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					ui.Text(c, tl(status)).FontSize(13).FontWeight(600).TextColor(statusColor).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 
-					if r.webLogin != nil && ui.Button(c.Key("rr-weblogin-reload"), "刷新").Disabled(r.webLoginSaving).Clicked() {
+					if r.webLogin != nil && ui.Button(c.Key("rr-weblogin-reload"), tl("刷新")).Disabled(r.webLoginSaving).Clicked() {
 						r.webLoginErr = ""
 						r.webLogin.Page().Reload()
 					}
@@ -906,7 +906,7 @@ func (a *app) rrLoginDialog(c *ui.Context) {
 				} else {
 					ui.Column(c).Grow(1).Center().Padding(24).Gap(8).Children(func() {
 						msg := rrFirstNonEmpty(r.webLoginErr, "正在准备应用内登录页…")
-						ui.Text(c, msg).FontSize(13).TextColor(pal.muted).TextAlign(ui.Center)
+						ui.Text(c, tl(msg)).FontSize(13).TextColor(pal.muted).TextAlign(ui.Center)
 					})
 				}
 			})
@@ -915,7 +915,7 @@ func (a *app) rrLoginDialog(c *ui.Context) {
 
 		panel.Width(404).Padding(22, 24).Gap(14).Radius(18).
 			AlignItems(ui.Center).Background(pal.popover).Border(1, pal.popoverBd).
-			Shadow(0, 20, 48, -12, pal.cardShadow).Label("登录人人视频")
+			Shadow(0, 20, 48, -12, pal.cardShadow).Label(tl("登录人人视频"))
 		dlgTheme := *c.Theme()
 		dlgTheme.Background = pal.popover
 		ui.Themed(c, &dlgTheme).FillWidth().AlignItems(ui.Center).Gap(14).Background(ui.Transparent).Children(func() {
@@ -925,7 +925,7 @@ func (a *app) rrLoginDialog(c *ui.Context) {
 					if bmp := a.brandLogo(); bmp != nil {
 						ui.Image(c, bmp).Size(22, 22).Radius(6).Fit(ui.Cover)
 					}
-					ui.Text(c, "登录人人视频").FontSize(15.5).FontWeight(700).TextColor(pal.strong)
+					ui.Text(c, tl("登录人人视频")).FontSize(15.5).FontWeight(700).TextColor(pal.strong)
 				})
 				if iconButton(c.Key("rr-login-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 					open = false
@@ -937,14 +937,14 @@ func (a *app) rrLoginDialog(c *ui.Context) {
 				Background(pal.hover).Border(1, pal.hairline).Children(func() {
 				seg := func(key, label string, active bool) bool {
 					btn := ui.ButtonBase(c.Key(key)).Grow(1).Basis(0).Height(30).Radius(8).
-						Center().FocusRing(false).Label(label)
+						Center().FocusRing(false).Label(tl(label))
 					if active {
 						btn.Background(pal.popover).Border(1, pal.hairline)
 					} else if btn.Hovered() {
 						btn.Background(pal.press)
 					}
 					btn.Children(func() {
-						ui.Text(c, label).FontSize(12.5).FontWeight(onOff(active, 600, 500)).
+						ui.Text(c, tl(label)).FontSize(12.5).FontWeight(onOff(active, 600, 500)).
 							TextColor(onOff(active, pal.accent, pal.muted)).SingleLine()
 					})
 					return btn.Clicked()
@@ -976,7 +976,7 @@ func (a *app) rrLoginDialog(c *ui.Context) {
 }
 
 func (a *app) rrLoginSMSBody(c *ui.Context, r *rrApp) {
-	ui.Text(c, "登录后解锁高清画质、同步云端观看历史与我的收藏").
+	ui.Text(c, tl("登录后解锁高清画质、同步云端观看历史与我的收藏")).
 		FontSize(12).TextColor(pal.muted).TextAlign(ui.Center)
 
 	ui.Column(c.Key("rr-sms-form")).FillWidth().Gap(10).Children(func() {
@@ -987,7 +987,7 @@ func (a *app) rrLoginSMSBody(c *ui.Context, r *rrApp) {
 				ui.Text(c, "+86").FontSize(13).FontWeight(600).TextColor(pal.text)
 			})
 			in := ui.TextInput(c.Key("rr-sms-mobile"), &r.mobileDraft).Bind(&r.mobileBox).
-				Grow(1).Height(38).Placeholder("请输入 11 位手机号").Label("手机号")
+				Grow(1).Height(38).Placeholder(tl("请输入 11 位手机号")).Label(tl("手机号"))
 			if in.Submitted() {
 				if strings.TrimSpace(r.smsCodeDraft) != "" {
 					a.rrSubmitSMSLogin()
@@ -1000,7 +1000,7 @@ func (a *app) rrLoginSMSBody(c *ui.Context, r *rrApp) {
 		// Code row + send button
 		ui.Row(c.Key("rr-sms-code-row")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			in := ui.TextInput(c.Key("rr-sms-code"), &r.smsCodeDraft).Bind(&r.smsCodeBox).
-				Grow(1).Height(38).Placeholder("请输入短信验证码").Label("短信验证码")
+				Grow(1).Height(38).Placeholder(tl("请输入短信验证码")).Label(tl("短信验证码"))
 			if in.Submitted() {
 				a.rrSubmitSMSLogin()
 			}
@@ -1012,12 +1012,12 @@ func (a *app) rrLoginSMSBody(c *ui.Context, r *rrApp) {
 			}
 			sendDisabled := r.smsSending || r.smsCountdown > 0 || r.smsLoggingIn
 			sendBtn := ui.ButtonBase(c.Key("rr-sms-send")).Width(112).Height(38).Radius(8).
-				Center().FocusRing(false).Disabled(sendDisabled).Label(sendLabel)
+				Center().FocusRing(false).Disabled(sendDisabled).Label(tl(sendLabel))
 			sendBtn.Background(onOff(sendBtn.Hovered() && !sendDisabled, pal.pillHoverBg, pal.pillBg)).
 				Border(1, pal.pillBorder)
 			sendBtn.Children(func() {
 				col := onOff(sendDisabled, pal.faint, pal.accent)
-				ui.Text(c, sendLabel).FontSize(12.5).FontWeight(600).TextColor(col).SingleLine()
+				ui.Text(c, tl(sendLabel)).FontSize(12.5).FontWeight(600).TextColor(col).SingleLine()
 			})
 			if sendBtn.Clicked() {
 				a.rrSendSMS("")
@@ -1029,12 +1029,12 @@ func (a *app) rrLoginSMSBody(c *ui.Context, r *rrApp) {
 			ui.Column(c.Key("rr-captcha-box")).FillWidth().Padding(10).Gap(8).Radius(12).
 				AlignItems(ui.Center).Background(pal.hover).Border(1, pal.hairline).Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "安全滑块验证").FontSize(12).FontWeight(600).TextColor(pal.text).Grow(1)
+					ui.Text(c, tl("安全滑块验证")).FontSize(12).FontWeight(600).TextColor(pal.text).Grow(1)
 					reloadBtn := ui.ButtonBase(c.Key("rr-captcha-reload")).Height(24).PaddingX(8).Radius(6).
-						Center().FocusRing(false).Label("刷新滑块")
+						Center().FocusRing(false).Label(tl("刷新滑块"))
 					reloadBtn.Background(onOff(reloadBtn.Hovered(), pal.press, ui.Transparent))
 					reloadBtn.Children(func() {
-						ui.Text(c, "刷新滑块").FontSize(11.5).FontWeight(500).TextColor(pal.accent)
+						ui.Text(c, tl("刷新滑块")).FontSize(11.5).FontWeight(500).TextColor(pal.accent)
 					})
 					if reloadBtn.Clicked() {
 						a.rrOpenCaptcha()
@@ -1043,31 +1043,31 @@ func (a *app) rrLoginSMSBody(c *ui.Context, r *rrApp) {
 				switch {
 				case r.captchaErr != "":
 					ui.Column(c).FillWidth().Padding(14, 8).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, r.captchaErr).FontSize(12).TextColor(pal.accent).TextAlign(ui.Center).MaxLines(3)
-						if ui.Button(c.Key("rr-captcha-retry"), "重新加载滑块").Clicked() {
+						ui.Text(c, tl(r.captchaErr)).FontSize(12).TextColor(pal.accent).TextAlign(ui.Center).MaxLines(3)
+						if ui.Button(c.Key("rr-captcha-retry"), tl("重新加载滑块")).Clicked() {
 							a.rrOpenCaptcha()
 						}
 					})
 				case r.captchaWeb != nil:
 					ui.WebView(c.Key("rr-captcha-web"), r.captchaWeb).Size(328, 248).Radius(8)
 				default:
-					ui.Text(c, "请完成安全滑块验证…").FontSize(12).TextColor(pal.muted).TextAlign(ui.Center)
+					ui.Text(c, tl("请完成安全滑块验证…")).FontSize(12).TextColor(pal.muted).TextAlign(ui.Center)
 				}
 			})
 		}
 
 		if r.smsErr != "" {
-			ui.Text(c, r.smsErr).FontSize(12).TextColor(pal.accent).MaxLines(3)
+			ui.Text(c, tl(r.smsErr)).FontSize(12).TextColor(pal.accent).MaxLines(3)
 		} else if r.smsInfo != "" {
-			ui.Text(c, r.smsInfo).FontSize(12).TextColor(pal.muted).MaxLines(2)
+			ui.Text(c, tl(r.smsInfo)).FontSize(12).TextColor(pal.muted).MaxLines(2)
 		}
 
 		submitLabel := onOff(r.smsLoggingIn, "登录中…", "登录")
 		submitBtn := ui.ButtonBase(c.Key("rr-sms-submit")).FillWidth().Height(40).Radius(10).
-			Center().FocusRing(false).Disabled(r.smsLoggingIn).Label(submitLabel)
+			Center().FocusRing(false).Disabled(r.smsLoggingIn).Label(tl(submitLabel))
 		submitBtn.Background(onOff(submitBtn.Hovered() && !r.smsLoggingIn, pal.accent.Alpha(0.88), pal.accent))
 		submitBtn.Children(func() {
-			ui.Text(c, submitLabel).FontSize(13.5).FontWeight(600).TextColor(white)
+			ui.Text(c, tl(submitLabel)).FontSize(13.5).FontWeight(600).TextColor(white)
 		})
 		if submitBtn.Clicked() {
 			a.rrSubmitSMSLogin()
@@ -1075,13 +1075,13 @@ func (a *app) rrLoginSMSBody(c *ui.Context, r *rrApp) {
 	})
 
 	ui.Row(c.Key("rr-web-fallback-row")).Gap(4).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "收不到短信或滑块异常？").FontSize(11.5).TextColor(pal.faint)
-		link := ui.ButtonBase(c.Key("rr-open-weblogin")).Padding(2, 4).Radius(6).FocusRing(false).Label("应用内网页登录")
+		ui.Text(c, tl("收不到短信或滑块异常？")).FontSize(11.5).TextColor(pal.faint)
+		link := ui.ButtonBase(c.Key("rr-open-weblogin")).Padding(2, 4).Radius(6).FocusRing(false).Label(tl("应用内网页登录"))
 		if link.Hovered() {
 			link.Background(pal.hover)
 		}
 		link.Children(func() {
-			ui.Text(c, "应用内网页登录").FontSize(11.5).FontWeight(600).TextColor(pal.accent)
+			ui.Text(c, tl("应用内网页登录")).FontSize(11.5).FontWeight(600).TextColor(pal.accent)
 		})
 		if link.Clicked() {
 			a.rrOpenWebLogin()
@@ -1090,9 +1090,9 @@ func (a *app) rrLoginSMSBody(c *ui.Context, r *rrApp) {
 }
 
 func (a *app) rrLoginQRBody(c *ui.Context, r *rrApp, open *bool) {
-	ui.Text(c, "使用人人视频安卓版在「我的」页扫码登录").
+	ui.Text(c, tl("使用人人视频安卓版在「我的」页扫码登录")).
 		FontSize(13).FontWeight(600).TextColor(pal.text).TextAlign(ui.Center)
-	ui.Text(c, "登录后可解锁更高清晰度、同步云端观看历史与我的收藏").
+	ui.Text(c, tl("登录后可解锁更高清晰度、同步云端观看历史与我的收藏")).
 		FontSize(11.5).TextColor(pal.muted).TextAlign(ui.Center)
 
 	// Crisp white QR frame with quiet zone
@@ -1100,11 +1100,11 @@ func (a *app) rrLoginQRBody(c *ui.Context, r *rrApp, open *bool) {
 		Background(white).Border(1, pal.hairline).Center().Children(func() {
 		switch {
 		case r.qrLoading:
-			ui.Text(c, "正在生成二维码…").FontSize(12.5).TextColor(ui.Hex("#555a66"))
+			ui.Text(c, tl("正在生成二维码…")).FontSize(12.5).TextColor(ui.Hex("#555a66"))
 		case r.qrErr != "":
 			ui.Column(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, r.qrErr).FontSize(12).TextColor(pal.accent).TextAlign(ui.Center).MaxLines(3)
-				if ui.Button(c.Key("rr-qr-retry"), "重新获取").Clicked() {
+				ui.Text(c, tl(r.qrErr)).FontSize(12).TextColor(pal.accent).TextAlign(ui.Center).MaxLines(3)
+				if ui.Button(c.Key("rr-qr-retry"), tl("重新获取")).Clicked() {
 					a.rrStartQR()
 				}
 			})
@@ -1113,14 +1113,14 @@ func (a *app) rrLoginQRBody(c *ui.Context, r *rrApp, open *bool) {
 			if r.qrStatus == rr.QRExpired {
 				ui.Column(c.Key("rr-qr-expired")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
 					Background(ui.RGBA(0, 0, 0, 0.74)).Center().Gap(10).Children(func() {
-					ui.Text(c, "二维码已过期").FontSize(13).FontWeight(600).TextColor(white)
-					if ui.Button(c.Key("rr-qr-refresh"), "点击刷新").Clicked() {
+					ui.Text(c, tl("二维码已过期")).FontSize(13).FontWeight(600).TextColor(white)
+					if ui.Button(c.Key("rr-qr-refresh"), tl("点击刷新")).Clicked() {
 						a.rrStartQR()
 					}
 				})
 			}
 		default:
-			ui.Text(c, "二维码准备中…").FontSize(12.5).TextColor(ui.Hex("#555a66"))
+			ui.Text(c, tl("二维码准备中…")).FontSize(12.5).TextColor(ui.Hex("#555a66"))
 		}
 	})
 
@@ -1131,19 +1131,19 @@ func (a *app) rrLoginQRBody(c *ui.Context, r *rrApp, open *bool) {
 			col = ui.Hex("#ff9f43")
 			weight = 600
 		}
-		ui.Text(c, r.qrMsg).FontSize(12.5).FontWeight(weight).TextColor(col).TextAlign(ui.Center)
+		ui.Text(c, tl(r.qrMsg)).FontSize(12.5).FontWeight(weight).TextColor(col).TextAlign(ui.Center)
 	}
 
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-		if ui.Button(c.Key("rr-qr-reload"), "刷新二维码").Disabled(r.qrLoading).Clicked() {
+		if ui.Button(c.Key("rr-qr-reload"), tl("刷新二维码")).Disabled(r.qrLoading).Clicked() {
 			a.rrStartQR()
 		}
-		if ui.Button(c.Key("rr-qr-cancel"), "取消").Clicked() {
+		if ui.Button(c.Key("rr-qr-cancel"), tl("取消")).Clicked() {
 			*open = false
 		}
 	})
 
-	ui.Text(c, "iOS 或未安装安卓端？可切换上方「手机号登录」").
+	ui.Text(c, tl("iOS 或未安装安卓端？可切换上方「手机号登录」")).
 		FontSize(11).TextColor(pal.faint).TextAlign(ui.Center)
 }
 
@@ -1159,14 +1159,14 @@ func (a *app) rrAccountDialog(c *ui.Context) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(332).Padding(20, 22).Gap(14).Radius(16).
 			AlignItems(ui.Stretch).Background(pal.popover).Border(1, pal.popoverBd).
-			Shadow(0, 18, 44, -10, pal.cardShadow).Label("人人视频账号")
+			Shadow(0, 18, 44, -10, pal.cardShadow).Label(tl("人人视频账号"))
 		dlgTheme := *c.Theme()
 		dlgTheme.Background = pal.popover
 		ui.Themed(c, &dlgTheme).FillWidth().AlignItems(ui.Stretch).Gap(14).Background(ui.Transparent).Children(func() {
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 				a.rrAvatar(c, r, acc.Avatar, acc.Nickname, 48)
 				ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, rrFirstNonEmpty(acc.Nickname, "人人视频用户")).FontSize(15.5).FontWeight(700).TextColor(pal.strong).SingleLine()
+					ui.Text(c, tl(rrFirstNonEmpty(acc.Nickname, "人人视频用户"))).FontSize(15.5).FontWeight(700).TextColor(pal.strong).SingleLine()
 					ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 						if acc.Level > 0 {
 							ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(pal.hover).Children(func() {
@@ -1179,11 +1179,11 @@ func (a *app) rrAccountDialog(c *ui.Context) {
 								vipTxt = "VIP · 至 " + acc.VIPEndAt.Format("2006-01-02")
 							}
 							ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(pal.accent.Alpha(0.16)).Children(func() {
-								ui.Text(c, vipTxt).FontSize(10.5).FontWeight(600).TextColor(pal.accent).SingleLine()
+								ui.Text(c, tl(vipTxt)).FontSize(10.5).FontWeight(600).TextColor(pal.accent).SingleLine()
 							})
 						} else {
 							ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(pal.hover).Children(func() {
-								ui.Text(c, "普通用户").FontSize(10.5).FontWeight(500).TextColor(pal.muted).SingleLine()
+								ui.Text(c, tl("普通用户")).FontSize(10.5).FontWeight(500).TextColor(pal.muted).SingleLine()
 							})
 						}
 					})
@@ -1201,7 +1201,7 @@ func (a *app) rrAccountDialog(c *ui.Context) {
 				if acc.Mobile != "" {
 					meta = append(meta, acc.Mobile)
 				}
-				ui.Text(c, strings.Join(meta, " · ")).FontSize(12).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl(strings.Join(meta, " · "))).FontSize(12).TextColor(pal.faint).SingleLine()
 			}
 
 			ui.Box(c).Height(1).Background(pal.hairline)
@@ -1210,11 +1210,11 @@ func (a *app) rrAccountDialog(c *ui.Context) {
 			ui.Row(c.Key("rr-acc-links")).Gap(8).Children(func() {
 				quickBtn := func(key string, icon *ui.SVG, label string) bool {
 					b := ui.ButtonBase(c.Key(key)).Grow(1).Basis(0).Height(36).Radius(10).
-						Center().Gap(6).FocusRing(false).Label(label)
+						Center().Gap(6).FocusRing(false).Label(tl(label))
 					b.Background(onOff(b.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
 					b.Children(func() {
 						ui.Icon(c, icon).Size(14, 14).TextColor(onOff(b.Hovered(), pal.accent, pal.text))
-						ui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(onOff(b.Hovered(), pal.accent, pal.text)).SingleLine()
+						ui.Text(c, tl(label)).FontSize(12.5).FontWeight(600).TextColor(onOff(b.Hovered(), pal.accent, pal.text)).SingleLine()
 					})
 					return b.Clicked()
 				}
@@ -1229,7 +1229,7 @@ func (a *app) rrAccountDialog(c *ui.Context) {
 			})
 
 			ui.Row(c).Gap(10).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c.Key("rr-acc-logout"), onOff(r.logoutBusy, "退出中…", "退出登录")).Disabled(r.logoutBusy).Clicked() {
+				if ui.Button(c.Key("rr-acc-logout"), tl(onOff(r.logoutBusy, "退出中…", "退出登录"))).Disabled(r.logoutBusy).Clicked() {
 					a.rrLogout()
 				}
 			})

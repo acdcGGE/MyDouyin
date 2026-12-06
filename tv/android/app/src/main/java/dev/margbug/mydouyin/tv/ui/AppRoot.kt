@@ -39,6 +39,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
@@ -75,6 +76,7 @@ fun AppRoot(vm: AppViewModel) {
                         vm::startCore,
                     )
                     is CoreUi.Failed -> CoreProblem("内核启动失败", core.message, vm::startCore)
+                    is CoreUi.Crashed -> CoreProblem("内核上次启动时崩溃了", core.report, vm::startCore, log = true)
                     CoreUi.Ready -> ReadyRoot(vm)
                 }
                 ToastHost(vm.toast, Modifier.align(Alignment.BottomCenter).then(if (isTv) Modifier else Modifier.safeDrawingPadding()))
@@ -84,7 +86,7 @@ fun AppRoot(vm: AppViewModel) {
 }
 
 @Composable
-private fun CoreProblem(title: String, detail: String, retry: () -> Unit) {
+private fun CoreProblem(title: String, detail: String, retry: () -> Unit, log: Boolean = false) {
     val focus = remember { FocusRequester() }
     Column(
         Modifier.fillMaxSize().padding(horizontal = if (LocalIsTv.current) 120.dp else 24.dp),
@@ -92,10 +94,17 @@ private fun CoreProblem(title: String, detail: String, retry: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(title, style = MaterialTheme.typography.headlineMedium, color = TvColors.text)
-        Text(detail, style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim, textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 20.dp))
+        if (log) {
+            Text(detail, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = TvColors.textDim, modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp))
+        } else {
+            Text(detail, style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim, textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 20.dp))
+        }
         PillButton("重试", retry, Modifier.focusRequester(focus))
     }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { focus.requestFocus() }
+    }
 }
 
 /** Unwraps modals to the layer underneath them. */
@@ -142,6 +151,7 @@ private fun ReadyRoot(vm: AppViewModel) {
         when (remote.kind) {
             ModalKind.PHONE_REMOTE -> PhoneRemoteModal(vm)
             ModalKind.LOGIN -> LoginModal(vm)
+            ModalKind.LOGOUT -> AccountModal(vm)
         }
     }
     WebLoginDialog(vm)
@@ -210,7 +220,7 @@ private fun ModePickerOverlay(vm: AppViewModel) {
     val isTv = LocalIsTv.current
     OverlayFrame(Color(0xE6000000), { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }) {
         Column(
-            modifier = if (isTv) Modifier else Modifier.pointerInput(Unit) { detectTapGestures {} },
+            modifier = Modifier.pointerInput(Unit) { detectTapGestures {} },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text("切换模式", style = MaterialTheme.typography.headlineSmall, color = TvColors.text)
@@ -226,7 +236,7 @@ private fun ModePickerOverlay(vm: AppViewModel) {
                     CompositionLocalProvider(LocalAccent provides accent) {
                         TvSurface(
                             onClick = {
-                                vm.selectMode(m)
+                                vm.chooseMode(m)
                                 vm.intent(UiIntent.ModeChosen)
                             },
                             modifier = Modifier.size(width = 112.dp, height = 150.dp).let { if (m == vm.mode) it.focusRequester(first) else it },
@@ -266,9 +276,9 @@ private fun ModePickerOverlay(vm: AppViewModel) {
 private fun OverlayFrame(color: Color, onClose: () -> Unit, content: @Composable () -> Unit) {
     val isTv = LocalIsTv.current
     Box(Modifier.fillMaxSize().background(color), contentAlignment = Alignment.Center) {
-        if (!isTv) {
-            Box(Modifier.matchParentSize().pointerInput(onClose) { detectTapGestures { onClose() } })
-        }
+        val backdrop = Modifier.matchParentSize()
+        if (isTv) Box(backdrop.tvPointerClick(onClick = onClose))
+        else Box(backdrop.pointerInput(onClose) { detectTapGestures { onClose() } })
         Box(if (isTv) Modifier else Modifier.safeDrawingPadding().padding(16.dp), contentAlignment = Alignment.Center) {
             content()
         }
@@ -282,7 +292,8 @@ private fun ModalFrame(title: String, onClose: () -> Unit, content: @Composable 
     OverlayFrame(Color(0xEB000000), onClose) {
         Column(
             Modifier.width(620.dp).background(TvColors.surface, RoundedCornerShape(20.dp))
-                .then(if (isTv) Modifier else Modifier.pointerInput(Unit) { detectTapGestures {} }.verticalScroll(rememberScrollState()))
+                .pointerInput(Unit) { detectTapGestures {} }
+                .then(if (isTv) Modifier else Modifier.verticalScroll(rememberScrollState()))
                 .padding(if (isTv) 28.dp else 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -295,6 +306,16 @@ private fun ModalFrame(title: String, onClose: () -> Unit, content: @Composable 
     if (isTv) LaunchedEffect(Unit) {
         withFrameNanos { }
         runCatching { close.requestFocus() }
+    }
+}
+
+@Composable
+private fun AccountModal(vm: AppViewModel) {
+    val mode = vm.accountMode
+    ModalFrame(vm.modeInfo(mode).label, vm::closeModal) {
+        val account = vm.auth.modes[mode.id]?.account.orEmpty()
+        Text(account.ifBlank { "已登录" }, color = TvColors.text)
+        PillButton("退出登录", { vm.logout(mode) })
     }
 }
 
@@ -329,7 +350,8 @@ private fun LoginModal(vm: AppViewModel) {
             is Load.Ready -> {
                 val q = s.value
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                    QrCode(q.qrUrl.ifEmpty { q.verificationUrl }, 220.dp)
+                    val code = q.qrUrl.ifEmpty { q.verificationUrl }
+                    if (code.isNotEmpty() && !login.retry) QrCode(code, 220.dp)
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.width(300.dp)) {
                         if (q.userCode.isNotEmpty()) {
                             Text("设备码", style = MaterialTheme.typography.labelMedium, color = TvColors.textDim)
@@ -340,8 +362,10 @@ private fun LoginModal(vm: AppViewModel) {
                         Text(login.message.ifEmpty { "等待扫码…" }, style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
                     }
                 }
-                if (login.message.contains("过期")) PillButton("刷新二维码", { vm.startLogin(login.mode, preferWeb = !isTv) })
             }
+        }
+        if (login.retry || login.start is Load.Failed) {
+            PillButton("刷新二维码", { vm.startLogin(login.mode, preferWeb = !isTv) })
         }
     }
 }

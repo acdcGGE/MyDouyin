@@ -28,7 +28,7 @@
 
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/mydouyin)
 
-**[下载最新版](https://github.com/margbug01/MyDouyin/releases/latest)** · [产品定义](#mydouyin-七模式桌面客户端是什么) · [对比传统方案](#为什么用-mydouyin-替代网页版electron-客户端或安卓模拟器) · [抖音](#抖音模式mydouyin引力场原生播放直播与评论) · [红果短剧](#红果短剧模式myhongguo电脑端免登录看免费短剧与漫剧) · [TikTok](#tiktok-模式mytiktokfor-you多语言字幕翻译直播与海外代理) · [哔哩哔哩](#哔哩哔哩模式mybili视频番剧分段弹幕直播与扫码登录) · [YouTube](#youtube-模式myyoutube纯-go-sabr-播放中英双语字幕与一键授权) · [人人视频](#人人视频模式myrenren美剧韩剧电影弹幕与原生续播) · [TVBox 影视](#影视模式mytvtvbox-订阅网盘直播与投屏) · [性能实测](#实测性能与资源占用数据) · [安装指南](#如何在-macos-与-windows-上安装与更新) · [常见问题](#常见问题faq)
+**[下载最新版](https://github.com/margbug01/MyDouyin/releases/latest)** · [产品定义](#mydouyin-七模式桌面客户端是什么) · [对比传统方案](#为什么用-mydouyin-替代网页版electron-客户端或安卓模拟器) · [抖音](#抖音模式mydouyin引力场原生播放直播与评论) · [红果短剧](#红果短剧模式myhongguo电脑端免登录看免费短剧与漫剧) · [TikTok](#tiktok-模式mytiktokfor-you多语言字幕翻译直播与海外代理) · [哔哩哔哩](#哔哩哔哩模式mybili视频番剧分段弹幕直播与扫码登录) · [YouTube](#youtube-模式myyoutube纯-go-sabr-播放中英双语字幕与一键授权) · [人人视频](#人人视频模式myrenren美剧韩剧电影弹幕与原生续播) · [TVBox 影视](#影视模式mytvtvbox-订阅网盘直播与投屏) · [性能实测](#实测性能与资源占用数据) · [安装指南](#如何在-macos-与-windows-上安装与更新) · [路线图](ROADMAP.md) · [常见问题](#常见问题faq)
 
 <br>
 
@@ -243,6 +243,7 @@ curl -fsSL https://dl.imclawd.tech/mydouyin/install.sh | sh
 ### Android TV（实验性）安装步骤
 
 1. 从 Cloudflare 加速源或 [GitHub Releases](https://github.com/margbug01/MyDouyin/releases/latest) 下载 APK：不确定就装 `mydouyin-tv-<版本>-universal.apk`（体积大一些，ARM 的电视和盒子都能装）；确定电视跑的是 64 位系统可以装更小的 `arm64-v8a`，32 位系统装 `armeabi-v7a`（不少电视芯片是 64 位、系统却是 32 位，装错会提示无法安装）。x86 的盒子暂不支持。
+   - **Android 5.1（API 22）的老电视**装 `mydouyin-tv-api22-<版本>-<架构>.apk`（同样分 `arm64-v8a`、`armeabi-v7a`、`universal`）。它是独立的应用（包名 `dev.margbug.mydouyin.tv.legacy`），可以和正式版同时装。系统自带的 WebView 太老，网页登录和 YouTube 可能用不了，请用扫码或「桌面伴侣」登录。
 2. 用 U 盘或局域网传到电视上安装（需要在电视设置里允许安装未知来源的应用），或电脑上执行 `adb install mydouyin-tv-<版本>-universal.apk`。
    - **TCL / 雷鸟国行电视**（2023 年后的 Android 11 固件）：系统安装器自带一层校验，所有 `adb install` / `pm install` 一律报 `INSTALL_FAILED_VERIFICATION_FAILURE`，日志里会出现 `OverseasAppConfig: Verifying begin`。这一层拦的是安装方式，跟包名、签名、APK 内容都没关系，所以改包名、重签都没用。MyDouyin 电视版是普通应用（不当桌面），从电视界面装是放行的：APK 拷到 U 盘插上电视，用「电视卫士 → 应用安装」（或电视上已装好的文件管理器、当贝市场等）打开安装。如果停用过电视卫士（`com.tcl.guard`），先 `adb shell pm enable com.tcl.guard` 恢复。只能走 adb 的话，社区实测可以临时停用系统安装器再装，**装完必须立刻恢复**：
      ```bash

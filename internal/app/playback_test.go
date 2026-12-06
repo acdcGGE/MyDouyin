@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -308,5 +309,166 @@ func BenchmarkPictureDecode(b *testing.B) {
 				b.ReportMetric(float64(w*h*4), "retained-pixel-bytes")
 			}
 		})
+	}
+}
+
+// #153: a minimized window builds no frame, yet 连播 moves on as the video
+// loops, not once the window shows again.
+func TestMinimizedFeedMovesOnAsVideoLoops(t *testing.T) {
+	t.Parallel()
+	p := stub("推荐", 2)
+	a := withRoots(&app{pages: []*page{p}, autoNext: true, posted: make(chan func(), 8)})
+	s := p.list[0]
+	ready(t, s)
+	defer s.vp.Close()
+	s.resume = 9 * time.Second // where it plays, with no sound or stream to tell
+	a.followVideo()
+	s.resume = 200 * time.Millisecond
+	a.followVideo()
+	select {
+	case advance := <-a.posted:
+		advance()
+	default:
+		t.Fatal("the video looped while minimized and 连播 did not move on")
+	}
+	if p.idx != 1 {
+		t.Fatalf("playing video %d, want the next one", p.idx)
+	}
+}
+
+// #229: 倒序连播 goes up an author's works as each video ends, stops at the
+// first, and leaves a feed going down; its chip shows by 连播 in the author's
+// page alone and is kept.
+func TestReverseAutoNextInAuthorWorks(t *testing.T) {
+	t.Parallel()
+	works := stub("@作者", 3)
+	works.authorID, works.idx = "au", 1
+	a := withRoots(&app{pages: []*page{works}, autoNext: true, reverseNext: true, posted: make(chan func(), 8), settingsFile: t.TempDir() + "/settings.json"})
+	ends := func(p *page) {
+		t.Helper()
+		s := p.list[p.idx]
+		if s.vp == nil {
+			ready(t, s)
+			vp := s.vp
+			t.Cleanup(func() { vp.Close() })
+		}
+		s.resume = 9 * time.Second
+		a.followVideo()
+		s.resume = 200 * time.Millisecond
+		a.followVideo()
+		select {
+		case advance := <-a.posted:
+			advance()
+		default:
+			t.Fatal("the video looped and 连播 did not move")
+		}
+	}
+	ends(works)
+	if works.idx != 0 {
+		t.Fatalf("倒序连播 from work 1 went to %d, want 0", works.idx)
+	}
+	ends(works)
+	if works.idx != 0 || a.toast == "" {
+		t.Fatalf("at the first work: playing %d, toast %q", works.idx, a.toast)
+	}
+	a.toast = ""
+
+	tt := newTester(a)
+	tt.Frame()
+	if err := tt.Click("倒序"); err != nil {
+		t.Fatalf("no 倒序 chip in the author's works: %v; %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.reverseNext {
+		t.Fatal("the 倒序 chip did not turn it off")
+	}
+	tt.Click("倒序")
+	tt.Frame()
+	flushTestSettings(t, a)
+	next := &app{}
+	next.loadSettings(a.settingsFile)
+	if !next.reverseNext {
+		t.Fatal("倒序连播 not kept")
+	}
+
+	feed := stub("推荐", 2)
+	a.pages = []*page{feed}
+	tt.Frame()
+	if _, ok := tt.Access("倒序"); ok {
+		t.Fatal("a feed shows the 倒序 chip")
+	}
+	ends(feed)
+	if feed.idx != 1 {
+		t.Fatalf("倒序连播 turned a feed around: playing %d, want 1", feed.idx)
+	}
+}
+
+// #220: 切走窗口时, chosen in 设置 and kept, pauses what plays as the app is
+// left and plays it on as it comes back, leaving what the user paused
+// paused; 自动小窗播放 plays it on in 小窗, which coming back closes, and
+// with 小窗 open nothing more happens.
+func TestLeavingTheAppPausesOrOpensPip(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	p := stub("推荐", 2)
+	a := withRoots(&app{pages: []*page{p}})
+	a.loadSettings(file)
+	tt := newTester(a)
+	a.openSettings(settingsPlay)
+	tt.Frame()
+	page, _ := tt.Find("播完自动下一个")
+	for i := 0; ; i++ {
+		err := tt.Click("切走窗口时选择")
+		if err == nil {
+			break
+		}
+		if i == 20 {
+			t.Fatal(err)
+		}
+		tt.Wheel(page.X, page.Y, 0, 200)
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+	}
+	tt.Frame()
+	if err := tt.Click("自动暂停"); err != nil {
+		t.Fatalf("自动暂停: %v; %q", err, tt.Texts())
+	}
+	tt.Frame()
+	flushTestSettings(t, a)
+	next := &app{}
+	next.loadSettings(file)
+	if a.blurAction != blurPause || next.blurAction != blurPause {
+		t.Fatalf("自动暂停 chosen %q, read back %q", a.blurAction, next.blurAction)
+	}
+
+	a.leftApp()
+	if !a.paused {
+		t.Fatal("left the app, the video plays on")
+	}
+	a.cameBack()
+	if a.paused {
+		t.Fatal("came back, the video stays paused")
+	}
+	a.toggle() // the user pauses it
+	a.leftApp()
+	a.cameBack()
+	if !a.paused {
+		t.Fatal("came back, the video the user paused plays")
+	}
+
+	a.toggle()
+	a.blurAction = blurPip
+	a.leftApp()
+	if !a.pipOn {
+		t.Fatal("left the app, 小窗 did not open")
+	}
+	a.blurAction = blurPause
+	a.leftApp() // 小窗's own going: nothing more
+	if a.paused {
+		t.Fatal("with 小窗 open, leaving paused it")
+	}
+	a.cameBack()
+	if a.pipOn || a.paused {
+		t.Fatalf("came back: 小窗 %v, paused %v", a.pipOn, a.paused)
 	}
 }

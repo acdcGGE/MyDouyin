@@ -19,6 +19,11 @@ func TestStreamPlaybackRoundTrip(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping slow playback/wall-clock test in short mode")
 	}
+	if runtime.GOOS == "linux" {
+		// The Linux GStreamer backend streams only: media.Open, which this
+		// test reads the fixture's duration through, has no file decoder yet.
+		t.Skip("media.Open's offline file decoding is not implemented on Linux")
+	}
 	path := os.Getenv("DY_TEST_MP4")
 	if path == "" {
 		path = "../../testdata/silent.mp4"
@@ -37,8 +42,8 @@ func TestStreamPlaybackRoundTrip(t *testing.T) {
 	defer srv.Close()
 	s := &slot{v: dy.Video{ID: "test", Author: "播放回归测试", PlayURL: srv.URL + "/video.mp4", Duration: duration}}
 	p := &page{title: "推荐", done: true, list: []*slot{s}}
-	a := &app{pages: []*page{p}, feed: p, posted: make(chan func(), 100), speed: 1, dmOff: true}
-	a.setSpeed(1)
+	a := &app{pages: []*page{p}, feed: p, posted: make(chan func(), 100), dmOff: true}
+	a.setSpeed(a.mode, 1)
 	a.setVolume(0, true)
 	defer func() { a.release(s) }()
 	tt := newTester(a)

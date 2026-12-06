@@ -93,6 +93,21 @@ func (tr sessionTransport) login(t *testing.T, c *Client, name string) {
 	}
 }
 
+func TestDeviceLoginSurvivesAccountEndpointUnauthorized(t *testing.T) {
+	c, tr := newSessionTestClient(t)
+	done := pollSession(t.Context(), c, "device-code")
+	tr.next(t, tokenPath).respond(http.StatusOK, `{"access_token":"test-access","refresh_token":"test-refresh"}`)
+	tr.next(t, accountsPath).respond(http.StatusUnauthorized, `{}`)
+	tr.next(t, "/youtubei/v1/account/account_menu").respond(http.StatusUnauthorized, `{}`)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	c = New(c.cfg)
+	if !c.HasSession() {
+		t.Fatal("approved login was lost after restarting")
+	}
+}
+
 func checkSession(t *testing.T, c *Client, name string) {
 	t.Helper()
 	if name == "" {

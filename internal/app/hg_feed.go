@@ -214,7 +214,7 @@ func hgSegmented(c *ui.Context, key, name string, labels []string, sel int) (cli
 		for i, label := range labels {
 			on := i == sel
 			b := ui.ButtonBase(c.Key(key + ":" + label)).Height(24).PaddingX(10).Radius(12).Center().
-				FocusRing(false).Label(name + "：" + label)
+				FocusRing(false).Label(tl(name + "：" + label))
 			switch {
 			case on:
 				b.Background(ui.RGBA(255, 255, 255, 0.92))
@@ -222,7 +222,7 @@ func hgSegmented(c *ui.Context, key, name string, labels []string, sel int) (cli
 				b.Background(ui.RGBA(255, 255, 255, 0.14))
 			}
 			b.Children(func() {
-				ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(onOff(on, ui.RGB(20, 20, 20), ui.RGBA(255, 255, 255, 0.78))).SingleLine()
+				ui.Text(c, tl(label)).FontSize(12).FontWeight(600).TextColor(onOff(on, ui.RGB(20, 20, 20), ui.RGBA(255, 255, 255, 0.78))).SingleLine()
 			})
 			hovered = hovered || b.Hovered()
 			if b.Clicked() {
@@ -236,7 +236,7 @@ func hgSegmented(c *ui.Context, key, name string, labels []string, sel int) (cli
 // hgFeedBar is 刷剧's part of the bar over the video (#62): what the wheel
 // and ↑/↓ move to, and what it plays. It tells whether the pointer is over it.
 func (a *app) hgFeedBar(c *ui.Context) bool {
-	ui.Text(c, "滚动或 ↑↓").FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.7)).SingleLine().Shrink(1).MinWidth(0)
+	ui.Text(c, tl("滚动或 ↑↓")).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.7)).SingleLine().Shrink(1).MinWidth(0)
 	step, overStep := hgSegmented(c, "hg-feed-swipe", "刷剧下滑", []string{"换一部", "换一集"}, onOff(a.hgFeedEpisodes, 1, 0))
 	if step >= 0 {
 		a.hgFeedEpisodes = step == 1
@@ -265,6 +265,6 @@ func (a *app) hgFeedView(c *ui.Context, h *hgApp) {
 				return
 			}
 		}
-		ui.Text(c, "正在挑"+a.hgFeedNoun()+"…").FontSize(13).TextColor(pal.faint)
+		ui.Text(c, tl("正在挑"+a.hgFeedNoun()+"…")).FontSize(13).TextColor(pal.faint)
 	})
 }

@@ -79,3 +79,19 @@ func TestBuildExternalPlayerArgsRejectsUnsafeURLsAndHeaders(t *testing.T) {
 		}
 	}
 }
+
+// #185: a player's own options (超分, 插帧) go ahead of the address, which
+// stays last and behind --; PotPlayer takes the address first.
+func TestBuildExternalPlayerArgsPutsTheOptions(t *testing.T) {
+	const u = "http://127.0.0.1:5000/s/x/stream.mp4"
+	vsr := []string{"--hwdec=d3d11va", "--vf=d3d11vpp=scale=2:scaling-mode=nvidia", "--"}
+	_, args, err := BuildExternalPlayerArgs(ExternalPlayer{ID: "svp-mpv", Path: `C:\SVP 4\mpv64\mpv.exe`, Args: vsr}, u, "短剧", nil)
+	want := []string{"--hwdec=d3d11va", "--vf=d3d11vpp=scale=2:scaling-mode=nvidia", "--force-media-title=短剧", "--", u}
+	if err != nil || !slices.Equal(args, want) {
+		t.Fatalf("mpv args %q, %v; want %q", args, err, want)
+	}
+	_, args, _ = BuildExternalPlayerArgs(ExternalPlayer{ID: "potplayer", Path: `C:\PotPlayer\PotPlayerMini64.exe`, Args: []string{"/seek=00:01:00"}}, u, "", nil)
+	if want := []string{u, "/seek=00:01:00"}; !slices.Equal(args, want) {
+		t.Fatalf("PotPlayer args %q, want %q", args, want)
+	}
+}

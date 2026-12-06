@@ -689,7 +689,6 @@ func newBiliTestApp(t *testing.T, svc bili.Service) (*app, *ui.Tester, *biliOpen
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(dir, "settings.json"),
 		volume:       1,
-		speed:        1,
 		newBiliService: func(bili.Config) bili.Service {
 			return svc
 		},
@@ -727,7 +726,6 @@ func TestBiliModeSwitchLazyInitAndPersistence(t *testing.T) {
 		posted:       make(chan func(), 64),
 		settingsFile: settingsPath,
 		volume:       1,
-		speed:        1,
 		newBiliService: func(bili.Config) bili.Service {
 			initCalls++
 			return svc
@@ -2010,7 +2008,7 @@ func TestBiliDescLinkOpensOnly(t *testing.T) {
 
 // A long 简介 opened scrolls under the stage rather than growing past the
 // window: the page below the video stays its height, the stage keeps its
-// room, and clicking the 简介 again folds it.
+// room, and 收起 at its end folds it.
 func TestBiliLongDescScrollsUnderStage(t *testing.T) {
 	t.Parallel()
 	svc := &stubBiliService{}
@@ -2021,13 +2019,13 @@ func TestBiliLongDescScrollsUnderStage(t *testing.T) {
 	}
 	a.bili.player.video.Desc = b.String() + "简介最后一行"
 	tt.Frame()
-	if err := tt.Click("简介"); err != nil {
+	if err := tt.Click("展开"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	bp := a.bili.player
 	if !bp.descOpen {
-		t.Fatal("clicking the 简介 did not unfold it")
+		t.Fatal("展开 did not unfold the 简介")
 	}
 	if bp.footScroll.MaxY <= 0 {
 		t.Fatal("the unfolded 简介 grew the page instead of scrolling under the stage")
@@ -2035,12 +2033,14 @@ func TestBiliLongDescScrollsUnderStage(t *testing.T) {
 	if r, ok := tt.Find("简介"); !ok || r.Y < 360 || r.Y > 760 {
 		t.Fatalf("the 简介 at %+v: the stage above it was crushed, or it left the window", r)
 	}
-	if err := tt.Click("简介"); err != nil {
+	bp.footScroll.Y = bp.footScroll.MaxY
+	tt.Frame()
+	if err := tt.Click("收起"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if bp.descOpen {
-		t.Fatal("clicking the 简介 again did not fold it")
+		t.Fatal("收起 did not fold the 简介")
 	}
 }
 
@@ -2083,6 +2083,32 @@ func TestBiliCommentSearchWordAndBVID(t *testing.T) {
 	waitUntil(t, a, tt, "BV link plays it", func() bool { bp := a.bili.player; return bp != nil && bp.video.BVID == "BV1Lk0000009" })
 }
 
+// A video's tags show under it; clicking one searches for it over the
+// video, which stays to come back to.
+func TestBiliVideoTagSearches(t *testing.T) {
+	t.Parallel()
+	svc := &stubBiliService{}
+	a, tt := newBiliPlayingApp(t, svc)
+	svc.detailFn = func(_ context.Context, bvid string) (bili.VideoDetail, error) {
+		v := bili.Video{AID: 300, BVID: bvid, CID: 3001, Title: "评论区测试片", Duration: time.Minute}
+		return bili.VideoDetail{Video: v, Pages: []bili.Page{{CID: 3001, Index: 1, Duration: time.Minute}}, Tags: []string{"原神", "游戏攻略"}}, nil
+	}
+	a.biliLoadDetail(a.bili.player)
+	waitUntil(t, a, tt, "tags shown", func() bool { return tt.HasText("游戏攻略") })
+
+	if err := tt.Click("标签 游戏攻略"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	b := a.bili
+	if top := b.top(); top == nil || top.kind != biliPageSearch || top.query != "游戏攻略" {
+		t.Fatalf("tag opened %+v", top)
+	}
+	if len(b.stack) < 2 || b.stack[len(b.stack)-2].kind != biliPagePlayer {
+		t.Fatal("the video was closed for the tag search")
+	}
+}
+
 func TestBiliDrawerShowsUploaderFansForGuest(t *testing.T) {
 	t.Parallel()
 	up := bili.Author{MID: 9, Name: "讲师甲"}
@@ -2108,4 +2134,32 @@ func TestBiliDrawerShowsUploaderFansForGuest(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, a, tt, "uploader fans shown", func() bool { return tt.HasText("粉丝 1900.0万") })
+}
+
+// #215: the 简介 under a B 站 video copies, and 展开 opens the rest.
+func TestBiliDescCopies(t *testing.T) {
+	t.Parallel()
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	var b strings.Builder
+	for i := range 8 {
+		fmt.Fprintf(&b, "第 %d 行简介\n", i+1)
+	}
+	desc := b.String() + "最后一行"
+	a.bili.player.video.Desc = desc
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("展开"); err != nil {
+		t.Fatalf("展开: %v; texts %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if err := tt.RightClick(desc); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("Select All"); err != nil {
+		t.Fatalf("Select All: %v; menu %q", err, tt.Menu())
+	}
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := tt.Clipboard(); got != desc {
+		t.Fatalf("Select All, ⌘C on the 简介: copied %q", got)
+	}
 }
