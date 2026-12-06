@@ -453,9 +453,37 @@ func (a *app) acfunAccountDialog(c *ui.Context) {
 				}
 			})
 			name := acfunFirstNonEmpty(d.account.Name, "AcFun 账号")
-			a.acfunAvatar(c, d, name, 64)
-			ui.Text(c, tl(name)).FontSize(15).FontWeight(600).TextColor(pal.strong).SingleLine()
-			ui.Text(c, tl("已登录 AcFun")).FontSize(12).TextColor(pal.muted).SingleLine()
+			acct := ui.ButtonBase(c.Key("acfun-account-home")).FillWidth().Padding(8, 10, 8, 10).
+				Radius(12).Row().AlignItems(ui.Center).Gap(12).FocusRing(false).Label(tl(name))
+			if acct.Hovered() {
+				acct.Background(pal.hover)
+			}
+			acct.Children(func() {
+				a.acfunAvatar(c, d, name, 44)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Text(c, tl(name)).FontSize(14).FontWeight(600).TextColor(pal.strong).SingleLine()
+					if id := d.account.UserID; id != "" {
+						ui.Text(c, tl("ID "+id)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+					}
+				})
+				ui.Text(c, tl("进入主页")).FontSize(12).TextColor(pal.accent).SingleLine()
+			})
+			if acct.Clicked() {
+				open = false
+				d.accountOpen = false
+				a.acfunOpenUser(d, acfunAuthor{ID: d.account.UserID, Name: name, Avatar: d.account.Avatar})
+			}
+			ui.Text(c, tl(onOff(d.account.CheckedIn, "今日已签到", "已登录 AcFun"))).FontSize(12).TextColor(pal.muted).SingleLine()
+			ui.Row(c).Gap(10).Children(func() {
+				signLabel := onOff(d.account.CheckedIn, "今日已签到", "每日签到")
+				if ui.Button(c.Key("acfun-checkin"), tl(signLabel)).Disabled(d.account.CheckedIn || d.checkInBusy).Clicked() {
+					a.acfunSignIn(d)
+				}
+				if ui.Button(c.Key("acfun-history-open"), tl("观看历史")).Clicked() {
+					open = false
+					a.acfunOpenHistory(d)
+				}
+			})
 			ui.Row(c).Gap(10).Children(func() {
 				if ui.Button(c.Key("acfun-logout"), tl("退出登录")).Disabled(d.logoutBusy).Clicked() {
 					a.acfunLogout(d)

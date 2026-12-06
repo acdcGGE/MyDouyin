@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -42,8 +43,11 @@ type acfunApp struct {
 	series         *acfunTheaterSeries
 	searching      bool
 	searchQuery    string
-	searchTab      int // 0 视频, 1 文章
+	searchTab      int // 0 视频, 1 文章, 2 UP主, 3 剧场, 4 直播
 	searchArticles acfunArticleList
+	searchUsers    acfunUserSearch
+	searchTheaters acfunTheaterSearch
+	searchLive     acfunLiveSearch
 	player         *acfunPlayer
 	related        acfunList
 	railTab        int
@@ -51,9 +55,26 @@ type acfunApp struct {
 	article        *acfunArticle
 	articles       acfunArticleList
 	commentReplies map[int64]*acfunCommentReplies
-	durCache       map[string]time.Duration
-	emo            map[string]string
-	emoLoading     bool
+	historyOpen    bool
+	history        acfunHistory
+	checkInBusy    bool
+	showBusy       bool
+	mineTab        int
+	feedOpen       bool
+	follow         acfunFeed
+	followLive     acfunFollowLive
+	favorites      acfunFavorites
+	notices        acfunNotices
+	laterList      ui.ListState
+	shows          acfunShowList
+	likedList      ui.ListState
+	// likedTab is 0 for 视频 and 1 for 文章.
+	likedTab int
+	// likedSync scans 观看历史 and 收藏 for likes made outside MyAcFun.
+	likedSync  acfunLikeSync
+	durCache   map[string]time.Duration
+	emo        map[string]string
+	emoLoading bool
 
 	cookiesLoaded  bool
 	signedIn       bool
@@ -69,6 +90,10 @@ type acfunApp struct {
 	webLoginErr    string
 	webLoginSaving bool
 }
+
+// acfunBananaLimit is how many bananas one user may throw at a video or
+// article, matching AcFun's five-banana picker.
+const acfunBananaLimit = 5
 
 type acfunList struct {
 	items   []acfun.Video
@@ -112,11 +137,13 @@ type acfunTheaterSeries struct {
 	cover    string
 	mkey     string
 	episodes []acfun.TheaterEpisode
-	loading  bool
-	loaded   bool
-	err      string
-	gen      int
-	list     ui.ListState
+	// pending is an episode to open once the list arrives, as 观看历史 does.
+	pending string
+	loading bool
+	loaded  bool
+	err     string
+	gen     int
+	list    ui.ListState
 }
 
 type acfunPlayer struct {
@@ -145,9 +172,11 @@ type acfunPlayer struct {
 	tags []string
 
 	// liked, collected and bananaed are the signed-in user's state; the busy
-	// flags keep one action from firing twice before it returns.
+	// flags keep one action from firing twice before it returns. bananaSent
+	// counts this session's 投蕉, capped at acfunBananaLimit like the web UI.
 	liked, collected, bananaed        bool
 	likeBusy, collectBusy, bananaBusy bool
+	bananaSent                        int
 	// commentDraft and liveDraft feed the rail's composers; loop replays the
 	// video when it ends.
 	commentDraft string
@@ -328,10 +357,15 @@ type acfunUserPage struct {
 	bio            string
 	following      bool
 	list           acfunList
-	tab            int // 0 视频, 1 动态, 2 关注, 3 粉丝
-	dyn            acfunDynamics
-	followingList  acfunUserList
-	fansList       acfunUserList
+	// search is the keyword typed on this page; when set, the 视频 tab shows
+	// only the UP's videos whose titles contain it (searchList keeps its
+	// scroll position).
+	search        string
+	searchList    acfunList
+	tab           int // 0 视频, 1 动态, 2 关注, 3 粉丝
+	dyn           acfunDynamics
+	followingList acfunUserList
+	fansList      acfunUserList
 }
 
 // acfunArticle is one 文章 opened from the 文章 channel or a UP's 动态,
@@ -362,6 +396,7 @@ type acfunArticle struct {
 	liked         bool
 	favorited     bool
 	bananaed      bool
+	bananaSent    int
 	likeBusy      bool
 	stowBusy      bool
 	bananaBusy    bool
@@ -395,6 +430,120 @@ type acfunArticleList struct {
 	err     string
 	gen     int
 	list    ui.ListState
+}
+
+// acfunUserSearch is the 搜索's UP主 results, twenty per page.
+type acfunUserSearch struct {
+	items   []acfun.UserBrief
+	page    int
+	hasMore bool
+	loading bool
+	loaded  bool
+	err     string
+	gen     int
+	list    ui.ListState
+}
+
+// acfunTheaterSearch is the 搜索's 剧场 results.
+type acfunTheaterSearch struct {
+	items   []acfun.Theater
+	loading bool
+	loaded  bool
+	err     string
+	gen     int
+	list    ui.ListState
+}
+
+// acfunLiveSearch is the 搜索's 直播 results: the live homepage's rooms,
+// filtered by the query on their titles and streamer names.
+type acfunLiveSearch struct {
+	items   []acfun.LiveRoom
+	loading bool
+	loaded  bool
+	err     string
+	gen     int
+	list    ui.ListState
+}
+
+// acfunLikeSync is 我的点赞's one-off scan of 观看历史/收藏, which finds likes
+// made on the website or in other clients.
+type acfunLikeSync struct {
+	scanning bool
+	progress int
+	total    int
+}
+
+// acfunHistory is the signed-in user's 观看历史 list.
+type acfunHistory struct {
+	items   []acfun.HistoryItem
+	page    int
+	hasMore bool
+	loading bool
+	loaded  bool
+	err     string
+	gen     int
+	// tab is 0 for 视频 and 1 for 文章.
+	tab  int
+	list ui.ListState
+}
+
+// acfunFeed is the 动态 section: the UPs the account follows, newest first.
+type acfunFeed struct {
+	items   []acfun.UserDynamic
+	cursor  string
+	loading bool
+	loaded  bool
+	err     string
+	gen     int
+	list    ui.ListState
+}
+
+// acfunFollowLive is the followed hosts streaming now, shown above 动态.
+type acfunFollowLive struct {
+	items   []acfun.LiveRoom
+	loading bool
+	loaded  bool
+	err     string
+	gen     int
+}
+
+// acfunFavorites is 我的收藏's videos and articles.
+type acfunFavorites struct {
+	items []acfun.Video
+	// articles are the folder's 文章 favorites.
+	articles []acfun.Article
+	// tab is 0 for 视频 and 1 for 文章.
+	tab     int
+	loading bool
+	loaded  bool
+	err     string
+	gen     int
+	list    ui.ListState
+}
+
+// acfunShowList is 我的追剧, read from the account's followed series.
+type acfunShowList struct {
+	items   []acfun.Theater
+	loading bool
+	loaded  bool
+	err     string
+	gen     int
+	list    ui.ListState
+}
+
+// acfunNotices is 我的消息: one list of the AcFun message center, plus the
+// inline reply being written (replyCommentID names its comment).
+type acfunNotices struct {
+	tab            int // 0 评论, 1 @我的, 2 赞, 3 通知
+	items          []acfun.Message
+	loading        bool
+	loaded         bool
+	err            string
+	gen            int
+	list           ui.ListState
+	draft          string
+	replyCommentID int64
+	sending        bool
 }
 
 // acfunArticleBlock is one paragraph or inline image of an article.
@@ -735,6 +884,8 @@ func (a *app) acfunSetSection(d *acfunApp, section int) {
 	d.article = nil
 	d.series = nil
 	d.searching = false
+	d.historyOpen = false
+	d.feedOpen = false
 	d.focusSearch = false
 	d.section = section
 	switch section {
@@ -870,6 +1021,8 @@ func (a *app) acfunOpenTheater(d *acfunApp, t acfun.Theater) {
 	d.user = nil
 	d.article = nil
 	d.searching = false
+	d.historyOpen = false
+	d.feedOpen = false
 	s := &acfunTheaterSeries{id: t.ID, title: t.Title, cover: t.Cover}
 	d.series = s
 	a.acfunLoadTheaterSeries(d, s)
@@ -906,6 +1059,15 @@ func (a *app) acfunLoadTheaterSeries(d *acfunApp, s *acfunTheaterSeries) {
 			s.intro = info.Intro
 			s.mkey = info.MKey
 			s.episodes = info.Episodes
+			if s.pending != "" {
+				for _, ep := range s.episodes {
+					if ep.VideoID == s.pending {
+						s.pending = ""
+						a.acfunPlayTheater(d, s, ep)
+						break
+					}
+				}
+			}
 		})
 	}()
 }
@@ -930,6 +1092,13 @@ func (a *app) acfunPlayTheater(d *acfunApp, s *acfunTheaterSeries, ep acfun.Thea
 		mkey:        s.mkey,
 		danmaku:     acfunDanmaku{on: true},
 	}
+	episode := ep.Name
+	if episode == "" {
+		episode = ep.Title
+	}
+	a.acfunRememberWatch(acfun.HistoryItem{
+		Kind: 1, ID: s.id, VideoID: ep.VideoID, Title: s.title, Episode: episode, Cover: s.cover,
+	})
 	a.acfunOpenStream(d)
 }
 
@@ -984,6 +1153,12 @@ func (a *app) acfunSearch(d *acfunApp, query string) {
 		d.searching = false
 		return
 	}
+	// Searching from anywhere shows the results, so leave the player, a
+	// video main page, an article, a series or 观看历史 behind.
+	a.acfunStopPlayer(d)
+	d.user, d.article, d.series = nil, nil, nil
+	d.historyOpen = false
+	d.feedOpen = false
 	d.searchQuery, d.searching = query, true
 	d.searchTab = 0
 	d.search.gen++
@@ -993,8 +1168,21 @@ func (a *app) acfunSearch(d *acfunApp, query string) {
 	sa.gen++
 	sa.items, sa.page, sa.hasMore = nil, 0, false
 	sa.loaded, sa.loading, sa.err = false, false, ""
+	su := &d.searchUsers
+	su.gen++
+	su.items, su.page, su.hasMore = nil, 0, false
+	su.loaded, su.loading, su.err = false, false, ""
+	st := &d.searchTheaters
+	st.gen++
+	st.items = nil
+	st.loaded, st.loading, st.err = false, false, ""
+	sl := &d.searchLive
+	sl.gen++
+	sl.items = nil
+	sl.loaded, sl.loading, sl.err = false, false, ""
 	a.acfunLoadSearch(d, 1)
 	a.acfunLoadSearchArticles(d, 1)
+	a.acfunLoadSearchUsers(d, 1)
 }
 
 func (a *app) acfunLoadSearch(d *acfunApp, page int) {
@@ -1068,6 +1256,664 @@ func (a *app) acfunLoadSearchArticles(d *acfunApp, page int) {
 	}()
 }
 
+// acfunLoadSearchUsers pages through the UP主 matching the query.
+func (a *app) acfunLoadSearchUsers(d *acfunApp, page int) {
+	if d == nil || d.searchUsers.loading {
+		return
+	}
+	l := &d.searchUsers
+	l.loading = true
+	if page <= 1 {
+		l.err = ""
+	}
+	query := d.searchQuery
+	gen := l.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, more, err := d.svc.SearchUsers(ctx, query, page)
+		cancel()
+		a.post(func() {
+			if a.ac != d || l.gen != gen {
+				return
+			}
+			l.loading = false
+			if err != nil {
+				l.err = "加载失败：" + err.Error()
+				return
+			}
+			l.loaded, l.err = true, ""
+			if page <= 1 {
+				l.items = items
+			} else {
+				l.items = append(l.items, items...)
+			}
+			l.page, l.hasMore = page, more
+		})
+	}()
+}
+
+// acfunLoadSearchTheaters loads the 剧场 series matching the query.
+func (a *app) acfunLoadSearchTheaters(d *acfunApp) {
+	if d == nil || d.searchTheaters.loading {
+		return
+	}
+	l := &d.searchTheaters
+	l.loading, l.err = true, ""
+	query := d.searchQuery
+	gen := l.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, err := d.svc.SearchTheaters(ctx, query)
+		cancel()
+		a.post(func() {
+			if a.ac != d || l.gen != gen {
+				return
+			}
+			l.loading = false
+			if err != nil {
+				l.err = "加载失败：" + err.Error()
+				return
+			}
+			l.loaded, l.err = true, ""
+			l.items = items
+		})
+	}()
+}
+
+// acfunLoadSearchLive loads the live homepage's rooms; the view filters them
+// by the query because AcFun has no public live-search endpoint.
+func (a *app) acfunLoadSearchLive(d *acfunApp) {
+	if d == nil || d.searchLive.loading {
+		return
+	}
+	l := &d.searchLive
+	l.loading, l.err = true, ""
+	gen := l.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, err := d.svc.LiveRooms(ctx)
+		cancel()
+		a.post(func() {
+			if a.ac != d || l.gen != gen {
+				return
+			}
+			l.loading = false
+			if err != nil {
+				l.err = "加载失败：" + err.Error()
+				return
+			}
+			l.loaded, l.err = true, ""
+			l.items = items
+		})
+	}()
+}
+
+// acfunTopSearch runs the top bar's search: on an UP's page it searches that
+// UP's videos, elsewhere it opens the full search results.
+func (a *app) acfunTopSearch(d *acfunApp) {
+	query := strings.TrimSpace(a.query)
+	if d == nil {
+		return
+	}
+	if u := d.user; u != nil {
+		if query == u.search {
+			return
+		}
+		u.search = query
+		u.tab = 0
+		u.searchList = acfunList{}
+		if query != "" && !u.list.loaded && !u.list.loading {
+			a.acfunLoadUserVideos(d, 1)
+		}
+		return
+	}
+	a.acfunSearch(d, query)
+}
+
+// acfunSignIn claims today's 签到 reward.
+func (a *app) acfunSignIn(d *acfunApp) {
+	if d == nil || d.checkInBusy || !d.signedIn {
+		return
+	}
+	if d.account.CheckedIn {
+		a.toast = "今日已签到"
+		return
+	}
+	d.checkInBusy = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), acfunRequestTimeout)
+		err := d.svc.SignIn(ctx)
+		cancel()
+		a.post(func() {
+			if a.ac != d {
+				return
+			}
+			d.checkInBusy = false
+			if err != nil {
+				a.toast = strings.TrimPrefix(err.Error(), "acfun: ")
+				return
+			}
+			d.account.CheckedIn = true
+			a.toast = "签到成功"
+			a.acfunFetchProfile(d)
+		})
+	}()
+}
+
+// acfunOpenHistory shows the signed-in account's 观看历史.
+func (a *app) acfunOpenHistory(d *acfunApp) {
+	if d == nil {
+		return
+	}
+	d.accountOpen = false
+	d.user, d.article, d.series = nil, nil, nil
+	d.searching = false
+	a.acfunStopPlayer(d)
+	d.historyOpen = true
+	d.mineTab = 0
+	d.history.gen++
+	d.history.items, d.history.page, d.history.hasMore = nil, 0, false
+	d.history.loaded, d.history.loading, d.history.err = false, false, ""
+	a.acfunLoadHistory(d, 1)
+}
+
+// acfunLoadHistory pages through the 观看历史 list. AcFun's server only records
+// browser playback, so what was played in MyAcFun is merged in from
+// a.acfunHistory, newest first.
+func (a *app) acfunLoadHistory(d *acfunApp, page int) {
+	if d == nil || d.history.loading {
+		return
+	}
+	l := &d.history
+	if !d.signedIn {
+		l.loading, l.loaded, l.err = false, true, ""
+		l.items = append([]acfun.HistoryItem(nil), a.acfunHistory...)
+		l.page, l.hasMore = 1, false
+		return
+	}
+	l.loading = true
+	if page <= 1 {
+		l.err = ""
+	}
+	gen := l.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, more, err := d.svc.History(ctx, page)
+		cancel()
+		a.post(func() {
+			if a.ac != d || l.gen != gen {
+				return
+			}
+			l.loading = false
+			if err != nil {
+				if len(a.acfunHistory) == 0 {
+					l.err = "加载失败：" + err.Error()
+					return
+				}
+				// Keep showing what the app itself played.
+				l.loaded, l.err = true, ""
+				l.items = append([]acfun.HistoryItem(nil), a.acfunHistory...)
+				l.page, l.hasMore = 1, false
+				return
+			}
+			l.loaded, l.err = true, ""
+			if page <= 1 {
+				l.items = a.acfunMergeHistory(a.acfunHistory, items)
+			} else {
+				l.items = a.acfunMergeHistory(l.items, items)
+			}
+			l.page, l.hasMore = page, more
+		})
+	}()
+}
+
+// acfunMergeHistory joins two newest-first lists, dropping duplicates.
+func (a *app) acfunMergeHistory(base, extra []acfun.HistoryItem) []acfun.HistoryItem {
+	out := make([]acfun.HistoryItem, 0, len(base)+len(extra))
+	seen := make(map[string]bool, len(base)+len(extra))
+	for _, list := range [][]acfun.HistoryItem{base, extra} {
+		for _, it := range list {
+			key := acfunHistoryKey(it)
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// acfunHistoryKey identifies one history entry across the local and server lists.
+func acfunHistoryKey(it acfun.HistoryItem) string {
+	if it.ID == "" {
+		return ""
+	}
+	if it.Kind == 1 {
+		// 剧场 episodes share a bangumi id, so the episode distinguishes them.
+		return "1|" + it.ID + "|" + it.VideoID
+	}
+	return fmt.Sprintf("%d|%s", it.Kind, it.ID)
+}
+
+// acfunRememberWatch moves something the app just played to the top of
+// 观看历史.
+func (a *app) acfunRememberWatch(it acfun.HistoryItem) {
+	if it.ID == "" {
+		return
+	}
+	it.Browsed = time.Now().UnixMilli()
+	key := acfunHistoryKey(it)
+	out := make([]acfun.HistoryItem, 0, len(a.acfunHistory)+1)
+	out = append(out, it)
+	for _, old := range a.acfunHistory {
+		if acfunHistoryKey(old) == key {
+			continue
+		}
+		out = append(out, old)
+	}
+	if len(out) > 200 {
+		out = out[:200]
+	}
+	a.acfunHistory = out
+	a.saveSettings()
+}
+
+// acfunOpenHistoryItem reopens what a 观看历史 row points at.
+func (a *app) acfunOpenHistoryItem(d *acfunApp, h acfun.HistoryItem) {
+	if d == nil {
+		return
+	}
+	d.historyOpen = false
+	switch h.Kind {
+	case 1: // 剧场: reopen the series and jump to the episode watched.
+		s := &acfunTheaterSeries{id: h.ID, title: h.Title, cover: h.Cover, pending: h.VideoID}
+		d.series = s
+		a.acfunLoadTheaterSeries(d, s)
+	case 3:
+		a.acfunOpenArticleItem(d, acfun.Article{ID: h.ID, Title: h.Title, Cover: h.Cover})
+	default:
+		a.acfunPlay(d, acfun.Video{ID: h.ID, Title: h.Title, Cover: h.Cover})
+	}
+}
+
+// acfunOpenMine shows 我的: 观看历史 / 稍后再看 / 我的收藏 / 我的消息.
+func (a *app) acfunOpenMine(d *acfunApp, tab int) {
+	if d == nil {
+		return
+	}
+	a.acfunStopPlayer(d)
+	d.user, d.article, d.series = nil, nil, nil
+	d.searching, d.feedOpen = false, false
+	d.historyOpen = true
+	d.mineTab = tab
+	switch tab {
+	case 0:
+		// 观看历史 changes while the app runs, so reopen always reloads it.
+		d.history.gen++
+		d.history.items, d.history.page, d.history.hasMore = nil, 0, false
+		d.history.loaded, d.history.loading, d.history.err = false, false, ""
+		a.acfunLoadHistory(d, 1)
+	case 2:
+		if !d.favorites.loaded && !d.favorites.loading {
+			a.acfunLoadFavorites(d)
+		}
+	case 3:
+		if d.signedIn && !d.shows.loaded && !d.shows.loading {
+			a.acfunLoadShows(d)
+		}
+	case 4:
+		// 我的点赞 is kept on this machine; a stale list also looks for likes
+		// made outside the app through 观看历史/收藏.
+		if time.Since(time.UnixMilli(a.acfunLikeScanAt)) > 12*time.Hour {
+			a.acfunScanLikes(d)
+		}
+	case 5:
+		if d.signedIn && !d.notices.loaded && !d.notices.loading {
+			a.acfunLoadNotices(d)
+		}
+	}
+}
+
+// acfunLoadShows reads the account's followed series for 我的追剧.
+func (a *app) acfunLoadShows(d *acfunApp) {
+	if d == nil || d.shows.loading {
+		return
+	}
+	l := &d.shows
+	l.loading, l.err = true, ""
+	gen := l.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, err := d.svc.FollowedShows(ctx)
+		cancel()
+		a.post(func() {
+			if a.ac != d || l.gen != gen {
+				return
+			}
+			l.loading = false
+			if err != nil {
+				l.err = "加载失败：" + err.Error()
+				return
+			}
+			l.loaded, l.err = true, ""
+			l.items = items
+		})
+	}()
+}
+
+// acfunOpenHot shows 首页's 今日热门.
+func (a *app) acfunOpenHot(d *acfunApp) {
+	if d == nil {
+		return
+	}
+	a.acfunStopPlayer(d)
+	d.user, d.article, d.series = nil, nil, nil
+	d.searching, d.historyOpen, d.feedOpen = false, false, false
+	d.section, d.tab = 0, 0
+	d.feed.gen++
+	d.feed.items, d.feed.page, d.feed.hasMore = nil, 0, false
+	d.feed.loaded, d.feed.loading, d.feed.err = false, false, ""
+	a.acfunLoadFeed(d, 1)
+}
+
+// acfunOpenFeed shows 动态: the UPs the account follows, newest first.
+func (a *app) acfunOpenFeed(d *acfunApp) {
+	if d == nil {
+		return
+	}
+	a.acfunStopPlayer(d)
+	d.user, d.article, d.series = nil, nil, nil
+	d.searching, d.historyOpen = false, false
+	d.feedOpen = true
+	d.follow.gen++
+	d.follow.items, d.follow.cursor = nil, ""
+	d.follow.loaded, d.follow.loading, d.follow.err = false, false, ""
+	a.acfunLoadFeedPage(d, "")
+	a.acfunLoadFollowLive(d)
+}
+
+// acfunLoadFollowLive reads the followed hosts' live rooms for 动态.
+func (a *app) acfunLoadFollowLive(d *acfunApp) {
+	if d == nil || d.followLive.loading || !d.signedIn {
+		return
+	}
+	l := &d.followLive
+	l.loading, l.err = true, ""
+	gen := l.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, err := d.svc.FollowedLiveRooms(ctx)
+		cancel()
+		a.post(func() {
+			if a.ac != d || l.gen != gen {
+				return
+			}
+			l.loading = false
+			if err != nil {
+				l.err = "加载失败：" + err.Error()
+				return
+			}
+			l.loaded, l.err = true, ""
+			l.items = items
+		})
+	}()
+}
+
+// acfunLoadFeedPage appends one page of 关注动态; cursor "" starts over.
+func (a *app) acfunLoadFeedPage(d *acfunApp, cursor string) {
+	if d == nil || d.follow.loading {
+		return
+	}
+	l := &d.follow
+	l.loading = true
+	if cursor == "" {
+		l.err = ""
+	}
+	gen := l.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, next, err := d.svc.FollowFeed(ctx, cursor)
+		cancel()
+		a.post(func() {
+			if a.ac != d || l.gen != gen {
+				return
+			}
+			l.loading = false
+			if err != nil {
+				l.err = "加载失败：" + err.Error()
+				return
+			}
+			l.loaded, l.err = true, ""
+			if cursor == "" {
+				l.items = items
+			} else {
+				l.items = append(l.items, items...)
+			}
+			l.cursor = next
+		})
+	}()
+}
+
+// acfunLoadFavorites loads the videos of the account's first 收藏夹.
+func (a *app) acfunLoadFavorites(d *acfunApp) {
+	if d == nil || d.favorites.loading {
+		return
+	}
+	l := &d.favorites
+	l.loading, l.err = true, ""
+	gen := l.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, err := d.svc.Favorites(ctx)
+		var articles []acfun.Article
+		if err == nil {
+			articles, err = d.svc.FavoriteArticles(ctx)
+		}
+		cancel()
+		a.post(func() {
+			if a.ac != d || l.gen != gen {
+				return
+			}
+			l.loading = false
+			if err != nil {
+				l.err = "加载失败：" + err.Error()
+				return
+			}
+			l.loaded, l.err = true, ""
+			l.items = items
+			l.articles = articles
+		})
+	}()
+}
+
+// acfunLoadNotices loads the message center list of the open tab.
+func (a *app) acfunLoadNotices(d *acfunApp) {
+	if d == nil || d.notices.loading {
+		return
+	}
+	l := &d.notices
+	l.loading, l.err = true, ""
+	l.replyCommentID = 0
+	kind := []int{acfun.MessageComments, acfun.MessageMentions, acfun.MessageLikes, acfun.MessageNotices}[l.tab]
+	gen := l.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, err := d.svc.Messages(ctx, kind)
+		cancel()
+		a.post(func() {
+			if a.ac != d || l.gen != gen {
+				return
+			}
+			l.loading = false
+			if err != nil {
+				l.err = "加载失败：" + err.Error()
+				return
+			}
+			l.loaded, l.err = true, ""
+			l.items = items
+		})
+	}()
+}
+
+// acfunSetNoticeTab switches 我的消息 between 评论 / @我的 / 赞 / 通知.
+func (a *app) acfunSetNoticeTab(d *acfunApp, tab int) {
+	if d == nil || d.notices.tab == tab {
+		return
+	}
+	l := &d.notices
+	l.tab = tab
+	l.gen++
+	l.items, l.loaded, l.loading, l.err = nil, false, false, ""
+	l.draft, l.replyCommentID = "", 0
+	a.acfunLoadNotices(d)
+}
+
+// acfunSendNoticeReply answers one message's comment in its thread.
+func (a *app) acfunSendNoticeReply(d *acfunApp, m acfun.Message) {
+	if d == nil || d.notices.sending || m.CommentID == 0 || m.TargetID == "" {
+		return
+	}
+	content := strings.TrimSpace(d.notices.draft)
+	if content == "" {
+		a.toast = "回复内容不能为空"
+		return
+	}
+	sourceType := "3"
+	l := &d.notices
+	l.sending = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := d.svc.ReplyComment(ctx, m.TargetID, sourceType, content, m.CommentID)
+		cancel()
+		a.post(func() {
+			if a.ac != d {
+				return
+			}
+			l.sending = false
+			if err != nil {
+				a.toast = "回复失败：" + err.Error()
+				return
+			}
+			l.draft, l.replyCommentID = "", 0
+			a.toast = "回复成功"
+		})
+	}()
+}
+
+// acfunToggleLater adds or removes the playing video from 稍后再看.
+func (a *app) acfunToggleLater(d *acfunApp) {
+	dp := d.player
+	if dp == nil || dp.live || dp.video.ID == "" {
+		return
+	}
+	for _, v := range a.acfunLater {
+		if v.ID == dp.video.ID {
+			a.acfunRemoveLater(d, dp.video.ID, false)
+			return
+		}
+	}
+	a.acfunLater = append([]acfun.Video{{
+		ID:        dp.video.ID,
+		Title:     dp.video.Title,
+		Cover:     dp.video.Cover,
+		Author:    dp.author.Name,
+		Duration:  dp.video.Duration,
+		BangumiID: dp.bangumiID,
+	}}, a.acfunLater...)
+	a.toast = "已加入稍后再看"
+	a.saveSettings()
+}
+
+// acfunRemoveLater drops id from 稍后再看; quiet keeps the toast for 加入.
+func (a *app) acfunRemoveLater(d *acfunApp, id string, quiet bool) {
+	for i := range a.acfunLater {
+		if a.acfunLater[i].ID != id {
+			continue
+		}
+		a.acfunLater = append(a.acfunLater[:i], a.acfunLater[i+1:]...)
+		if !quiet {
+			a.toast = "已移出稍后再看"
+			a.saveSettings()
+		}
+		return
+	}
+}
+
+// acfunToggleShow follows or unfollows the open series (or the 剧场 episode in
+// the player) through AcFun's favorite resourceType 1 API.
+func (a *app) acfunToggleShow(d *acfunApp) {
+	if d == nil || d.showBusy {
+		return
+	}
+	var id, title, cover string
+	switch {
+	case d.series != nil:
+		id, title, cover = d.series.id, d.series.title, d.series.cover
+	case d.player != nil && d.player.bangumiID != "":
+		id, title, cover = d.player.bangumiID, d.player.video.Title, d.player.video.Cover
+	}
+	if id == "" {
+		return
+	}
+	if !d.signedIn {
+		a.toast = "请先登录"
+		return
+	}
+	on := true
+	for i := range a.acfunShows {
+		if a.acfunShows[i].ID == id {
+			on = false
+			break
+		}
+	}
+	d.showBusy = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := d.svc.SetTheaterShow(ctx, id, on)
+		cancel()
+		a.post(func() {
+			if a.ac != d {
+				return
+			}
+			d.showBusy = false
+			if err != nil {
+				a.toast = "操作失败：" + err.Error()
+				return
+			}
+			if on {
+				a.acfunShows = append([]acfun.Theater{{ID: id, Title: title, Cover: cover}}, a.acfunShows...)
+				a.toast = "已加入追剧"
+			} else {
+				for i := range a.acfunShows {
+					if a.acfunShows[i].ID == id {
+						a.acfunShows = append(a.acfunShows[:i], a.acfunShows[i+1:]...)
+						break
+					}
+				}
+				a.toast = "已取消追剧"
+			}
+			// The server list is now stale; 我的追剧 reloads it.
+			d.shows.loaded = false
+			a.saveSettings()
+		})
+	}()
+}
+
+// acfunOpenTheaterLater reopens a 剧场 episode kept in 稍后再看: the series
+// list loads and jumps to the saved episode.
+func (a *app) acfunOpenTheaterLater(d *acfunApp, v acfun.Video) {
+	if d == nil || v.BangumiID == "" {
+		return
+	}
+	a.acfunStopPlayer(d)
+	d.user, d.article = nil, nil
+	d.searching, d.historyOpen, d.feedOpen = false, false, false
+	s := &acfunTheaterSeries{id: v.BangumiID, title: v.Title, cover: v.Cover, pending: v.ID}
+	d.series = s
+	a.acfunLoadTheaterSeries(d, s)
+}
+
 // acfunLoadCommentReplies expands one root comment's reply list.
 func (a *app) acfunLoadCommentReplies(d *acfunApp, sourceID, sourceType string, commentID int64, page int) {
 	if d == nil || sourceID == "" || commentID <= 0 {
@@ -1121,6 +1967,7 @@ func (a *app) acfunPlay(d *acfunApp, v acfun.Video) {
 	a.acfunStopPlayer(d)
 	d.article = nil
 	d.player = &acfunPlayer{video: v, danmaku: acfunDanmaku{on: true}}
+	a.acfunRememberWatch(acfun.HistoryItem{Kind: 2, ID: v.ID, Title: v.Title, Cover: v.Cover})
 	a.acfunOpenStream(d)
 	a.acfunLoadRelated(d, v.ID)
 	if d.railTab == 1 {
@@ -1191,12 +2038,57 @@ func (a *app) acfunToggleLike(d *acfunApp) {
 			dp.liked = like
 			if like {
 				dp.stats.likes++
-			} else if dp.stats.likes > 0 {
-				dp.stats.likes--
+				a.acfunRememberLike(dp)
+			} else {
+				if dp.stats.likes > 0 {
+					dp.stats.likes--
+				}
+				a.acfunForgetLike(videoID)
 			}
 			a.toast = onOff(like, "点赞成功", "已取消点赞")
 		})
 	}()
+}
+
+// acfunRememberLike adds the open video (or 剧场 episode) to 我的点赞.
+func (a *app) acfunRememberLike(dp *acfunPlayer) {
+	if dp == nil {
+		return
+	}
+	a.acfunAddLikeVideo(acfun.Video{
+		ID:        dp.video.ID,
+		Title:     dp.video.Title,
+		Cover:     dp.video.Cover,
+		Author:    dp.author.Name,
+		Duration:  dp.video.Duration,
+		BangumiID: dp.bangumiID,
+	})
+	a.saveSettings()
+}
+
+// acfunAddLikeVideo puts one video at the top of 我的点赞, once.
+func (a *app) acfunAddLikeVideo(v acfun.Video) {
+	if v.ID == "" {
+		return
+	}
+	for i := range a.acfunLikeVideos {
+		if a.acfunLikeVideos[i].ID == v.ID {
+			return
+		}
+	}
+	a.acfunLikeVideos = append([]acfun.Video{v}, a.acfunLikeVideos...)
+}
+
+// acfunForgetLike drops a video from 我的点赞.
+func (a *app) acfunForgetLike(id string) {
+	for i := range a.acfunLikeVideos {
+		if a.acfunLikeVideos[i].ID != id {
+			continue
+		}
+		a.acfunLikeVideos = append(a.acfunLikeVideos[:i], a.acfunLikeVideos[i+1:]...)
+		a.saveSettings()
+		return
+	}
 }
 
 // acfunToggleFavorite adds the video to or removes it from the favorites.
@@ -1237,6 +2129,10 @@ func (a *app) acfunThrowBanana(d *acfunApp) {
 	if dp == nil || dp.bananaBusy || a.acfunNeedLogin(d) {
 		return
 	}
+	if dp.bananaSent >= acfunBananaLimit {
+		a.toast = fmt.Sprintf("投蕉上限为 %d 根", acfunBananaLimit)
+		return
+	}
 	dp.bananaBusy = true
 	videoID := dp.video.ID
 	go func() {
@@ -1253,6 +2149,7 @@ func (a *app) acfunThrowBanana(d *acfunApp) {
 				return
 			}
 			dp.bananaed = true
+			dp.bananaSent += n
 			dp.stats.bananas += int64(n)
 			a.toast = fmt.Sprintf("投蕉成功，喂了 %d 根香蕉", n)
 		})
@@ -1797,6 +2694,7 @@ func (a *app) acfunOpenArticleItem(d *acfunApp, it acfun.Article) {
 		loading: true,
 	}
 	d.article = ar
+	a.acfunRememberWatch(acfun.HistoryItem{Kind: 3, ID: it.ID, Title: it.Title, Cover: it.Cover})
 	a.acfunLoadArticle(d, ar)
 }
 
@@ -1969,9 +2867,196 @@ func (a *app) acfunArticleToggleLike(d *acfunApp) {
 			ar.liked = like
 			if like {
 				ar.likes++
-			} else if ar.likes > 0 {
-				ar.likes--
+				a.acfunRememberArticleLike(ar)
+			} else {
+				if ar.likes > 0 {
+					ar.likes--
+				}
+				a.acfunForgetArticleLike(ar.id)
 			}
+		})
+	}()
+}
+
+// acfunRememberArticleLike adds the open article to 我的点赞.
+func (a *app) acfunRememberArticleLike(ar *acfunArticle) {
+	if ar == nil {
+		return
+	}
+	cover := ""
+	if len(ar.images) > 0 {
+		cover = ar.images[0]
+	}
+	a.acfunAddLikeArticle(acfun.Article{
+		ID:       ar.id,
+		Title:    ar.title,
+		Cover:    cover,
+		Author:   ar.author,
+		AuthorID: ar.authorID,
+		Channel:  ar.channel,
+		Views:    ar.views,
+	})
+	a.saveSettings()
+}
+
+// acfunAddLikeArticle puts one article at the top of 我的点赞, once.
+func (a *app) acfunAddLikeArticle(ar acfun.Article) {
+	if ar.ID == "" {
+		return
+	}
+	for i := range a.acfunLikeArticles {
+		if a.acfunLikeArticles[i].ID == ar.ID {
+			return
+		}
+	}
+	a.acfunLikeArticles = append([]acfun.Article{ar}, a.acfunLikeArticles...)
+}
+
+// acfunForgetArticleLike drops an article from 我的点赞.
+func (a *app) acfunForgetArticleLike(id string) {
+	for i := range a.acfunLikeArticles {
+		if a.acfunLikeArticles[i].ID != id {
+			continue
+		}
+		a.acfunLikeArticles = append(a.acfunLikeArticles[:i], a.acfunLikeArticles[i+1:]...)
+		a.saveSettings()
+		return
+	}
+}
+
+// acfunScanLikes finds likes made outside MyAcFun. AcFun has no liked list, so
+// it checks what the account watched and collected instead: the first page of
+// 观看历史 plus 收藏, asking each entry whether it is still liked.
+func (a *app) acfunScanLikes(d *acfunApp) {
+	if d == nil || d.likedSync.scanning || !d.signedIn {
+		return
+	}
+	st := &d.likedSync
+	st.scanning, st.progress, st.total = true, 0, 0
+
+	type candidate struct {
+		kind   int // 1 剧场, 2 视频, 3 文章
+		id     string
+		video  string // 剧场 episode id
+		title  string
+		cover  string
+		author string
+	}
+	type outcome struct {
+		video   acfun.Video
+		article acfun.Article
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+
+		var cands []candidate
+		seen := map[string]bool{}
+		add := func(c candidate) {
+			if c.id == "" {
+				return
+			}
+			key := fmt.Sprintf("%d|%s", c.kind, c.id)
+			if c.kind == 1 {
+				key += "|" + c.video
+			}
+			if seen[key] {
+				return
+			}
+			seen[key] = true
+			cands = append(cands, c)
+		}
+		if items, _, err := d.svc.History(ctx, 1); err == nil {
+			for _, it := range items {
+				add(candidate{kind: it.Kind, id: it.ID, video: it.VideoID, title: it.Title, cover: it.Cover})
+			}
+		}
+		if vids, err := d.svc.Favorites(ctx); err == nil {
+			for _, v := range vids {
+				add(candidate{kind: 2, id: v.ID, title: v.Title, cover: v.Cover, author: v.Author})
+			}
+		}
+		if arts, err := d.svc.FavoriteArticles(ctx); err == nil {
+			for _, ar := range arts {
+				add(candidate{kind: 3, id: ar.ID, title: ar.Title, cover: ar.Cover, author: ar.Author})
+			}
+		}
+		a.post(func() {
+			if a.ac == d {
+				st.total = len(cands)
+			}
+		})
+
+		outcomes := make([]outcome, len(cands))
+		sem := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+		for i := range cands {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(i int, c candidate) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				switch c.kind {
+				case 1:
+					if c.video == "" {
+						break
+					}
+					if p, err := d.svc.BangumiEpisodeInfo(ctx, c.id, c.video); err == nil && p.Liked {
+						outcomes[i].video = acfun.Video{
+							ID: c.video, Title: c.title, Cover: c.cover, BangumiID: c.id,
+						}
+					}
+				case 3:
+					if full, err := d.svc.Article(ctx, c.id); err == nil && full.Liked {
+						if full.Title != "" {
+							c.title = full.Title
+						}
+						if full.Cover != "" {
+							c.cover = full.Cover
+						}
+						if full.Author != "" {
+							c.author = full.Author
+						}
+						outcomes[i].article = acfun.Article{ID: c.id, Title: c.title, Cover: c.cover, Author: c.author}
+					}
+				default:
+					if p, err := d.svc.Play(ctx, c.id); err == nil && p.Liked {
+						if p.Title != "" {
+							c.title = p.Title
+						}
+						if p.Author != "" {
+							c.author = p.Author
+						}
+						outcomes[i].video = acfun.Video{ID: c.id, Title: c.title, Cover: c.cover, Author: c.author}
+					}
+				}
+				a.post(func() {
+					if a.ac != d {
+						return
+					}
+					st.progress++
+				})
+			}(i, cands[i])
+		}
+		wg.Wait()
+
+		a.post(func() {
+			if a.ac != d {
+				return
+			}
+			// Prepend in reverse so the first candidate ends on top.
+			for i := len(outcomes) - 1; i >= 0; i-- {
+				if outcomes[i].video.ID != "" {
+					a.acfunAddLikeVideo(outcomes[i].video)
+				}
+				if outcomes[i].article.ID != "" {
+					a.acfunAddLikeArticle(outcomes[i].article)
+				}
+			}
+			st.scanning = false
+			a.acfunLikeScanAt = time.Now().UnixMilli()
+			a.saveSettings()
 		})
 	}()
 }
@@ -2013,6 +3098,10 @@ func (a *app) acfunArticleThrowBanana(d *acfunApp) {
 	if ar == nil || ar.id == "" || ar.bananaBusy || a.acfunNeedLogin(d) {
 		return
 	}
+	if ar.bananaSent >= acfunBananaLimit {
+		a.toast = fmt.Sprintf("投蕉上限为 %d 根", acfunBananaLimit)
+		return
+	}
 	ar.bananaBusy = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -2028,7 +3117,9 @@ func (a *app) acfunArticleThrowBanana(d *acfunApp) {
 				return
 			}
 			ar.bananaed = true
+			ar.bananaSent += n
 			ar.bananas += int64(n)
+			a.toast = fmt.Sprintf("投蕉成功，喂了 %d 根香蕉", n)
 		})
 	}()
 }
@@ -3181,6 +4272,10 @@ func (a *app) acfunBack(d *acfunApp) {
 		d.article = nil
 	case d.user != nil:
 		d.user = nil
+	case d.historyOpen:
+		d.historyOpen = false
+	case d.feedOpen:
+		d.feedOpen = false
 	case d.searching:
 		d.searching = false
 	case d.series != nil:
@@ -3189,7 +4284,7 @@ func (a *app) acfunBack(d *acfunApp) {
 }
 
 func (a *app) acfunCanBack(d *acfunApp) bool {
-	return d != nil && (d.player != nil || d.article != nil || d.user != nil || d.series != nil || d.searching)
+	return d != nil && (d.player != nil || d.article != nil || d.user != nil || d.series != nil || d.searching || d.historyOpen || d.feedOpen)
 }
 
 func (a *app) acfunTitle(d *acfunApp) string {
@@ -3202,6 +4297,10 @@ func (a *app) acfunTitle(d *acfunApp) string {
 		return d.article.title
 	case d.user != nil:
 		return d.user.name
+	case d.historyOpen:
+		return "观看历史"
+	case d.feedOpen:
+		return "动态"
 	case d.searching:
 		return "搜索：" + d.searchQuery
 	case d.series != nil:

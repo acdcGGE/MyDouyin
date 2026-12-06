@@ -25,6 +25,7 @@ import (
 	"github.com/egoist/mygo/audio"
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/acfun"
 	"douyin/internal/bili"
 	"douyin/internal/dy"
 	"douyin/internal/hg"
@@ -558,6 +559,19 @@ type app struct {
 	rr            *rrApp
 	tv            *tvApp
 	ac            *acfunApp
+	// acfunLater is 稍后再看, shared by MyAcFun's player and 我的.
+	acfunLater []acfun.Video
+	// acfunShows is MyAcFun's 追剧, the series followed on this machine.
+	acfunShows []acfun.Theater
+	// acfunLikeVideos and acfunLikeArticles are 我的点赞, recorded when the
+	// account likes something in MyAcFun.
+	acfunLikeVideos   []acfun.Video
+	acfunLikeArticles []acfun.Article
+	// acfunHistory is 观看历史 for what was played in MyAcFun, newest first.
+	acfunHistory []acfun.HistoryItem
+	// acfunLikeScanAt is when 我的点赞 last scanned 观看历史/收藏 for outside
+	// likes, Unix milliseconds.
+	acfunLikeScanAt int64
 
 	// MyTikTok's state (platform.go, tt_web.go).
 	tt                   *tiktok.Client

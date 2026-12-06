@@ -119,6 +119,55 @@ func (f *fakeAcfunService) SearchArticles(_ context.Context, keyword string, pag
 	return []acfun.Article{{ID: "2002", Title: "搜索结果文章", Author: "阿婆主丙"}}, false, nil
 }
 
+func (f *fakeAcfunService) SearchUsers(_ context.Context, keyword string, page int) ([]acfun.UserBrief, bool, error) {
+	return []acfun.UserBrief{{ID: "2003", Name: "搜索结果UP主", Fans: "88", Videos: "12"}}, false, nil
+}
+
+func (f *fakeAcfunService) SearchTheaters(_ context.Context, keyword string) ([]acfun.Theater, error) {
+	return []acfun.Theater{{ID: "2004", Title: "搜索结果剧集", Followers: "9"}}, nil
+}
+
+func (f *fakeAcfunService) SignIn(context.Context) error { return nil }
+
+func (f *fakeAcfunService) History(_ context.Context, page int) ([]acfun.HistoryItem, bool, error) {
+	return []acfun.HistoryItem{{Kind: 2, ID: "3001", Title: "历史视频", Played: 61, Browsed: 1796380236414}}, false, nil
+}
+
+func (f *fakeAcfunService) FollowFeed(_ context.Context, cursor string) ([]acfun.UserDynamic, string, error) {
+	return []acfun.UserDynamic{{Kind: 2, ID: "3101", Title: "关注动态视频", UserID: "3102", UserName: "关注UP"}}, "", nil
+}
+
+func (f *fakeAcfunService) Favorites(context.Context) ([]acfun.Video, error) {
+	return []acfun.Video{{ID: "3201", Title: "收藏视频"}}, nil
+}
+
+func (f *fakeAcfunService) FavoriteArticles(context.Context) ([]acfun.Article, error) {
+	return []acfun.Article{{ID: "3202", Title: "收藏文章"}}, nil
+}
+
+func (f *fakeAcfunService) FollowedShows(context.Context) ([]acfun.Theater, error) {
+	return []acfun.Theater{{ID: "3301", Title: "追剧"}}, nil
+}
+
+func (f *fakeAcfunService) SetTheaterShow(context.Context, string, bool) error {
+	return nil
+}
+
+func (f *fakeAcfunService) Unread(context.Context) (acfun.Notices, error) {
+	return acfun.Notices{Comments: 2}, nil
+}
+
+func (f *fakeAcfunService) Messages(_ context.Context, kind int) ([]acfun.Message, error) {
+	return []acfun.Message{{
+		Name: "消息UP", Time: "2026-12-06", Intro: "评论了你的视频",
+		Text: "说得好", Title: "测试视频一", TargetID: "3301", TargetKind: 2, CommentID: 3302,
+	}}, nil
+}
+
+func (f *fakeAcfunService) ReplyComment(context.Context, string, string, string, int64) error {
+	return nil
+}
+
 func (f *fakeAcfunService) Play(_ context.Context, id string) (acfun.Play, error) {
 	url := f.playURL
 	if url == "" {
@@ -212,6 +261,10 @@ func (f *fakeAcfunService) MonkeyVideos(_ context.Context) ([]acfun.Video, error
 
 func (f *fakeAcfunService) LiveRooms(_ context.Context) ([]acfun.LiveRoom, error) {
 	return []acfun.LiveRoom{{ID: "live1", Title: "测试直播间", User: "主播甲", Online: "12", AuthorID: "40740702"}}, nil
+}
+
+func (f *fakeAcfunService) FollowedLiveRooms(_ context.Context) ([]acfun.LiveRoom, error) {
+	return []acfun.LiveRoom{{ID: "live2", Title: "关注直播间", User: "主播乙", Online: "8", AuthorID: "40740703"}}, nil
 }
 
 func (f *fakeAcfunService) LivePlay(_ context.Context, authorID string) (acfun.Play, error) {
@@ -801,12 +854,12 @@ func TestAcfunModeViewFlow(t *testing.T) {
 		t.Fatalf("monkey view missing: %q", tt.Texts())
 	}
 
-	if err := tt.Click("首页"); err != nil {
-		t.Fatalf("back home: %v", err)
+	if err := tt.Click("热门"); err != nil {
+		t.Fatalf("back to rank: %v", err)
 	}
 	tt.Frame()
 	if d.section != 0 {
-		t.Fatalf("home did not activate: %d", d.section)
+		t.Fatalf("rank did not activate: %d", d.section)
 	}
 	if !tt.HasText("日榜") || !tt.HasText("三日榜") {
 		t.Fatalf("rank tabs moved into content are missing: %q", tt.Texts())

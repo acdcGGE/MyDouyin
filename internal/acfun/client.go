@@ -42,6 +42,8 @@ type Service interface {
 	Channels(ctx context.Context) ([]Channel, error)
 	Search(ctx context.Context, keyword string, page int) (Page, error)
 	SearchArticles(ctx context.Context, keyword string, page int) ([]Article, bool, error)
+	SearchUsers(ctx context.Context, keyword string, page int) ([]UserBrief, bool, error)
+	SearchTheaters(ctx context.Context, keyword string) ([]Theater, error)
 	Play(ctx context.Context, videoID string) (Play, error)
 	Related(ctx context.Context, videoID string) ([]Video, error)
 	Danmakus(ctx context.Context, videoID string) ([]Danmaku, error)
@@ -60,6 +62,16 @@ type Service interface {
 	SetArticleFavorite(ctx context.Context, articleID string, favorite bool) error
 	ThrowArticleBanana(ctx context.Context, articleID string, count int) (int, error)
 	Emotions(ctx context.Context) (map[string]string, error)
+	SignIn(ctx context.Context) error
+	History(ctx context.Context, page int) ([]HistoryItem, bool, error)
+	FollowFeed(ctx context.Context, cursor string) ([]UserDynamic, string, error)
+	Favorites(ctx context.Context) ([]Video, error)
+	FavoriteArticles(ctx context.Context) ([]Article, error)
+	FollowedShows(ctx context.Context) ([]Theater, error)
+	SetTheaterShow(ctx context.Context, bangumiID string, on bool) error
+	Unread(ctx context.Context) (Notices, error)
+	Messages(ctx context.Context, kind int) ([]Message, error)
+	ReplyComment(ctx context.Context, sourceID, sourceType, content string, replyTo int64) error
 	Follow(ctx context.Context, userID string, follow bool) error
 	SetLike(ctx context.Context, videoID string, like bool) error
 	SetFavorite(ctx context.Context, videoID string, favorite bool) error
@@ -74,6 +86,7 @@ type Service interface {
 	LiveCategory(ctx context.Context, authorID string) (string, error)
 	MonkeyVideos(ctx context.Context) ([]Video, error)
 	LiveRooms(ctx context.Context) ([]LiveRoom, error)
+	FollowedLiveRooms(ctx context.Context) ([]LiveRoom, error)
 	LivePlay(ctx context.Context, authorID string) (Play, error)
 	Theaters(ctx context.Context, kind string, page int) ([]Theater, error)
 	TheaterSeries(ctx context.Context, bangumiID string) (TheaterSeries, error)
@@ -94,6 +107,9 @@ type Account struct {
 	UserID string
 	Name   string
 	Avatar string
+	// CheckedIn is today's 签到 state; Bananas is the account's balance.
+	CheckedIn bool
+	Bananas   int64
 }
 
 // New returns a client with a bounded timeout.
@@ -215,6 +231,14 @@ func (c *Client) Profile(ctx context.Context) (Account, error) {
 			UserName string     `json:"userName"`
 			UserImg  string     `json:"userImg"`
 		} `json:"userInfo"`
+		Info struct {
+			UserID   flexString `json:"userId"`
+			UserName string     `json:"userName"`
+			HeadURL  string     `json:"headUrl"`
+			UserImg  string     `json:"userImg"`
+			SignIn   bool       `json:"signIn"`
+			Banana   flexString `json:"banana"`
+		} `json:"info"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return Account{}, err
@@ -222,11 +246,113 @@ func (c *Client) Profile(ctx context.Context) (Account, error) {
 	if env.Result != 0 {
 		return Account{}, errors.New("acfun: not signed in")
 	}
-	name := plainText(env.UserInfo.UserName)
+	id := firstNonEmpty(env.Info.UserID.String(), env.UserInfo.UserID.String())
+	name := plainText(firstNonEmpty(env.Info.UserName, env.UserInfo.UserName))
 	if name == "" {
 		name = "AcFun 账号"
 	}
-	return Account{UserID: env.UserInfo.UserID.String(), Name: name, Avatar: strings.TrimSpace(env.UserInfo.UserImg)}, nil
+	avatar := strings.TrimSpace(firstNonEmpty(env.Info.HeadURL, env.Info.UserImg, env.UserInfo.UserImg))
+	return Account{
+		UserID:    id,
+		Name:      name,
+		Avatar:    avatar,
+		CheckedIn: env.Info.SignIn,
+		Bananas:   int64(countOf(env.Info.Banana)),
+	}, nil
+}
+
+// SignIn claims today's AcFun check-in reward.
+func (c *Client) SignIn(ctx context.Context) error {
+	raw, err := c.postForm(ctx, "/rest/pc-direct/user/signIn", url.Values{})
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		Msg      string `json:"msg"`
+		ErrorMsg string `json:"error_msg"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return err
+	}
+	if env.Result != 0 {
+		msg := firstNonEmpty(env.ErrorMsg, env.Msg, "签到失败")
+		return errors.New("acfun: " + msg)
+	}
+	return nil
+}
+
+// HistoryItem is one entry of the signed-in user's 观看历史.
+type HistoryItem struct {
+	Kind    int    // 1 剧场, 2 视频, 3 文章
+	ID      string // resourceId: the video/article id, or the 剧场 bangumi id
+	VideoID string // videoId: the episode/video the history points at
+	Title   string
+	Episode string // e.g. "01" for a 剧场 episode
+	Cover   string
+	Played  int   // seconds watched
+	Browsed int64 // browse time, Unix milliseconds
+}
+
+// History lists the signed-in user's recent views, newest first.
+func (c *Client) History(ctx context.Context, page int) ([]HistoryItem, bool, error) {
+	if page < 1 {
+		page = 1
+	}
+	const pageSize = 30
+	raw, err := c.postForm(ctx, "/rest/pc-direct/browse/history/list", url.Values{
+		"pageNo":        {strconv.Itoa(page)},
+		"pageSize":      {strconv.Itoa(pageSize)},
+		"resourceTypes": {""},
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	var env struct {
+		Result     int        `json:"result"`
+		ErrorMsg   string     `json:"error_msg"`
+		TotalCount flexString `json:"totalCount"`
+		Histories  []struct {
+			ResourceType  int        `json:"resourceType"`
+			ResourceID    flexString `json:"resourceId"`
+			VideoID       flexString `json:"videoId"`
+			Title         string     `json:"title"`
+			Episode       string     `json:"bangumiItemTitle"`
+			Cover         string     `json:"cover"`
+			PlayedSeconds int        `json:"playedSeconds"`
+			BrowseTime    flexString `json:"browseTime"`
+			Disable       bool       `json:"disable"`
+		} `json:"histories"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, false, err
+	}
+	if env.Result != 0 {
+		msg := firstNonEmpty(env.ErrorMsg, "加载观看历史失败")
+		return nil, false, errors.New("acfun: " + msg)
+	}
+	items := make([]HistoryItem, 0, len(env.Histories))
+	for _, h := range env.Histories {
+		if h.Disable {
+			continue
+		}
+		id := h.ResourceID.String()
+		if id == "" || id == "0" {
+			continue
+		}
+		items = append(items, HistoryItem{
+			Kind:    h.ResourceType,
+			ID:      id,
+			VideoID: h.VideoID.String(),
+			Title:   stdhtml.UnescapeString(h.Title),
+			Episode: stdhtml.UnescapeString(h.Episode),
+			Cover:   cleanCover(h.Cover),
+			Played:  h.PlayedSeconds,
+			Browsed: int64(countOf(h.BrowseTime)),
+		})
+	}
+	hasMore := page*pageSize < int(countOf(env.TotalCount))
+	return items, hasMore, nil
 }
 
 // Video is one catalog entry.
@@ -240,6 +366,11 @@ type Video struct {
 	Date     string // upload date, 2026-12-05
 	Duration time.Duration
 	Views    string
+	// BangumiID marks a 剧场 episode kept in 稍后再看, so it reopens as a
+	// series episode rather than a standalone video.
+	BangumiID string
+	// Invalid marks a 我的收藏 entry AcFun no longer serves.
+	Invalid bool
 }
 
 // Page is one page of rank or search results.
@@ -262,6 +393,10 @@ type UserDynamic struct {
 	Images   []string
 	Time     string
 	Duration time.Duration
+	// The author's fields come from the 关注动态 feed, which mixes UPs.
+	UserID   string
+	UserName string
+	Avatar   string
 }
 
 // UserBrief is one row of a UP's 关注 or 粉丝 list.
@@ -302,6 +437,9 @@ type Article struct {
 	BananaCount       int64
 	Liked, Favorited  bool
 	Bananaed          bool
+
+	// Invalid marks a 我的收藏 entry AcFun no longer serves.
+	Invalid bool
 }
 
 // Source is one definition a video, episode or live room offers.
@@ -1011,6 +1149,123 @@ func (c *Client) SearchArticles(ctx context.Context, keyword string, page int) (
 	hasMore := page*20 < env.TotalNum
 	return items, hasMore, nil
 }
+
+// SearchUsers lists the UP主 matching keyword, twenty per page.
+func (c *Client) SearchUsers(ctx context.Context, keyword string, page int) ([]UserBrief, bool, error) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return nil, false, errors.New("acfun: empty keyword")
+	}
+	if page < 1 {
+		page = 1
+	}
+	const pageSize = 20
+	q := url.Values{
+		"keyword":  {keyword},
+		"pageNum":  {strconv.Itoa(page)},
+		"pageSize": {strconv.Itoa(pageSize)},
+	}
+	raw, err := c.getJSON(ctx, "/rest/pc-direct/search/user", q)
+	if err != nil {
+		return nil, false, err
+	}
+	var env struct {
+		Result   int `json:"result"`
+		TotalNum int `json:"totalNum"`
+		UserList []struct {
+			UserID          flexString `json:"userId"`
+			UserName        string     `json:"userName"`
+			UserImg         string     `json:"userImg"`
+			FansCount       flexString `json:"fansCount"`
+			FansCountStr    string     `json:"fansCountStr"`
+			ContentCountStr string     `json:"contentCountStr"`
+			PubDougaCount   string     `json:"pubDougaCount"`
+			Signature       string     `json:"signature"`
+		} `json:"userList"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, false, err
+	}
+	items := make([]UserBrief, 0, len(env.UserList))
+	for _, u := range env.UserList {
+		id, name := u.UserID.String(), plainText(u.UserName)
+		if !videoIDRe.MatchString(id) || name == "" {
+			continue
+		}
+		items = append(items, UserBrief{
+			ID:     id,
+			Name:   name,
+			Avatar: cleanCover(u.UserImg),
+			Bio:    plainText(u.Signature),
+			Fans:   firstNonEmpty(u.FansCountStr, u.FansCount.String()),
+			Videos: firstNonEmpty(u.PubDougaCount, u.ContentCountStr),
+		})
+	}
+	hasMore := page*pageSize < env.TotalNum
+	return items, hasMore, nil
+}
+
+// SearchTheaters finds 剧场 series by keyword. AcFun renders these search
+// results on the server, so this reads the 番剧 pagelet out of the page.
+func (c *Client) SearchTheaters(ctx context.Context, keyword string) ([]Theater, error) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return nil, errors.New("acfun: empty keyword")
+	}
+	q := url.Values{"keyword": {keyword}, "type": {"bangumi"}}
+	raw, err := c.getJSON(ctx, "/search", q)
+	if err != nil {
+		return nil, err
+	}
+	html := bangumiSearchHTML(raw)
+	items := make([]Theater, 0, 24)
+	for _, block := range strings.Split(html, `<div class="search-bangumi"`)[1:] {
+		id := firstGroup(theaterSearchIDRe, block)
+		title := stdhtml.UnescapeString(firstGroup(theaterSearchTitleRe, block))
+		cover := stdhtml.UnescapeString(firstGroup(theaterSearchCoverRe, block))
+		if !videoIDRe.MatchString(id) || title == "" || cover == "" {
+			continue
+		}
+		fans := stdhtml.UnescapeString(firstGroup(theaterSearchFansRe, block))
+		fans = strings.TrimSuffix(strings.TrimSuffix(fans, "追番"), "个")
+		items = append(items, Theater{
+			ID:        id,
+			Title:     title,
+			Cover:     cleanCover(cover),
+			Status:    stdhtml.UnescapeString(firstGroup(theaterSearchStatusRe, block)),
+			Followers: fans,
+		})
+	}
+	return items, nil
+}
+
+// bangumiSearchHTML returns the pagelet_bangumi HTML of a search page.
+func bangumiSearchHTML(page []byte) string {
+	const marker = "bigPipe.onPageletArrive("
+	for i := 0; ; {
+		j := bytes.Index(page[i:], []byte(marker))
+		if j < 0 {
+			return ""
+		}
+		start := i + j + len(marker)
+		var env struct {
+			ID   string `json:"id"`
+			HTML string `json:"html"`
+		}
+		if err := json.NewDecoder(bytes.NewReader(page[start:])).Decode(&env); err == nil && env.ID == "pagelet_bangumi" {
+			return env.HTML
+		}
+		i = start
+	}
+}
+
+var (
+	theaterSearchIDRe     = regexp.MustCompile(`href="/bangumi/aa(\d+)"`)
+	theaterSearchTitleRe  = regexp.MustCompile(`<div class="bangumi__main__title[^"]*"><a[^>]*>([^<]+)</a>`)
+	theaterSearchCoverRe  = regexp.MustCompile(`class="bangumi__cover"[^>]*>\s*<img src="([^"]+)"`)
+	theaterSearchStatusRe = regexp.MustCompile(`class="episode-info">([^<]*)<`)
+	theaterSearchFansRe   = regexp.MustCompile(`class="info__sub-count[^"]*">([^<]*)<`)
+)
 
 func (c *Client) getJSON(ctx context.Context, path string, q url.Values) ([]byte, error) {
 	u := BaseURL + path
@@ -1901,6 +2156,526 @@ func (c *Client) UserDynamics(ctx context.Context, userID, cursor string) ([]Use
 	return out, strings.TrimSpace(env.Pcursor), nil
 }
 
+// FollowFeed is the signed-in user's 关注动态: the newest videos, articles and
+// moments from the UPs they follow, newest first.
+func (c *Client) FollowFeed(ctx context.Context, cursor string) ([]UserDynamic, string, error) {
+	raw, err := c.getJSON(ctx, "/rest/pc-direct/feed/followFeedV2", url.Values{
+		"pcursor":       {cursor},
+		"count":         {"20"},
+		"resourceTypes": {"0"},
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		Pcursor  string `json:"pcursor"`
+		FeedList []struct {
+			Caption      string `json:"caption"`
+			CoverURL     string `json:"coverUrl"`
+			PlayDuration string `json:"playDuration"`
+			Time         string `json:"time"`
+			ShareURL     string `json:"shareUrl"`
+			ResourceType int    `json:"resourceType"`
+			ArticleTitle string `json:"articleTitle"`
+			ArticleBody  string `json:"articleBody"`
+			Channel      struct {
+				Name string `json:"name"`
+			} `json:"channel"`
+			Description string `json:"description"`
+			UserInfo    struct {
+				ID      flexString `json:"href"`
+				Name    string     `json:"name"`
+				HeadURL string     `json:"headUrl"`
+			} `json:"userInfo"`
+			Moment struct {
+				Text           string `json:"text"`
+				ReplaceUbbText string `json:"replaceUbbText"`
+				Imgs           []struct {
+					OriginURL string `json:"originUrl"`
+					URL       string `json:"url"`
+				} `json:"imgs"`
+			} `json:"moment"`
+		} `json:"feedList"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, "", err
+	}
+	if env.Result != 0 {
+		return nil, "", errors.New("acfun: followed feed failed")
+	}
+	out := make([]UserDynamic, 0, len(env.FeedList))
+	for _, it := range env.FeedList {
+		d := UserDynamic{
+			Kind:     it.ResourceType,
+			Time:     strings.TrimSpace(it.Time),
+			UserID:   it.UserInfo.ID.String(),
+			UserName: plainText(it.UserInfo.Name),
+			Avatar:   cleanCover(it.UserInfo.HeadURL),
+		}
+		switch it.ResourceType {
+		case 2:
+			d.ID = firstGroup(acShareIDRe, it.ShareURL)
+			d.Title = plainText(it.Caption)
+			d.Cover = cleanCover(it.CoverURL)
+			d.Duration = parseClock(it.PlayDuration)
+			if !videoIDRe.MatchString(d.ID) || d.Title == "" {
+				continue
+			}
+		case 3:
+			d.ID = firstGroup(acArticleIDRe, it.ShareURL)
+			if d.ID == "" {
+				d.ID = firstGroup(acShareIDRe, it.ShareURL)
+			}
+			d.Title = plainText(it.ArticleTitle)
+			d.Text = plainText(it.Description)
+			d.Body = it.ArticleBody
+			d.Channel = plainText(it.Channel.Name)
+			d.Cover = cleanCover(it.CoverURL)
+			if d.Title == "" {
+				continue
+			}
+		case 10:
+			d.Text = plainText(firstNonEmpty(it.Moment.Text, it.Moment.ReplaceUbbText))
+			for _, img := range it.Moment.Imgs {
+				if src := cleanCover(firstNonEmpty(img.OriginURL, img.URL)); src != "" {
+					d.Images = append(d.Images, src)
+				}
+			}
+			if len(d.Images) > 4 {
+				d.Images = d.Images[:4]
+			}
+			d.Cover = cleanCover(it.CoverURL)
+			if d.Text == "" && len(d.Images) == 0 {
+				continue
+			}
+		default:
+			continue
+		}
+		out = append(out, d)
+	}
+	return out, strings.TrimSpace(env.Pcursor), nil
+}
+
+// Favorites lists the videos in the account's first 收藏夹.
+func (c *Client) Favorites(ctx context.Context) ([]Video, error) {
+	raw, err := c.postForm(ctx, "/rest/pc-direct/favorite/folder/list", url.Values{})
+	if err != nil {
+		return nil, err
+	}
+	var folders struct {
+		Result   int `json:"result"`
+		DataList []struct {
+			FolderID flexString `json:"folderId"`
+			Name     string     `json:"name"`
+		} `json:"dataList"`
+	}
+	if err := json.Unmarshal(raw, &folders); err != nil {
+		return nil, err
+	}
+	if folders.Result != 0 || len(folders.DataList) == 0 {
+		return nil, nil
+	}
+	raw, err = c.postForm(ctx, "/rest/pc-direct/favorite/resource/dougaList", url.Values{
+		"folderId": {folders.DataList[0].FolderID.String()},
+		"page":     {"1"},
+		"perpage":  {"50"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Result       int `json:"result"`
+		FavoriteList []struct {
+			ContentID    flexString `json:"contentId"`
+			ContentTitle string     `json:"contentTitle"`
+			ContentImg   string     `json:"contentImg"`
+			Duration     flexString `json:"duration"`
+			UserName     string     `json:"userName"`
+			Views        flexString `json:"views"`
+			Status       int        `json:"status"`
+		} `json:"favoriteList"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	out := make([]Video, 0, len(env.FavoriteList))
+	for _, it := range env.FavoriteList {
+		if !videoIDRe.MatchString(it.ContentID.String()) {
+			continue
+		}
+		out = append(out, Video{
+			ID:       it.ContentID.String(),
+			Title:    stdhtml.UnescapeString(it.ContentTitle),
+			Cover:    cleanCover(it.ContentImg),
+			Author:   stdhtml.UnescapeString(it.UserName),
+			Duration: time.Duration(countOf(it.Duration)) * time.Millisecond,
+			Views:    it.Views.String(),
+			// AcFun keeps deleted videos in the folder with status 1.
+			Invalid: it.Status != 0 || it.ContentTitle == "",
+		})
+	}
+	return out, nil
+}
+
+// FavoriteArticles reads the first favorite folder's articles. AcFun keeps
+// them beside the videos but serves them from articleList.
+func (c *Client) FavoriteArticles(ctx context.Context) ([]Article, error) {
+	raw, err := c.postForm(ctx, "/rest/pc-direct/favorite/folder/list", url.Values{})
+	if err != nil {
+		return nil, err
+	}
+	var folders struct {
+		Result   int `json:"result"`
+		DataList []struct {
+			FolderID flexString `json:"folderId"`
+		} `json:"dataList"`
+	}
+	if err := json.Unmarshal(raw, &folders); err != nil {
+		return nil, err
+	}
+	if folders.Result != 0 || len(folders.DataList) == 0 {
+		return nil, nil
+	}
+	raw, err = c.postForm(ctx, "/rest/pc-direct/favorite/articleList", url.Values{
+		"folderId": {folders.DataList[0].FolderID.String()},
+		"page":     {"1"},
+		"perpage":  {"50"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Result       int `json:"result"`
+		FavoriteList []struct {
+			ContentID    flexString `json:"contentId"`
+			ContentTitle string     `json:"contentTitle"`
+			ContentImg   string     `json:"contentImg"`
+			UserName     string     `json:"userName"`
+			UserID       flexString `json:"userId"`
+			Views        flexString `json:"views"`
+			Comments     flexString `json:"comments"`
+			Status       int        `json:"status"`
+			ChannelInfo  struct {
+				ChannelName string `json:"channelName"`
+			} `json:"channelInfo"`
+		} `json:"favoriteList"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	out := make([]Article, 0, len(env.FavoriteList))
+	for _, it := range env.FavoriteList {
+		if !videoIDRe.MatchString(it.ContentID.String()) {
+			continue
+		}
+		out = append(out, Article{
+			ID:       it.ContentID.String(),
+			Title:    stdhtml.UnescapeString(it.ContentTitle),
+			Cover:    cleanCover(it.ContentImg),
+			Author:   stdhtml.UnescapeString(it.UserName),
+			AuthorID: it.UserID.String(),
+			Channel:  it.ChannelInfo.ChannelName,
+			Views:    it.Views.String(),
+			Comments: it.Comments.String(),
+			// status 1 marks a deleted article, as with the videos.
+			Invalid: it.Status != 0 || it.ContentTitle == "",
+		})
+	}
+	return out, nil
+}
+
+// FollowedShows lists the series the account follows (追剧), newest first.
+func (c *Client) FollowedShows(ctx context.Context) ([]Theater, error) {
+	raw, err := c.postForm(ctx, "/rest/pc-direct/favorite/bangumiList", url.Values{
+		"page":    {"1"},
+		"perpage": {"50"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Result       int `json:"result"`
+		FavoriteList []struct {
+			BangumiID flexString `json:"bangumiId"`
+			Title     string     `json:"bangumiTitle"`
+			Cover     string     `json:"coverImage"`
+			Intro     string     `json:"bangumiDesc"`
+			LastItem  string     `json:"lastUpdateItemName"`
+			ItemCount flexString `json:"itemCount"`
+			Stows     flexString `json:"stows"`
+		} `json:"favoriteList"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	out := make([]Theater, 0, len(env.FavoriteList))
+	for _, it := range env.FavoriteList {
+		if !videoIDRe.MatchString(it.BangumiID.String()) || it.Title == "" {
+			continue
+		}
+		out = append(out, Theater{
+			ID:        it.BangumiID.String(),
+			Title:     stdhtml.UnescapeString(it.Title),
+			Cover:     cleanCover(it.Cover),
+			Status:    it.LastItem,
+			Followers: it.Stows.String(),
+		})
+	}
+	return out, nil
+}
+
+// SetTheaterShow follows (追剧) or unfollows a 剧场 series. AcFun stores it
+// as favorite resourceType 1, keyed by the bangumi id.
+func (c *Client) SetTheaterShow(ctx context.Context, bangumiID string, on bool) error {
+	bangumiID = strings.TrimSpace(bangumiID)
+	if bangumiID == "" {
+		return errors.New("acfun: invalid bangumi id")
+	}
+	var (
+		raw []byte
+		err error
+	)
+	if on {
+		raw, err = c.postForm(ctx, "/rest/pc-direct/favorite", url.Values{
+			"resourceId":   {bangumiID},
+			"resourceType": {"1"},
+		})
+	} else {
+		raw, err = c.postForm(ctx, "/rest/pc-direct/unFavorite", url.Values{
+			"resourceIds":  {bangumiID},
+			"resourceType": {"1"},
+		})
+	}
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return err
+	}
+	if env.Result != 0 {
+		if env.ErrorMsg == "" {
+			env.ErrorMsg = "追剧失败"
+		}
+		return errors.New("acfun: " + env.ErrorMsg)
+	}
+	return nil
+}
+
+// Notices are the signed-in account's unread message counts.
+type Notices struct {
+	Comments int // 评论
+	Contents int // 内容通知
+	Mentions int // @我的
+	Likes    int // 评论点赞
+	Reacts   int // 动态互动
+	Gifts    int // 礼物
+	System   int // 系统通知
+}
+
+// Unread reads the account's unread message counts.
+func (c *Client) Unread(ctx context.Context) (Notices, error) {
+	raw, err := c.getJSON(ctx, "/rest/pc-direct/clock/r", url.Values{})
+	if err != nil {
+		return Notices{}, err
+	}
+	var env struct {
+		Result      int `json:"result"`
+		UnReadCount struct {
+			Comments int `json:"new_comment"`
+			Contents int `json:"new_content_notify"`
+			Mentions int `json:"at_notify"`
+			Likes    int `json:"new_comment_like"`
+			Reacts   int `json:"new_reaction"`
+			Gifts    int `json:"new_gift"`
+			System   int `json:"new_system_notify"`
+		} `json:"unReadCount"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return Notices{}, err
+	}
+	if env.Result != 0 {
+		return Notices{}, errors.New("acfun: unread failed")
+	}
+	n := env.UnReadCount
+	return Notices{
+		Comments: n.Comments,
+		Contents: n.Contents,
+		Mentions: n.Mentions,
+		Likes:    n.Likes,
+		Reacts:   n.Reacts,
+		Gifts:    n.Gifts,
+		System:   n.System,
+	}, nil
+}
+
+// Message kinds of the message center's lists.
+const (
+	MessageComments = iota // 评论了我的投稿
+	MessageMentions        // @我的
+	MessageLikes           // 赞
+	MessageNotices         // 站内公告
+)
+
+// Message is one entry of the message center, as its server-rendered list
+// shows it. Comment and mention entries carry the comment they answer, so
+// they can be replied to in place.
+type Message struct {
+	Name       string
+	Avatar     string
+	Time       string
+	Intro      string // e.g. 评论了你的视频《…》
+	Text       string // the comment, @ or notice body
+	Title      string // the video or article title
+	TargetID   string // ac id of that video or article
+	TargetKind int    // 2 视频, 3 文章, 0 none
+	CommentID  int64  // replyToCommentId, 0 when not replyable
+}
+
+// Messages reads one list of the message center. AcFun renders these lists
+// server-side behind the ajaxpipe fragment API.
+func (c *Client) Messages(ctx context.Context, kind int) ([]Message, error) {
+	var u string
+	switch kind {
+	case MessageMentions:
+		u = "https://message.acfun.cn/atmine"
+	case MessageLikes:
+		u = "https://message.acfun.cn/like"
+	case MessageNotices:
+		u = "https://message.acfun.cn/sysmsg"
+	default:
+		u = "https://message.acfun.cn/"
+	}
+	raw, err := c.getRaw(ctx, u+"?ajaxpipe=1&quickViewId=upCollageMain")
+	if err != nil {
+		return nil, err
+	}
+	if i := bytes.Index(raw, []byte(fetchStreamMarker)); i >= 0 {
+		raw = raw[:i]
+	}
+	var env struct {
+		HTML string `json:"html"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, errors.New("acfun: message list unreadable")
+	}
+	switch kind {
+	case MessageLikes:
+		return parseLikeMessages(env.HTML), nil
+	case MessageNotices:
+		return parseNoticeMessages(env.HTML), nil
+	default:
+		return parseCommentMessages(env.HTML), nil
+	}
+}
+
+var (
+	msgCommentBlockRe = regexp.MustCompile(`(?s)<ul class="comment-item">(.*?)</ul>`)
+	msgLikeBlockRe    = regexp.MustCompile(`(?s)<ul class="like-item">(.*?)</ul>`)
+	msgNoticeBlockRe  = regexp.MustCompile(`(?s)<div class="main-block-msg-item">(.*?)(?:<div class="main-block-msg-item">|$)`)
+	msgAvatarRe       = regexp.MustCompile(`<img class="avatar" src="([^"]+)"`)
+	msgNameRe         = regexp.MustCompile(`<a class="name"[^>]*>([^<]*)</a>`)
+	msgTimeRe         = regexp.MustCompile(`<span class="time">([^<]*)</span>`)
+	msgIntroRe        = regexp.MustCompile(`(?s)<div class="intro">(.*?)</div>`)
+	msgIntroTitleRe   = regexp.MustCompile(`(?s)<div class="intro">.*?<a[^>]*>(.*?)</a>`)
+	msgInnerRe        = regexp.MustCompile(`(?s)<div class="inner"[^>]*>(.*?)</div>`)
+	msgReplyHrefRe    = regexp.MustCompile(`<a class="msg-reply" href="([^"]+)"`)
+	msgLikedHrefRe    = regexp.MustCompile(`<a class="replied" href="([^"]+)"`)
+	msgLikeIntroRe    = regexp.MustCompile(`(?s)<a class="name"[^>]*>[^<]*</a>\s*<span>([^<]*)</span>`)
+	msgTargetRe       = regexp.MustCompile(`//www\.acfun\.cn/([va])/ac(\d+)`)
+	msgNcidRe         = regexp.MustCompile(`#ncid=(\d+)`)
+	msgNoticeTimeRe   = regexp.MustCompile(`<div class="msg-item-time">([^<]*)</div>`)
+	msgNoticeTextRe   = regexp.MustCompile(`(?s)<div>\s*(.*?)\s*</div>`)
+)
+
+// parseCommentMessages reads 评论 / @我的 blocks.
+func parseCommentMessages(page string) []Message {
+	var out []Message
+	for _, m := range msgCommentBlockRe.FindAllStringSubmatch(page, -1) {
+		block := m[1]
+		msg := Message{
+			Name:   stdhtml.UnescapeString(firstGroup(msgNameRe, block)),
+			Avatar: stdhtml.UnescapeString(firstGroup(msgAvatarRe, block)),
+			Time:   firstGroup(msgTimeRe, block),
+			Intro:  plainText(stdhtml.UnescapeString(firstGroup(msgIntroRe, block))),
+			Text:   plainText(stdhtml.UnescapeString(firstGroup(msgInnerRe, block))),
+			Title:  plainText(stdhtml.UnescapeString(firstGroup(msgIntroTitleRe, block))),
+		}
+		msg.Title = strings.Trim(msg.Title, "《》")
+		if href := firstGroup(msgReplyHrefRe, block); href != "" {
+			msg.TargetID, msg.TargetKind = messageTarget(href)
+			msg.CommentID, _ = strconv.ParseInt(firstGroup(msgNcidRe, href), 10, 64)
+		}
+		if msg.Name == "" && msg.Text == "" {
+			continue
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
+// parseLikeMessages reads the 赞 blocks; they carry no comment to reply to.
+func parseLikeMessages(page string) []Message {
+	var out []Message
+	for _, m := range msgLikeBlockRe.FindAllStringSubmatch(page, -1) {
+		block := m[1]
+		msg := Message{
+			Name:   stdhtml.UnescapeString(firstGroup(msgNameRe, block)),
+			Avatar: stdhtml.UnescapeString(firstGroup(msgAvatarRe, block)),
+			Time:   firstGroup(msgTimeRe, block),
+			Intro:  plainText(stdhtml.UnescapeString(firstGroup(msgLikeIntroRe, block))),
+			Title:  plainText(stdhtml.UnescapeString(firstGroup(msgInnerRe, block))),
+		}
+		msg.Title = strings.Trim(msg.Title, "《》")
+		if href := firstGroup(msgLikedHrefRe, block); href != "" {
+			msg.TargetID, msg.TargetKind = messageTarget(href)
+		}
+		if msg.Name == "" {
+			continue
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
+// parseNoticeMessages reads the 站内公告 blocks.
+func parseNoticeMessages(page string) []Message {
+	var out []Message
+	for _, m := range msgNoticeBlockRe.FindAllStringSubmatch(page, -1) {
+		block := m[1]
+		parts := msgNoticeTextRe.FindAllStringSubmatch(block, -1)
+		msg := Message{Time: firstGroup(msgNoticeTimeRe, block)}
+		if len(parts) > 0 {
+			msg.Title = plainText(stdhtml.UnescapeString(parts[0][1]))
+		}
+		if len(parts) > 1 {
+			msg.Text = plainText(stdhtml.UnescapeString(parts[1][1]))
+		}
+		if msg.Title == "" && msg.Text == "" {
+			continue
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
+// messageTarget reads the video (2) or article (3) an href points at.
+func messageTarget(href string) (string, int) {
+	m := msgTargetRe.FindStringSubmatch(href)
+	if len(m) < 3 {
+		return "", 0
+	}
+	kind := 2
+	if m[1] == "a" {
+		kind = 3
+	}
+	return m[2], kind
+}
+
 // UserFollows lists who userID follows (kind "following") or its 粉丝
 // ("followed"), ten per page, as the space page renders them.
 func (c *Client) UserFollows(ctx context.Context, userID, kind string, page int) ([]UserBrief, error) {
@@ -2437,6 +3212,54 @@ func (c *Client) LiveRooms(ctx context.Context) ([]LiveRoom, error) {
 			User:     plainText(it.User.Name),
 			Online:   it.FormatOnlineCount,
 			AuthorID: it.AuthorID.String(),
+		})
+	}
+	return out, nil
+}
+
+// FollowedLiveRooms lists the hosts the account follows who are streaming now.
+func (c *Client) FollowedLiveRooms(ctx context.Context) ([]LiveRoom, error) {
+	raw, err := c.postFormURL(ctx, "https://www.acfun.cn/rest/pc-direct/live/followLiveUsers", url.Values{})
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Result    int `json:"result"`
+		LiveUsers []struct {
+			LiveID    string     `json:"liveId"`
+			Title     string     `json:"title"`
+			CoverURLs []string   `json:"coverUrls"`
+			Online    string     `json:"formatOnlineCount"`
+			AuthorID  flexString `json:"authorId"`
+			Href      flexString `json:"href"`
+			User      struct {
+				Name string `json:"name"`
+			} `json:"user"`
+		} `json:"liveUsers"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	out := make([]LiveRoom, 0, len(env.LiveUsers))
+	for _, it := range env.LiveUsers {
+		if it.LiveID == "" || it.Title == "" {
+			continue
+		}
+		cover := ""
+		if len(it.CoverURLs) > 0 {
+			cover = cleanCover(it.CoverURLs[0])
+		}
+		authorID := it.AuthorID.String()
+		if authorID == "" {
+			authorID = it.Href.String()
+		}
+		out = append(out, LiveRoom{
+			ID:       it.LiveID,
+			Title:    plainText(it.Title),
+			Cover:    cover,
+			User:     plainText(it.User.Name),
+			Online:   it.Online,
+			AuthorID: authorID,
 		})
 	}
 	return out, nil
@@ -3149,19 +3972,32 @@ func (c *Client) ThrowBanana(ctx context.Context, videoID string, count int) (in
 
 // SendComment posts a comment under a video or an episode.
 func (c *Client) SendComment(ctx context.Context, videoID, content string) error {
-	videoID = strings.TrimSpace(videoID)
+	return c.ReplyComment(ctx, videoID, "3", content, 0)
+}
+
+// ReplyComment posts a comment; replyTo > 0 answers that comment in its
+// thread rather than starting a new root comment.
+func (c *Client) ReplyComment(ctx context.Context, sourceID, sourceType, content string, replyTo int64) error {
+	sourceID = strings.TrimSpace(sourceID)
 	content = strings.TrimSpace(content)
-	if !videoIDRe.MatchString(videoID) {
+	if !videoIDRe.MatchString(sourceID) {
 		return errors.New("acfun: invalid video id")
+	}
+	if sourceType == "" {
+		sourceType = "3"
 	}
 	if content == "" {
 		return errors.New("acfun: empty comment")
 	}
-	raw, err := c.postForm(ctx, "/rest/pc-direct/comment/add", url.Values{
-		"sourceId":   {videoID},
-		"sourceType": {"3"},
+	form := url.Values{
+		"sourceId":   {sourceID},
+		"sourceType": {sourceType},
 		"content":    {content},
-	})
+	}
+	if replyTo > 0 {
+		form.Set("replyToCommentId", strconv.FormatInt(replyTo, 10))
+	}
+	raw, err := c.postForm(ctx, "/rest/pc-direct/comment/add", form)
 	if err != nil {
 		return err
 	}

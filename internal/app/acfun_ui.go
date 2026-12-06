@@ -38,21 +38,31 @@ func (a *app) acfunView(c *ui.Context, d *acfunApp) {
 	ui.Box(c.Key("acfun-root")).Fill().Children(func() {
 		a.mainVideo.background(c, pal.bg)
 		a.modeDock(c, "acfun-dock", winH, []modeDockItem{
-			{key: "home", icon: iconCompass, label: "首页", active: !d.searching && d.section == 0},
-			{key: "live", icon: iconLive, label: "直播", active: !d.searching && d.section == 1},
-			{key: "theater", icon: iconGrid, label: "剧场", active: !d.searching && d.section == 3},
-			{key: "monkey", icon: iconSpark, label: "猴子推荐", active: !d.searching && d.section == 2},
+			{key: "home", icon: iconCompass, label: "首页", active: !d.searching && !d.historyOpen && !d.feedOpen && d.section == 0 && d.tab == len(acfunTabs)-1},
+			{key: "hot", icon: iconDrama, label: "热门", active: !d.searching && !d.historyOpen && !d.feedOpen && d.section == 0 && d.tab != len(acfunTabs)-1},
+			{key: "feed", icon: iconFriends, label: "动态", active: !d.searching && d.feedOpen},
+			{key: "live", icon: iconLive, label: "直播", active: !d.searching && !d.historyOpen && !d.feedOpen && d.section == 1},
+			{key: "theater", icon: iconGrid, label: "剧场", active: !d.searching && !d.historyOpen && !d.feedOpen && d.section == 3},
+			{key: "monkey", icon: iconSpark, label: "猴子推荐", active: !d.searching && !d.historyOpen && !d.feedOpen && d.section == 2},
+			{key: "mine", icon: iconUser, label: "我的", active: !d.searching && d.historyOpen},
 			{key: "search", icon: iconSearch, label: "搜索", active: d.searching},
 		}, func(key string) {
 			switch key {
 			case "home":
 				a.acfunSetSection(d, 0)
+				a.acfunSetTab(d, len(acfunTabs)-1)
+			case "hot":
+				a.acfunOpenHot(d)
+			case "feed":
+				a.acfunOpenFeed(d)
 			case "live":
 				a.acfunSetSection(d, 1)
 			case "theater":
 				a.acfunSetSection(d, 3)
 			case "monkey":
 				a.acfunSetSection(d, 2)
+			case "mine":
+				a.acfunOpenMine(d, 0)
 			case "search":
 				a.acfunStopPlayer(d)
 				d.user = nil
@@ -70,6 +80,10 @@ func (a *app) acfunView(c *ui.Context, d *acfunApp) {
 						a.acfunArticleView(c, d)
 					} else if d.user != nil {
 						a.acfunUserView(c, d)
+					} else if d.feedOpen && !d.searching {
+						a.acfunFeedView(c, d)
+					} else if d.historyOpen && !d.searching {
+						a.acfunMineView(c, d)
 					} else if d.series != nil && !d.searching {
 						a.acfunTheaterDetail(c, d)
 					} else {
@@ -110,7 +124,7 @@ func (a *app) acfunTopBar(c *ui.Context, d *acfunApp) {
 				d.focusSearch = false
 			}
 			if in.Submitted() {
-				a.acfunSearch(d, a.query)
+				a.acfunTopSearch(d)
 			}
 			if a.query != "" {
 				if iconButton(c.Key("acfun-search-clear"), iconClose, 12, pal.muted, "清空搜索").Clicked() {
@@ -119,7 +133,7 @@ func (a *app) acfunTopBar(c *ui.Context, d *acfunApp) {
 			}
 			ui.Box(c).Width(1).Height(16).Background(pal.hairline)
 			if searchButton(c, "acfun-go", fieldW).Clicked() {
-				a.acfunSearch(d, a.query)
+				a.acfunTopSearch(d)
 			}
 		})
 	})
@@ -245,19 +259,39 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 		}
 
 		if d.searching {
+			if u, ok := acfunSearchIDUser(d); ok {
+				a.acfunSearchUserBanner(c, d, u)
+			}
 			ui.Row(c.Key("acfun-search-tabs")).Height(44).Padding(0, 24, 0, 24).Gap(8).AlignItems(ui.Center).Children(func() {
-				for i, label := range []string{"视频", "文章"} {
+				for i, label := range []string{"视频", "文章", "UP主", "剧场", "直播"} {
 					res := chip(c.Key(fmt.Sprintf("acfun-search-tab:%d", i)), label, d.searchTab == i)
 					if res.Clicked() && d.searchTab != i {
 						d.searchTab = i
-						if i == 1 && !d.searchArticles.loaded && !d.searchArticles.loading {
+						switch {
+						case i == 1 && !d.searchArticles.loaded && !d.searchArticles.loading:
 							a.acfunLoadSearchArticles(d, 1)
+						case i == 2 && !d.searchUsers.loaded && !d.searchUsers.loading:
+							a.acfunLoadSearchUsers(d, 1)
+						case i == 3 && !d.searchTheaters.loaded && !d.searchTheaters.loading:
+							a.acfunLoadSearchTheaters(d)
+						case i == 4 && !d.searchLive.loaded && !d.searchLive.loading:
+							a.acfunLoadSearchLive(d)
 						}
 					}
 				}
 			})
-			if d.searchTab == 1 {
+			switch d.searchTab {
+			case 1:
 				a.acfunSearchArticlesView(c, d)
+				return
+			case 2:
+				a.acfunSearchUsersView(c, d)
+				return
+			case 3:
+				a.acfunSearchTheatersView(c, d)
+				return
+			case 4:
+				a.acfunSearchLiveView(c, d)
 				return
 			}
 		}
@@ -369,6 +403,1030 @@ func (a *app) acfunSearchArticlesView(c *ui.Context, d *acfunApp) {
 	}).Grow(1).Padding(4, 24, 0, 24)
 }
 
+// acfunSearchIDUser is the searched UP主 when the query is their numeric id
+// and the user search found them.
+func acfunSearchIDUser(d *acfunApp) (acfun.UserBrief, bool) {
+	q := strings.TrimSpace(d.searchQuery)
+	if q == "" {
+		return acfun.UserBrief{}, false
+	}
+	for _, r := range q {
+		if r < '0' || r > '9' {
+			return acfun.UserBrief{}, false
+		}
+	}
+	for _, u := range d.searchUsers.items {
+		if u.ID == q {
+			return u, true
+		}
+	}
+	return acfun.UserBrief{}, false
+}
+
+// acfunUserMeta is a searched UP主's 粉丝 / 投稿 line.
+func acfunUserMeta(u acfun.UserBrief) string {
+	meta := ""
+	if u.Fans != "" {
+		meta = "粉丝 " + u.Fans
+	}
+	if u.Videos != "" {
+		if meta != "" {
+			meta += " · "
+		}
+		meta += "投稿 " + u.Videos
+	}
+	return meta
+}
+
+// acfunSearchUserBanner pins the UP主 whose id was searched above the tabs.
+func (a *app) acfunSearchUserBanner(c *ui.Context, d *acfunApp, u acfun.UserBrief) {
+	b := ui.ButtonBase(c.Key("acfun-search-user-banner:"+u.ID)).FillWidth().Padding(10, 24, 10, 24).
+		FocusRing(false).Label(tl(u.Name))
+	b.Children(func() {
+		card := ui.Row(c).FillWidth().Padding(10, 12, 10, 12).Gap(12).Radius(12).
+			AlignItems(ui.Center).Background(pal.raised).Border(1, pal.cardBorder)
+		if b.Hovered() {
+			card.Background(pal.hover)
+		}
+		card.Children(func() {
+			av := ui.Box(c).Width(44).Height(44).Radius(22).Clip().Background(pal.well)
+			av.Children(func() {
+				if d.img != nil && u.Avatar != "" {
+					if bmp := d.img.getSized(u.Avatar, 88); bmp != nil {
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+					}
+				}
+			})
+			ui.Column(c).Grow(1).Gap(2).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, tl("UP主")).FontSize(10.5).FontWeight(700).TextColor(pal.accent).SingleLine()
+					ui.Text(c, tl("ID "+u.ID)).FontSize(11).TextColor(pal.faint).SingleLine()
+				})
+				ui.Text(c, tl(u.Name)).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
+				if meta := acfunUserMeta(u); meta != "" {
+					ui.Text(c, tl(meta)).FontSize(11.5).TextColor(pal.muted).SingleLine()
+				}
+			})
+			ui.Text(c, tl("进入主页")).FontSize(12).TextColor(pal.accent).SingleLine()
+		})
+	})
+	if b.Clicked() {
+		a.acfunOpenUser(d, acfunAuthor{ID: u.ID, Name: u.Name, Avatar: u.Avatar, Fans: u.Fans})
+	}
+}
+
+// acfunSearchUsersView is the UP主 half of the search results.
+func (a *app) acfunSearchUsersView(c *ui.Context, d *acfunApp) {
+	l := &d.searchUsers
+	items := l.items
+	if u, ok := acfunSearchIDUser(d); ok {
+		filtered := make([]acfun.UserBrief, 0, len(items))
+		for _, it := range items {
+			if it.ID != u.ID {
+				filtered = append(filtered, it)
+			}
+		}
+		items = filtered
+	}
+	n := len(items)
+	l.list.KeepOffset = true
+	l.list.Key = func(row int) any {
+		if row == n {
+			return "foot"
+		}
+		return row
+	}
+	ui.List(c.Key("acfun-search-users"), &l.list, n+1, func(row int) {
+		if row >= n-3 && l.hasMore && !l.loading && l.err == "" && n > 0 {
+			a.acfunLoadSearchUsers(d, l.page+1)
+		}
+		if row == n {
+			ui.Column(c.Key("acfun-search-users-foot")).Padding(20, 0, 28, 0).AlignItems(ui.Center).Gap(8).Children(func() {
+				text := ""
+				switch {
+				case l.err != "":
+					text = l.err
+				case l.loading:
+					text = "载入中…"
+				case l.loaded && len(l.items) == 0:
+					text = "没有找到相关UP主"
+				case l.loaded && !l.hasMore:
+					text = "没有更多了"
+				}
+				if text != "" {
+					ui.Text(c, tl(text)).FontSize(12.5).TextColor(onOff(l.err != "", pal.accent, pal.faint)).MaxLines(2)
+				}
+				if l.err != "" {
+					if ui.Button(c.Key("acfun-search-users-retry"), tl("重试")).Clicked() {
+						a.acfunLoadSearchUsers(d, 1)
+					}
+				}
+			})
+			return
+		}
+		a.acfunSearchUserRow(c, d, items[row], row)
+	}).Grow(1).Padding(4, 24, 12, 24)
+}
+
+// acfunSearchUserRow is one UP主 of the search results.
+func (a *app) acfunSearchUserRow(c *ui.Context, d *acfunApp, u acfun.UserBrief, i int) {
+	b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-search-user:%d", i))).FillWidth().Height(64).
+		Row().AlignItems(ui.Center).Gap(12).FocusRing(false).Label(tl(u.Name))
+	b.Children(func() {
+		av := ui.Box(c).Width(40).Height(40).Radius(20).Clip().Background(pal.well)
+		av.Children(func() {
+			if d.img != nil && u.Avatar != "" {
+				if bmp := d.img.getSized(u.Avatar, 80); bmp != nil {
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+				}
+			}
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, tl(u.Name)).FontSize(13.5).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1)
+				ui.Text(c, tl("ID "+u.ID)).FontSize(11).TextColor(pal.faint).SingleLine()
+			})
+			if meta := acfunUserMeta(u); meta != "" {
+				ui.Text(c, tl(meta)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+			}
+			if u.Bio != "" {
+				ui.Text(c, tl(u.Bio)).FontSize(11.5).TextColor(pal.muted).SingleLine()
+			}
+		})
+	})
+	if b.Clicked() {
+		a.acfunOpenUser(d, acfunAuthor{ID: u.ID, Name: u.Name, Avatar: u.Avatar, Fans: u.Fans})
+	}
+}
+
+// acfunSearchTheatersView is the 剧场 half of the search results.
+func (a *app) acfunSearchTheatersView(c *ui.Context, d *acfunApp) {
+	l := &d.searchTheaters
+	w, _ := c.Size()
+	inner := max(320, w-contentLeft-24-barGutter-16)
+	cols := max(2, int((inner+16)/(180+16)))
+	ui.Column(c.Key("acfun-search-theaters")).Fill().Children(func() {
+		switch {
+		case l.err != "" && len(l.items) == 0:
+			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
+				ui.Text(c, tl(l.err)).FontSize(12.5).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
+				if ui.Button(c.Key("acfun-search-theaters-retry"), tl("重试")).Clicked() {
+					a.acfunLoadSearchTheaters(d)
+				}
+			})
+		case !l.loaded:
+			ui.Column(c).Grow(1).Center().Children(func() {
+				ui.Text(c, tl("载入中…")).FontSize(12.5).TextColor(pal.faint)
+			})
+		case len(l.items) == 0:
+			ui.Column(c).Grow(1).Center().Children(func() {
+				ui.Text(c, tl("没有找到相关剧集")).FontSize(12.5).TextColor(pal.faint)
+			})
+		default:
+			nRows := (len(l.items) + cols - 1) / cols
+			l.list.KeepOffset = true
+			ui.List(c.Key("acfun-search-theater-list"), &l.list, nRows, func(row int) {
+				ui.Row(c).Padding(0, barGutter, 18, 24).Gap(16).AlignItems(ui.Start).Children(func() {
+					for j := range cols {
+						idx := row*cols + j
+						if idx < len(l.items) {
+							a.acfunTheaterCard(c.Key(fmt.Sprintf("search:%d:%s", idx, l.items[idx].ID)), d, l.items[idx]).
+								Grow(1).Basis(0).MinWidth(0)
+						} else {
+							ui.Box(c).Grow(1).Basis(0).MinWidth(0)
+						}
+					}
+				})
+			}).Grow(1).Padding(4, 0, 0, 0)
+		}
+	})
+}
+
+// acfunSearchLiveView is the 直播 half of the search results. AcFun has no
+// public live-search endpoint, so the live homepage's rooms are filtered by
+// the query on their titles and streamer names.
+func (a *app) acfunSearchLiveView(c *ui.Context, d *acfunApp) {
+	l := &d.searchLive
+	q := strings.ToLower(strings.TrimSpace(d.searchQuery))
+	var items []acfun.LiveRoom
+	for _, r := range l.items {
+		if q == "" || strings.Contains(strings.ToLower(r.Title), q) || strings.Contains(strings.ToLower(r.User), q) {
+			items = append(items, r)
+		}
+	}
+	w, _ := c.Size()
+	inner := max(320, w-contentLeft-24-barGutter-16)
+	cols := max(2, int((inner+16)/(260+16)))
+	ui.Column(c.Key("acfun-search-live")).Fill().Children(func() {
+		if l.loaded && l.err == "" {
+			ui.Row(c.Key("acfun-search-live-head")).Height(34).Padding(0, 24, 2, 24).
+				Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, tl("仅搜索当前正在直播的房间")).FontSize(12).TextColor(pal.faint).SingleLine()
+				ui.Box(c).Grow(1)
+				ui.Text(c, tl(fmt.Sprintf("%d 个结果", len(items)))).FontSize(12).TextColor(pal.faint).SingleLine()
+			})
+		}
+		switch {
+		case l.err != "" && len(l.items) == 0:
+			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
+				ui.Text(c, tl(l.err)).FontSize(12.5).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
+				if ui.Button(c.Key("acfun-search-live-retry"), tl("重试")).Clicked() {
+					a.acfunLoadSearchLive(d)
+				}
+			})
+		case !l.loaded:
+			ui.Column(c).Grow(1).Center().Children(func() {
+				ui.Text(c, tl("载入中…")).FontSize(12.5).TextColor(pal.faint)
+			})
+		case len(items) == 0:
+			ui.Column(c).Grow(1).Center().Children(func() {
+				ui.Text(c, tl("没有找到相关直播间")).FontSize(12.5).TextColor(pal.faint)
+			})
+		default:
+			nRows := (len(items) + cols - 1) / cols
+			l.list.KeepOffset = true
+			ui.List(c.Key("acfun-search-live-list"), &l.list, nRows, func(row int) {
+				ui.Row(c).Padding(0, barGutter, 20, 24).Gap(16).AlignItems(ui.Start).Children(func() {
+					for j := range cols {
+						idx := row*cols + j
+						if idx < len(items) {
+							a.acfunLiveCard(c.Key(fmt.Sprintf("search:%d:%s", idx, items[idx].ID)), d, items[idx]).
+								Grow(1).Basis(0).MinWidth(0)
+						} else {
+							ui.Box(c).Grow(1).Basis(0).MinWidth(0)
+						}
+					}
+				})
+			}).Grow(1).Padding(4, 0, 0, 0)
+		}
+	})
+}
+
+// acfunMineView is 我的: 观看历史 / 稍后再看 / 我的收藏 / 我的追剧 /
+// 我的点赞 / 我的消息.
+func (a *app) acfunMineView(c *ui.Context, d *acfunApp) {
+	ui.Column(c.Key("acfun-mine")).Fill().Children(func() {
+		ui.Row(c.Key("acfun-mine-tabs")).Height(44).Padding(0, 24, 0, 24).Gap(8).AlignItems(ui.Center).Children(func() {
+			for i, label := range []string{"观看历史", "稍后再看", "我的收藏", "我的追剧", "我的点赞", "我的消息"} {
+				res := chip(c.Key(fmt.Sprintf("acfun-mine-tab:%d", i)), label, d.mineTab == i)
+				if res.Clicked() && (d.mineTab != i || i == 0) {
+					a.acfunOpenMine(d, i)
+				}
+			}
+		})
+		switch d.mineTab {
+		case 1:
+			a.acfunLaterView(c, d)
+		case 2:
+			a.acfunFavoritesView(c, d)
+		case 3:
+			a.acfunShowsView(c, d)
+		case 4:
+			a.acfunLikesView(c, d)
+		case 5:
+			a.acfunNoticesView(c, d)
+		default:
+			a.acfunHistoryList(c, d)
+		}
+	})
+}
+
+// acfunHistoryList is 观看历史's list.
+func (a *app) acfunHistoryList(c *ui.Context, d *acfunApp) {
+	l := &d.history
+	ui.Column(c.Key("acfun-history")).Fill().Children(func() {
+		videos, articles := 0, 0
+		rows := make([]int, 0, len(l.items))
+		for i := range l.items {
+			if l.items[i].Kind == 3 {
+				articles++
+				if l.tab == 1 {
+					rows = append(rows, i)
+				}
+				continue
+			}
+			videos++
+			if l.tab == 0 {
+				rows = append(rows, i)
+			}
+		}
+		ui.Row(c.Key("acfun-history-tabs")).Height(38).Padding(0, 0, 2, 0).Gap(8).AlignItems(ui.Center).Children(func() {
+			for i, label := range []string{"视频", "文章"} {
+				count := videos
+				if i == 1 {
+					count = articles
+				}
+				res := chip(c.Key(fmt.Sprintf("acfun-history-tab:%d", i)), fmt.Sprintf("%s %d", tl(label), count), l.tab == i)
+				if res.Clicked() && l.tab != i {
+					l.tab = i
+					l.list = ui.ListState{}
+				}
+			}
+		})
+		n := len(rows)
+		l.list.KeepOffset = true
+		l.list.Key = func(row int) any {
+			if row == n {
+				return "foot"
+			}
+			return row
+		}
+		ui.List(c.Key("acfun-history-list"), &l.list, n+1, func(row int) {
+			if row >= n-3 && l.hasMore && !l.loading && l.err == "" && n > 0 {
+				a.acfunLoadHistory(d, l.page+1)
+			}
+			if row == n {
+				ui.Column(c.Key("acfun-history-foot")).Padding(20, 0, 28, 0).AlignItems(ui.Center).Gap(8).Children(func() {
+					text := ""
+					switch {
+					case l.err != "":
+						text = l.err
+					case l.loading:
+						text = "载入中…"
+					case l.loaded && n == 0 && l.tab == 1:
+						text = "暂无观看的文章"
+					case l.loaded && n == 0:
+						text = "暂无观看记录"
+					case l.loaded && !l.hasMore:
+						text = "没有更多了"
+					}
+					if text != "" {
+						ui.Text(c, tl(text)).FontSize(12.5).TextColor(onOff(l.err != "", pal.accent, pal.faint)).MaxLines(2)
+					}
+					if l.err != "" {
+						if ui.Button(c.Key("acfun-history-retry"), tl("重试")).Clicked() {
+							a.acfunLoadHistory(d, 1)
+						}
+					}
+				})
+				return
+			}
+			a.acfunHistoryRow(c, d, l.items[rows[row]], row)
+		}).Grow(1).Padding(4, 0, 12, 0)
+	})
+}
+
+// acfunLaterView is 稍后再看, kept on this machine.
+func (a *app) acfunLaterView(c *ui.Context, d *acfunApp) {
+	items := a.acfunLater
+	n := len(items)
+	if n == 0 {
+		ui.Column(c.Key("acfun-later-empty")).Grow(1).Center().Children(func() {
+			ui.Text(c, tl("暂无稍后再看")).FontSize(12.5).TextColor(pal.faint)
+		})
+		return
+	}
+	ui.List(c.Key("acfun-later-list"), &d.laterList, n, func(row int) {
+		it := items[row]
+		b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-later:%d", row))).FillWidth().Height(76).
+			Row().AlignItems(ui.Center).Gap(12).FocusRing(false).Label(tl(it.Title))
+		b.Children(func() {
+			cover := ui.Box(c).Width(112).Height(63).Radius(8).Clip().Background(pal.well)
+			cover.Children(func() {
+				if d.img != nil && it.Cover != "" {
+					if bmp := d.img.getSized(it.Cover, 224); bmp != nil {
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+					}
+				}
+			})
+			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+				ui.Text(c, tl(it.Title)).FontSize(13.5).FontWeight(600).TextColor(pal.text).MaxLines(2)
+				if it.Author != "" {
+					ui.Text(c, tl(it.Author)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+				}
+			})
+			remove := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-later-remove:%d", row))).Height(24).PaddingX(8).
+				Radius(12).FocusRing(false).Label(tl("移出"))
+			if remove.Hovered() {
+				remove.Background(pal.hover)
+			}
+			remove.Children(func() {
+				ui.Text(c, tl("移出")).FontSize(11.5).TextColor(pal.faint).SingleLine()
+			})
+			if remove.Clicked() {
+				a.acfunRemoveLater(d, it.ID, false)
+			}
+		})
+		if b.Clicked() {
+			if it.BangumiID != "" {
+				a.acfunOpenTheaterLater(d, it)
+				return
+			}
+			a.acfunPlay(d, it)
+		}
+	}).Grow(1).Padding(4, 24, 12, 24)
+}
+
+// acfunFavoritesView is 我的收藏: the folder's videos and 文章.
+func (a *app) acfunFavoritesView(c *ui.Context, d *acfunApp) {
+	l := &d.favorites
+	ui.Column(c.Key("acfun-favorites")).Fill().Children(func() {
+		ui.Row(c.Key("acfun-fav-tabs")).Height(38).Padding(0, 0, 2, 0).Gap(8).AlignItems(ui.Center).Children(func() {
+			for i, label := range []string{"视频", "文章"} {
+				count := len(l.items)
+				if i == 1 {
+					count = len(l.articles)
+				}
+				text := fmt.Sprintf("%s %d", tl(label), count)
+				res := chip(c.Key(fmt.Sprintf("acfun-fav-tab:%d", i)), text, l.tab == i)
+				if res.Clicked() && l.tab != i {
+					l.tab = i
+					l.list = ui.ListState{}
+				}
+			}
+		})
+		var n int
+		if l.tab == 1 {
+			n = len(l.articles)
+		} else {
+			n = len(l.items)
+		}
+		if l.err != "" && n == 0 {
+			ui.Column(c.Key("acfun-fav-error")).Grow(1).Center().Gap(8).Children(func() {
+				ui.Text(c, tl(l.err)).FontSize(12.5).TextColor(pal.accent).MaxLines(2)
+				if ui.Button(c.Key("acfun-fav-retry"), tl("重试")).Clicked() {
+					a.acfunLoadFavorites(d)
+				}
+			})
+			return
+		}
+		if !l.loaded {
+			ui.Column(c.Key("acfun-fav-loading")).Grow(1).Center().Children(func() {
+				ui.Text(c, tl("载入中…")).FontSize(12.5).TextColor(pal.faint)
+			})
+			return
+		}
+		if n == 0 {
+			ui.Column(c.Key("acfun-fav-empty")).Grow(1).Center().Children(func() {
+				if l.tab == 1 {
+					ui.Text(c, tl("暂无收藏的文章")).FontSize(12.5).TextColor(pal.faint)
+				} else {
+					ui.Text(c, tl("暂无收藏的视频")).FontSize(12.5).TextColor(pal.faint)
+				}
+			})
+			return
+		}
+		ui.List(c.Key("acfun-fav-list"), &l.list, n, func(row int) {
+			if l.tab == 1 {
+				a.acfunMineArticleRow(c, d, l.articles[row], fmt.Sprintf("acfun-fav-article:%d", row))
+				return
+			}
+			a.acfunMineVideoRow(c, d, l.items[row], fmt.Sprintf("acfun-fav:%d", row))
+		}).Grow(1).Padding(4, 0, 12, 0)
+	})
+}
+
+// acfunMineVideoRow is one video in a 我的 list.
+func (a *app) acfunMineVideoRow(c *ui.Context, d *acfunApp, it acfun.Video, key string) {
+	b := ui.ButtonBase(c.Key(key)).FillWidth().Height(76).
+		Row().AlignItems(ui.Center).Gap(12).FocusRing(false).Label(tl(it.Title))
+	b.Children(func() {
+		cover := ui.Box(c).Width(112).Height(63).Radius(8).Clip().Background(pal.well)
+		cover.Children(func() {
+			if d.img != nil && it.Cover != "" {
+				if bmp := d.img.getSized(it.Cover, 224); bmp != nil {
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+				}
+			}
+			if it.Invalid {
+				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.55))
+				ui.Row(c).Absolute().Left(6).Top(6).Height(18).PaddingX(5).Radius(4).
+					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
+					ui.Text(c, tl("失效")).FontSize(10).FontWeight(700).TextColor(white).SingleLine()
+				})
+			}
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Text(c, tl(it.Title)).FontSize(13.5).FontWeight(600).
+				TextColor(onOff(it.Invalid, pal.faint, pal.text)).MaxLines(2)
+			if it.Invalid {
+				ui.Text(c, tl("视频已失效")).FontSize(11.5).TextColor(pal.faint).SingleLine()
+			} else if it.Author != "" {
+				ui.Text(c, tl(it.Author)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+			}
+		})
+	})
+	if b.Clicked() {
+		if it.Invalid {
+			a.toast = "视频已失效"
+			return
+		}
+		if it.BangumiID != "" {
+			a.acfunOpenTheaterLater(d, it)
+			return
+		}
+		a.acfunPlay(d, it)
+	}
+}
+
+// acfunMineArticleRow is one article in a 我的 list.
+func (a *app) acfunMineArticleRow(c *ui.Context, d *acfunApp, it acfun.Article, key string) {
+	b := ui.ButtonBase(c.Key(key)).FillWidth().Height(76).
+		Row().AlignItems(ui.Center).Gap(12).FocusRing(false).Label(tl(it.Title))
+	b.Children(func() {
+		cover := ui.Box(c).Width(112).Height(63).Radius(8).Clip().Background(pal.well)
+		cover.Children(func() {
+			if d.img != nil && it.Cover != "" {
+				if bmp := d.img.getSized(it.Cover, 224); bmp != nil {
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+				}
+			}
+			if it.Invalid {
+				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.55))
+				ui.Row(c).Absolute().Left(6).Top(6).Height(18).PaddingX(5).Radius(4).
+					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
+					ui.Text(c, tl("失效")).FontSize(10).FontWeight(700).TextColor(white).SingleLine()
+				})
+			}
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Text(c, tl(it.Title)).FontSize(13.5).FontWeight(600).
+				TextColor(onOff(it.Invalid, pal.faint, pal.text)).MaxLines(2)
+			if it.Invalid {
+				ui.Text(c, tl("文章已失效")).FontSize(11.5).TextColor(pal.faint).SingleLine()
+				return
+			}
+			meta := it.Author
+			if it.Views != "" {
+				if meta != "" {
+					meta += " · "
+				}
+				meta += it.Views
+			}
+			if meta != "" {
+				ui.Text(c, tl(meta)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+			}
+		})
+	})
+	if b.Clicked() {
+		if it.Invalid {
+			a.toast = "文章已失效"
+			return
+		}
+		a.acfunOpenArticleItem(d, it)
+	}
+}
+
+// acfunShowsView is 我的追剧: the account's followed 剧场 series.
+func (a *app) acfunShowsView(c *ui.Context, d *acfunApp) {
+	l := &d.shows
+	items := l.items
+	if !d.signedIn {
+		items = a.acfunShows
+	}
+	switch {
+	case d.signedIn && l.err != "" && len(items) == 0:
+		ui.Column(c.Key("acfun-shows-error")).Grow(1).Center().Gap(8).Children(func() {
+			ui.Text(c, tl(l.err)).FontSize(12.5).TextColor(pal.accent).MaxLines(2)
+			if ui.Button(c.Key("acfun-shows-retry"), tl("重试")).Clicked() {
+				a.acfunLoadShows(d)
+			}
+		})
+		return
+	case d.signedIn && !l.loaded && len(items) == 0:
+		ui.Column(c.Key("acfun-shows-loading")).Grow(1).Center().Children(func() {
+			ui.Text(c, tl("载入中…")).FontSize(12.5).TextColor(pal.faint)
+		})
+		return
+	case len(items) == 0:
+		ui.Column(c.Key("acfun-shows-empty")).Grow(1).Center().Children(func() {
+			ui.Text(c, tl("还没有追剧")).FontSize(12.5).TextColor(pal.faint)
+		})
+		return
+	}
+	ui.List(c.Key("acfun-shows-list"), &l.list, len(items), func(i int) {
+		t := items[i]
+		b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-show:%s", t.ID))).FillWidth().Height(76).
+			Row().AlignItems(ui.Center).Gap(12).FocusRing(false).Label(tl(t.Title))
+		b.Children(func() {
+			cover := ui.Box(c).Width(56).Height(75).Radius(8).Clip().Background(pal.well)
+			cover.Children(func() {
+				if d.img != nil && t.Cover != "" {
+					if bmp := d.img.getSized(t.Cover, 150); bmp != nil {
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+					}
+				}
+			})
+			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+				ui.Text(c, tl(t.Title)).FontSize(13.5).FontWeight(600).TextColor(pal.text).MaxLines(2)
+				sub := "已追剧"
+				if t.Status != "" {
+					sub = "更新至 " + t.Status
+				}
+				ui.Text(c, tl(sub)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+			})
+		})
+		if b.Clicked() {
+			a.acfunOpenTheater(d, t)
+		}
+	}).Grow(1).Padding(4, 24, 12, 24)
+}
+
+// acfunLikesView is 我的点赞: what the account liked in MyAcFun.
+func (a *app) acfunLikesView(c *ui.Context, d *acfunApp) {
+	nv, na := len(a.acfunLikeVideos), len(a.acfunLikeArticles)
+	ui.Column(c.Key("acfun-likes")).Fill().Children(func() {
+		ui.Row(c.Key("acfun-likes-tabs")).Height(38).Padding(0, 0, 2, 0).Gap(8).AlignItems(ui.Center).Children(func() {
+			for i, label := range []string{"视频", "文章"} {
+				count := nv
+				if i == 1 {
+					count = na
+				}
+				res := chip(c.Key(fmt.Sprintf("acfun-likes-tab:%d", i)), fmt.Sprintf("%s %d", tl(label), count), d.likedTab == i)
+				if res.Clicked() && d.likedTab != i {
+					d.likedTab = i
+					d.likedList = ui.ListState{}
+				}
+			}
+			ui.Box(c).Grow(1)
+			if d.likedSync.scanning {
+				ui.Text(c, tl(fmt.Sprintf("扫描中… %d/%d", d.likedSync.progress, d.likedSync.total))).
+					FontSize(11.5).TextColor(pal.faint).SingleLine()
+			} else if d.signedIn {
+				if ui.Button(c.Key("acfun-likes-scan"), tl("扫描历史点赞")).Clicked() {
+					a.acfunScanLikes(d)
+				}
+			}
+		})
+		n := nv
+		if d.likedTab == 1 {
+			n = na
+		}
+		if n == 0 {
+			ui.Column(c.Key("acfun-likes-empty")).Grow(1).Center().Children(func() {
+				if d.likedSync.scanning {
+					ui.Text(c, tl("扫描中…")).FontSize(12.5).TextColor(pal.faint)
+					return
+				}
+				if d.likedTab == 1 {
+					ui.Text(c, tl("还没有点赞的文章")).FontSize(12.5).TextColor(pal.faint)
+				} else {
+					ui.Text(c, tl("还没有点赞的视频")).FontSize(12.5).TextColor(pal.faint)
+				}
+			})
+			return
+		}
+		ui.List(c.Key("acfun-likes-list"), &d.likedList, n, func(row int) {
+			if d.likedTab == 1 {
+				a.acfunMineArticleRow(c, d, a.acfunLikeArticles[row], fmt.Sprintf("acfun-like-article:%d", row))
+				return
+			}
+			a.acfunMineVideoRow(c, d, a.acfunLikeVideos[row], fmt.Sprintf("acfun-like-video:%d", row))
+		}).Grow(1).Padding(4, 0, 12, 0)
+	})
+}
+
+// acfunNoticesView is 我的消息: the account's unread counts.
+func (a *app) acfunNoticesView(c *ui.Context, d *acfunApp) {
+	if !d.signedIn {
+		ui.Column(c.Key("acfun-notice-signin")).Grow(1).Center().Children(func() {
+			ui.Text(c, tl("登录后查看我的消息")).FontSize(12.5).TextColor(pal.faint)
+		})
+		return
+	}
+	l := &d.notices
+	ui.Column(c.Key("acfun-notices")).Fill().Children(func() {
+		ui.Row(c.Key("acfun-notice-tabs")).Height(40).Padding(0, 24, 2, 24).
+			Gap(8).AlignItems(ui.Center).Children(func() {
+			for i, label := range []string{"评论", "@我的", "赞", "通知"} {
+				if chip(c.Key(fmt.Sprintf("acfun-notice-tab:%d", i)), label, l.tab == i).Clicked() {
+					a.acfunSetNoticeTab(d, i)
+				}
+			}
+		})
+		switch {
+		case l.err != "" && len(l.items) == 0:
+			ui.Column(c.Key("acfun-notice-error")).Grow(1).Center().Gap(8).Children(func() {
+				ui.Text(c, tl(l.err)).FontSize(12.5).TextColor(pal.accent).MaxLines(2)
+				if ui.Button(c.Key("acfun-notice-retry"), tl("重试")).Clicked() {
+					a.acfunLoadNotices(d)
+				}
+			})
+		case !l.loaded:
+			ui.Column(c.Key("acfun-notice-loading")).Grow(1).Center().Children(func() {
+				ui.Text(c, tl("载入中…")).FontSize(12.5).TextColor(pal.faint)
+			})
+		case len(l.items) == 0:
+			ui.Column(c.Key("acfun-notice-empty")).Grow(1).Center().Children(func() {
+				ui.Text(c, tl("暂无消息")).FontSize(12.5).TextColor(pal.faint)
+			})
+		default:
+			ui.List(c.Key("acfun-notice-list"), &l.list, len(l.items), func(i int) {
+				a.acfunNoticeRow(c, d, l.items[i], i)
+			}).Grow(1).Padding(0, 24, 8, 24)
+		}
+	})
+}
+
+// acfunNoticeRow is one message: its sender, what it refers to, the text and,
+// for comments and mentions, a reply box that answers it in its thread.
+func (a *app) acfunNoticeRow(c *ui.Context, d *acfunApp, m acfun.Message, i int) {
+	l := &d.notices
+	ui.Column(c.Key(fmt.Sprintf("acfun-msg:%d", i))).FillWidth().Padding(10, 0, 10, 0).Gap(6).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if m.Avatar != "" || m.Name != "" {
+				av := ui.Box(c).Width(30).Height(30).Radius(15).Clip().Background(pal.well)
+				av.Children(func() {
+					if d.img != nil && m.Avatar != "" {
+						if bmp := d.img.getSized(m.Avatar, 60); bmp != nil {
+							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+						}
+					}
+				})
+			}
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					if m.Name != "" {
+						ui.Text(c, tl(m.Name)).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1)
+					}
+					if m.Time != "" {
+						ui.Text(c, tl(m.Time)).FontSize(11).TextColor(pal.faint).SingleLine()
+					}
+				})
+				if m.Intro != "" {
+					ui.Text(c, tl(m.Intro)).FontSize(11.5).TextColor(pal.muted).MaxLines(2)
+				}
+			})
+		})
+		if m.Title != "" && !strings.Contains(m.Intro, m.Title) {
+			ui.Text(c, tl(m.Title)).FontSize(13).FontWeight(600).TextColor(pal.strong).MaxLines(2)
+		}
+		if m.Text != "" {
+			ui.Text(c, tl(m.Text)).FontSize(12.5).TextColor(pal.text).MaxLines(6)
+		}
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if m.TargetID != "" {
+				if ui.Button(c.Key(fmt.Sprintf("acfun-msg-open:%d", i)), tl("查看原帖")).Clicked() {
+					if m.TargetKind == 3 {
+						a.acfunOpenArticleItem(d, acfun.Article{ID: m.TargetID, Title: m.Title})
+					} else {
+						a.acfunPlay(d, acfun.Video{ID: m.TargetID, Title: m.Title})
+					}
+				}
+			}
+			if m.CommentID > 0 && m.TargetID != "" {
+				label := "回复"
+				if l.replyCommentID == m.CommentID {
+					label = "收起回复"
+				}
+				if ui.Button(c.Key(fmt.Sprintf("acfun-msg-reply:%d", i)), tl(label)).Clicked() {
+					if l.replyCommentID == m.CommentID {
+						l.replyCommentID, l.draft = 0, ""
+					} else {
+						l.replyCommentID, l.draft = m.CommentID, ""
+					}
+				}
+			}
+		})
+		if l.replyCommentID == m.CommentID && m.CommentID > 0 {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				in := ui.TextInputBase(c.Key("acfun-msg-reply-input"), &l.draft).Grow(1).Height(32).
+					Placeholder(tl("回复 @" + m.Name)).FontSize(12.5)
+				if in.Submitted() {
+					a.acfunSendNoticeReply(d, m)
+				}
+				label := "发送"
+				if l.sending {
+					label = "发送中…"
+				}
+				if ui.Button(c.Key("acfun-msg-send"), tl(label)).Clicked() && !l.sending {
+					in.Focus()
+					a.acfunSendNoticeReply(d, m)
+				}
+			})
+		}
+		ui.Box(c).Height(1).Background(pal.hairline)
+	})
+}
+
+// acfunFeedView is 动态: the followed UPs' newest videos, articles and moments.
+func (a *app) acfunFeedView(c *ui.Context, d *acfunApp) {
+	a.acfunEnsureEmotions(d)
+	if !d.signedIn {
+		ui.Column(c.Key("acfun-feed-signin")).Grow(1).Center().Children(func() {
+			ui.Text(c, tl("登录后查看关注动态")).FontSize(12.5).TextColor(pal.faint)
+		})
+		return
+	}
+	l := &d.follow
+	n := len(l.items)
+	rooms := d.followLive.items
+	// The followed hosts' live rooms sit above the feed, header included.
+	offset := 0
+	if len(rooms) > 0 {
+		offset = len(rooms) + 1
+	}
+	total := offset + n
+	l.list.KeepOffset = true
+	l.list.Key = func(row int) any {
+		if row == total {
+			return "foot"
+		}
+		if row < offset {
+			return fmt.Sprintf("live:%d", row)
+		}
+		return row - offset
+	}
+	ui.List(c.Key("acfun-feed-list"), &l.list, total+1, func(row int) {
+		if row < offset {
+			if row == 0 {
+				ui.Row(c.Key("acfun-feed-live-head")).Height(34).Padding(6, 0, 2, 0).
+					Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, tl("关注直播")).FontSize(12.5).FontWeight(700).TextColor(pal.accent).SingleLine()
+					ui.Text(c, tl(fmt.Sprintf("%d 个直播间", len(rooms)))).FontSize(11.5).TextColor(pal.faint).SingleLine()
+				})
+				return
+			}
+			a.acfunFeedLiveRow(c, d, rooms[row-1], row-1)
+			return
+		}
+		idx := row - offset
+		if idx < n && row >= offset && idx >= n-3 && l.cursor != "" && !l.loading && l.err == "" && n > 0 {
+			a.acfunLoadFeedPage(d, l.cursor)
+		}
+		if idx == n {
+			ui.Column(c.Key("acfun-feed-foot")).Padding(20, 0, 28, 0).AlignItems(ui.Center).Gap(8).Children(func() {
+				text := ""
+				switch {
+				case l.err != "":
+					text = l.err
+				case l.loading:
+					text = "载入中…"
+				case l.loaded && n == 0:
+					text = "暂无动态"
+				case l.loaded && l.cursor == "":
+					text = "没有更多了"
+				}
+				if text != "" {
+					ui.Text(c, tl(text)).FontSize(12.5).TextColor(onOff(l.err != "", pal.accent, pal.faint)).MaxLines(2)
+				}
+				if l.err != "" {
+					if ui.Button(c.Key("acfun-feed-retry"), tl("重试")).Clicked() {
+						a.acfunLoadFeedPage(d, "")
+					}
+				}
+			})
+			return
+		}
+		a.acfunFeedCard(c, d, l.items[idx], idx)
+	}).Grow(1).Padding(4, 24, 12, 24)
+}
+
+// acfunFeedLiveRow is one followed host's live room at the top of 动态.
+func (a *app) acfunFeedLiveRow(c *ui.Context, d *acfunApp, r acfun.LiveRoom, i int) {
+	b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-feed-live:%s", r.ID))).FillWidth().Height(62).
+		Row().AlignItems(ui.Center).Gap(10).FocusRing(false).Label(tl(r.Title))
+	b.Children(func() {
+		cover := ui.Box(c).Width(92).Height(52).Radius(7).Clip().Background(pal.well)
+		cover.Children(func() {
+			if d.img != nil && r.Cover != "" {
+				if bmp := d.img.getSized(r.Cover, 184); bmp != nil {
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+				}
+			}
+			ui.Row(c).Absolute().Left(4).Top(4).Height(17).PaddingX(4).Radius(4).
+				AlignItems(ui.Center).Background(pal.accent).Children(func() {
+				ui.Text(c, tl("直播中")).FontSize(9.5).FontWeight(700).TextColor(white).SingleLine()
+			})
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+			ui.Text(c, tl(r.Title)).FontSize(13).FontWeight(600).TextColor(pal.text).SingleLine()
+			meta := r.User
+			if r.Online != "" {
+				if meta != "" {
+					meta += " · "
+				}
+				meta += r.Online + " 在看"
+			}
+			if meta != "" {
+				ui.Text(c, tl(meta)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+			}
+		})
+	})
+	if b.Clicked() {
+		a.acfunPlayLive(d, r)
+	}
+}
+
+// acfunFeedCard is one 动态 post with its author above it.
+func (a *app) acfunFeedCard(c *ui.Context, d *acfunApp, it acfun.UserDynamic, i int) {
+	ui.Column(c.Key(fmt.Sprintf("acfun-feed-card:%d", i))).FillWidth().Padding(10, 0, 10, 0).Gap(6).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if it.UserName != "" {
+				b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-feed-author:%d", i))).Height(24).PaddingX(4).
+					Radius(12).FocusRing(false).Label(tl(it.UserName))
+				if b.Hovered() {
+					b.Background(pal.hover)
+				}
+				b.Children(func() {
+					av := ui.Box(c).Width(20).Height(20).Radius(10).Clip().Background(pal.well)
+					av.Children(func() {
+						if d.img != nil && it.Avatar != "" {
+							if bmp := d.img.getSized(it.Avatar, 40); bmp != nil {
+								ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+							}
+						}
+					})
+					ui.Text(c, tl(it.UserName)).FontSize(11.5).FontWeight(600).TextColor(pal.muted).SingleLine()
+				})
+				if b.Clicked() {
+					a.acfunOpenUser(d, acfunAuthor{ID: it.UserID, Name: it.UserName, Avatar: it.Avatar})
+				}
+			}
+			ui.Box(c).Grow(1)
+			if it.Time != "" {
+				ui.Text(c, tl(it.Time)).FontSize(11).TextColor(pal.faint).SingleLine()
+			}
+		})
+		switch it.Kind {
+		case 2:
+			b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-feed-video:%d", i))).FillWidth().Height(78).
+				Row().AlignItems(ui.Center).Gap(12).FocusRing(false).Label(tl(it.Title))
+			b.Children(func() {
+				cover := ui.Box(c).Width(120).Height(68).Radius(8).Clip().Background(pal.well)
+				cover.Children(func() {
+					if d.img != nil && it.Cover != "" {
+						if bmp := d.img.getSized(it.Cover, thumbEdge); bmp != nil {
+							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+						}
+					}
+					if it.Duration > 0 {
+						ui.Row(c).Absolute().Right(6).Bottom(6).Height(20).PaddingX(6).Radius(5).
+							AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
+							ui.Text(c, tl(clockShort(it.Duration))).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
+						})
+					}
+				})
+				ui.Column(c).Grow(1).Gap(6).Children(func() {
+					ui.Text(c, tl(it.Title)).FontSize(13.5).FontWeight(600).TextColor(pal.text).MaxLines(2)
+					if it.Text != "" {
+						a.acfunRichText(c, d, it.Text, 12, 2)
+					}
+				})
+			})
+			if b.Clicked() {
+				a.acfunPlay(d, acfun.Video{ID: it.ID, Title: it.Title, Cover: it.Cover, Author: it.UserName, Duration: it.Duration})
+			}
+		case 3:
+			a.acfunDynArticle(c, d, it, i)
+		default:
+			a.acfunDynMoment(c, d, it, i)
+		}
+		ui.Box(c).Height(1).Background(pal.hairline)
+	})
+}
+
+// acfunHistoryRow is one 观看历史 entry.
+func (a *app) acfunHistoryRow(c *ui.Context, d *acfunApp, h acfun.HistoryItem, i int) {
+	b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-history:%d", i))).FillWidth().Height(76).
+		Row().AlignItems(ui.Center).Gap(12).FocusRing(false).Label(tl(h.Title))
+	b.Children(func() {
+		cover := ui.Box(c).Width(112).Height(63).Radius(8).Clip().Background(pal.well)
+		cover.Children(func() {
+			if d.img != nil && h.Cover != "" {
+				if bmp := d.img.getSized(h.Cover, 224); bmp != nil {
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+				}
+			}
+			if h.Played > 0 {
+				ui.Row(c).Absolute().Right(4).Bottom(4).Height(16).PaddingX(4).Radius(4).
+					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.66)).Children(func() {
+					ui.Text(c, tl(biliClock(time.Duration(h.Played)*time.Second))).FontSize(10).TextColor(white).SingleLine()
+				})
+			}
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Text(c, tl(h.Title)).FontSize(13.5).FontWeight(600).TextColor(pal.text).MaxLines(2)
+			meta := acfunHistoryKind(h.Kind)
+			if h.Episode != "" {
+				meta += " · " + h.Episode
+			}
+			if h.Played > 0 {
+				meta += " · " + fmt.Sprintf("看到 %s", biliClock(time.Duration(h.Played)*time.Second))
+			}
+			if h.Browsed > 0 {
+				meta += " · " + time.UnixMilli(h.Browsed).Format("2006-01-02")
+			}
+			ui.Text(c, tl(meta)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+		})
+	})
+	if b.Clicked() {
+		a.acfunOpenHistoryItem(d, h)
+	}
+}
+
+// acfunHistoryKind is a 观看历史 row's 视频 / 剧场 / 文章 tag.
+func acfunHistoryKind(kind int) string {
+	switch kind {
+	case 1:
+		return "剧场"
+	case 3:
+		return "文章"
+	default:
+		return "视频"
+	}
+}
+
 // acfunArticleRow is one article of the 文章 channel feed.
 func (a *app) acfunArticleRow(c *ui.Context, d *acfunApp, it acfun.Article, i int) {
 	b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-article:%d", i))).FillWidth().Row().
@@ -421,7 +1479,20 @@ func (a *app) acfunArticleRow(c *ui.Context, d *acfunApp, it acfun.Article, i in
 	}
 }
 
-func (a *app) acfunGrid(c *ui.Context, d *acfunApp, l *acfunList, more, retry func(), pageNav func(int)) {
+// acfunGridOpts customises acfunGrid for a filtered list: the scroll key, the
+// footer's empty message and an optional button that loads more videos.
+type acfunGridOpts struct {
+	key       string
+	emptyText string
+	loadText  string
+	onMore    func() // the footer button's loader; other than more's auto cap
+}
+
+func (a *app) acfunGrid(c *ui.Context, d *acfunApp, l *acfunList, more, retry func(), pageNav func(int), opts ...acfunGridOpts) {
+	var opt acfunGridOpts
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
 	w, _ := c.Size()
 	inner := max(320, w-contentLeft-24-barGutter-16)
 	cols := max(2, int((inner+16)/(240+16)))
@@ -432,6 +1503,8 @@ func (a *app) acfunGrid(c *ui.Context, d *acfunApp, l *acfunList, more, retry fu
 	totalRows := nRows + 1
 	gridKey := "rank"
 	switch {
+	case opt.key != "":
+		gridKey = opt.key
 	case d.searching:
 		gridKey = "search:" + d.searchQuery
 	case d.user != nil:
@@ -458,6 +1531,8 @@ func (a *app) acfunGrid(c *ui.Context, d *acfunApp, l *acfunList, more, retry fu
 					text = l.err
 				case l.loading:
 					text = "载入中…"
+				case l.loaded && len(l.items) == 0 && opt.emptyText != "":
+					text = opt.emptyText
 				case l.loaded && len(l.items) == 0 && d.user != nil:
 					text = "TA 还没有视频"
 				case l.loaded && len(l.items) == 0 && d.section == 2:
@@ -473,6 +1548,15 @@ func (a *app) acfunGrid(c *ui.Context, d *acfunApp, l *acfunList, more, retry fu
 				if l.err != "" {
 					if ui.Button(c.Key("acfun-grid-retry"), tl("重试")).Clicked() {
 						retry()
+					}
+				}
+				if opt.loadText != "" && l.hasMore && !l.loading {
+					if ui.Button(c.Key("acfun-grid-more"), tl(opt.loadText)).Clicked() {
+						if opt.onMore != nil {
+							opt.onMore()
+						} else {
+							more()
+						}
 					}
 				}
 				if pageNav != nil {
@@ -817,6 +1901,13 @@ func (a *app) acfunTheaterDetail(c *ui.Context, d *acfunApp) {
 	w, _ := c.Size()
 	inner := max(320, w-contentLeft-24-barGutter-16)
 	perRow := max(4, int(inner/86))
+	followed := false
+	for _, t := range a.acfunShows {
+		if t.ID == s.id {
+			followed = true
+			break
+		}
+	}
 	ui.Column(c.Key("acfun-series")).Fill().Children(func() {
 		ui.Row(c.Key("acfun-series-head")).Padding(18, 24, 12, 24).Gap(16).AlignItems(ui.Start).Children(func() {
 			cover := ui.Box(c.Key("acfun-series-cover")).Width(112).Height(149).Radius(10).Clip().Background(pal.well)
@@ -831,6 +1922,9 @@ func (a *app) acfunTheaterDetail(c *ui.Context, d *acfunApp) {
 				ui.Text(c, tl(s.title)).FontSize(19).FontWeight(700).TextColor(pal.strong).MaxLines(2)
 				if s.loaded {
 					ui.Text(c, tl(fmt.Sprintf("共 %d 集", len(s.episodes)))).FontSize(12).TextColor(pal.faint).SingleLine()
+				}
+				if ui.Button(c.Key("acfun-series-follow"), tl(onOff(followed, "已追剧", "追剧"))).Clicked() {
+					a.acfunToggleShow(d)
 				}
 				if s.intro != "" {
 					ui.Text(c, tl(s.intro)).FontSize(12.5).TextColor(pal.muted).MaxLines(5)
@@ -917,6 +2011,9 @@ func (a *app) acfunUserView(c *ui.Context, d *acfunApp) {
 			})
 			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 				ui.Text(c, tl(u.name)).FontSize(18).FontWeight(700).TextColor(pal.strong).SingleLine()
+				if u.id != "" {
+					ui.Text(c, tl("ID "+u.id)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+				}
 				stats := ""
 				if u.followingCount != "" {
 					stats = "关注 " + u.followingCount
@@ -985,8 +2082,56 @@ func (a *app) acfunUserView(c *ui.Context, d *acfunApp) {
 		case 3:
 			a.acfunUserFollows(c, d, u, true)
 		default:
+			if u.search != "" {
+				a.acfunUserSearchGrid(c, d, u)
+				return
+			}
 			a.acfunGrid(c, d, &u.list, func() { a.acfunLoadUserVideos(d, u.list.page+1) }, func() { a.acfunLoadUserVideos(d, 1) }, nil)
 		}
+	})
+}
+
+// acfunUserSearchGrid shows the UP's videos whose titles match the keyword
+// typed in the top bar, loading further pages as the list is scrolled.
+func (a *app) acfunUserSearchGrid(c *ui.Context, d *acfunApp, u *acfunUserPage) {
+	q := strings.ToLower(strings.TrimSpace(u.search))
+	var items []acfun.Video
+	for _, v := range u.list.items {
+		if strings.Contains(strings.ToLower(v.Title), q) {
+			items = append(items, v)
+		}
+	}
+	ui.Column(c.Key("acfun-user-search")).Fill().Children(func() {
+		ui.Row(c.Key("acfun-user-search-head")).Height(38).Padding(0, 24, 4, 24).
+			Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, tl(fmt.Sprintf("在 TA 的投稿中搜索「%s」", u.search))).FontSize(12.5).
+				TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0)
+			ui.Text(c, tl(fmt.Sprintf("%d 个结果", len(items)))).FontSize(12).TextColor(pal.faint).SingleLine()
+			ui.Box(c).Grow(1)
+			if ui.Button(c.Key("acfun-user-search-clear"), tl("清除搜索")).Clicked() {
+				u.search = ""
+				u.searchList = acfunList{}
+			}
+		})
+		sl := &u.searchList
+		sl.items = items
+		sl.page = u.list.page
+		sl.hasMore = u.list.hasMore
+		sl.loading = u.list.loading
+		sl.loaded = u.list.loaded
+		sl.err = u.list.err
+		// Load a few pages on its own so matches beyond the first page show
+		// up; the footer button goes on past that cap.
+		autoMore := func() {
+			if u.list.page < 5 {
+				a.acfunLoadUserVideos(d, u.list.page+1)
+			}
+		}
+		more := func() { a.acfunLoadUserVideos(d, u.list.page+1) }
+		a.acfunGrid(c, d, sl, autoMore,
+			func() { a.acfunLoadUserVideos(d, 1) }, nil,
+			acfunGridOpts{key: "user-search:" + u.id + ":" + q, emptyText: "没有找到相关投稿",
+				loadText: "继续加载该UP主的投稿", onMore: more})
 	})
 }
 
@@ -1392,9 +2537,9 @@ func (a *app) acfunArticleActions(c *ui.Context, d *acfunApp, ar *acfunArticle) 
 			b := ui.ButtonBase(c.Key(key)).Grow(1).Basis(0).Height(32).Radius(8).Center().FocusRing(false).Label(tl(label))
 			b.Background(onOff(on, pal.accent.Alpha(0.12), pal.well)).Children(func() {
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, icon).Size(14, 14).TextColor(onOff(on, pal.accent, pal.muted))
+					ui.Icon(c, icon).Size(14, 14).TextColor(onOff(on, pal.accent, pal.text))
 					if count > 0 {
-						ui.Text(c, tl(biliCount(count))).FontSize(11.5).TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
+						ui.Text(c, tl(biliCount(count))).FontSize(11.5).TextColor(onOff(on, pal.accent, pal.text)).SingleLine()
 					}
 				})
 			})
@@ -2016,10 +3161,30 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 						if n := dp.stats.bananas; n > 0 {
 							bananas = biliCount(n)
 						}
-						action("acfun-ctrl-like", iconHeart, likes, pal.accent, dp.liked, func() { a.acfunToggleLike(d) })
-						action("acfun-ctrl-fav", iconStar, favs, pal.accent, dp.collected, func() { a.acfunToggleFavorite(d) })
 						if !dp.live {
-							action("acfun-ctrl-banana", iconBanana, bananas, pal.accent, dp.bananaed, func() { a.acfunThrowBanana(d) })
+							action("acfun-ctrl-like", iconHeart, likes, onOff(dp.liked, pal.accent, white), dp.liked, func() { a.acfunToggleLike(d) })
+							if dp.bangumiID != "" {
+								followed := false
+								for _, t := range a.acfunShows {
+									if t.ID == dp.bangumiID {
+										followed = true
+										break
+									}
+								}
+								action("acfun-ctrl-follow", iconStar, onOff(followed, "已追剧", "追剧"),
+									onOff(followed, pal.accent, white), followed, func() { a.acfunToggleShow(d) })
+							} else {
+								action("acfun-ctrl-fav", iconStar, favs, onOff(dp.collected, pal.accent, white), dp.collected, func() { a.acfunToggleFavorite(d) })
+							}
+							action("acfun-ctrl-banana", iconBanana, bananas, onOff(dp.bananaed, pal.accent, white), dp.bananaed, func() { a.acfunThrowBanana(d) })
+							inLater := false
+							for _, v := range a.acfunLater {
+								if v.ID == dp.video.ID {
+									inLater = true
+									break
+								}
+							}
+							action("acfun-ctrl-later", onOff(inLater, iconLaterOn, iconLater), "", white, inLater, func() { a.acfunToggleLater(d) })
 						}
 						action("acfun-ctrl-share", iconShare, "", white, false, func() { a.acfunShare(d) })
 						clock := biliClock(at) + " / " + biliClock(dur)

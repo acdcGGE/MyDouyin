@@ -8,11 +8,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"douyin/internal/acfun"
 	"douyin/internal/aisub"
 	"douyin/internal/dy"
 	"douyin/internal/yt"
@@ -85,6 +87,19 @@ type settings struct {
 	AISub          *aisub.Config `json:"aiSub,omitempty"`          // AI 实时字幕用户自填接口配置
 	AISubAuto      bool          `json:"aiSubAuto,omitempty"`      // 无自带字幕时自动启用 AI 字幕
 	Lang           string        `json:"lang,omitempty"`           // 界面语言: "" for Chinese, "en" for English (#228)
+
+	// AcfunLater is MyAcFun's 稍后再看, newest first.
+	AcfunLater []acfun.Video `json:"acfunLater,omitempty"`
+	// AcfunShows is MyAcFun's 追剧, newest first.
+	AcfunShows []acfun.Theater `json:"acfunShows,omitempty"`
+	// AcfunLikeVideos and AcfunLikeArticles are MyAcFun's 我的点赞.
+	AcfunLikeVideos   []acfun.Video   `json:"acfunLikeVideos,omitempty"`
+	AcfunLikeArticles []acfun.Article `json:"acfunLikeArticles,omitempty"`
+	// AcfunHistory is 观看历史 for what was played in MyAcFun; AcFun's own
+	// history only records browser playback, so the app keeps its own too.
+	AcfunHistory []acfun.HistoryItem `json:"acfunHistory,omitempty"`
+	// AcfunLikeScanAt is when 我的点赞 last scanned for outside likes, Unix ms.
+	AcfunLikeScanAt int64 `json:"acfunLikeScanAt,omitempty"`
 
 	// KeyBindings are the shortcuts bound to other keys than their defaults,
 	// by keyAction id, as "speedUp": "Shift+Period"; "" for none.
@@ -182,6 +197,14 @@ func (s settings) equal(other settings) bool {
 		eqAISub(s.AISub, other.AISub) &&
 		s.AISubAuto == other.AISubAuto &&
 		s.Lang == other.Lang &&
+		slices.Equal(s.AcfunLater, other.AcfunLater) &&
+		slices.Equal(s.AcfunShows, other.AcfunShows) &&
+		slices.Equal(s.AcfunLikeVideos, other.AcfunLikeVideos) &&
+		slices.EqualFunc(s.AcfunLikeArticles, other.AcfunLikeArticles, func(x, y acfun.Article) bool {
+			return reflect.DeepEqual(x, y)
+		}) &&
+		slices.Equal(s.AcfunHistory, other.AcfunHistory) &&
+		s.AcfunLikeScanAt == other.AcfunLikeScanAt &&
 		maps.Equal(s.KeyBindings, other.KeyBindings)
 }
 
@@ -279,6 +302,12 @@ func (a *app) loadSettings(file string) {
 		a.ytQuality = s.YTQuality
 	}
 	a.ytTheater = s.YTTheater
+	a.acfunLater = s.AcfunLater
+	a.acfunShows = s.AcfunShows
+	a.acfunLikeVideos = s.AcfunLikeVideos
+	a.acfunLikeArticles = s.AcfunLikeArticles
+	a.acfunHistory = s.AcfunHistory
+	a.acfunLikeScanAt = s.AcfunLikeScanAt
 	if s.AISub != nil {
 		a.aiSub.cfg = s.AISub.Normalized()
 	} else {
@@ -327,68 +356,74 @@ func (a *app) current() settings {
 	}
 	modeOrder, hiddenModes := a.modes.names()
 	return settings{
-		AutoNext:       a.autoNext,
-		ReverseNext:    a.reverseNext,
-		FollowLatest:   a.followLatest,
-		SkipLive:       a.skipLive,
-		SkipAds:        a.skipAds,
-		LoudnessNorm:   a.loudnessNorm,
-		Danmaku:        !a.dmOff,
-		DanmakuSpeed:   dm.Speed,
-		DanmakuSize:    dm.Size,
-		DanmakuWeight:  dm.Weight,
-		DanmakuStroke:  dm.Stroke,
-		DanmakuOpacity: dm.Opacity,
-		DanmakuArea:    dm.Area,
-		DanmakuMerge:   dmMerge,
-		DanmakuBlock:   a.dmBlock,
-		Quality:        a.quality,
-		LiveQuality:    a.liveQuality,
-		Volume:         a.volume,
-		PlaybackSpeed:  a.playSpeed(),
-		ModeSpeeds:     a.modeSpeeds(),
-		SpeedStep:      a.playSpeedStep(),
-		Muted:          a.muted,
-		AutoUpdate:     a.upd.auto,
-		Theme:          a.orbit.theme,
-		Mode:           a.mode.String(),
-		StartPage:      a.launchPage,
-		ModeOrder:      modeOrder,
-		HiddenModes:    hiddenModes,
-		EdgeDockOff:    a.dockOff,
-		HGDirect:       &hgDirect,
-		HGSignerURL:    strings.TrimSpace(a.hgSignerURL),
-		HGSignerToken:  strings.TrimSpace(a.hgSignerToken),
-		HGFeedScope:    a.hgFeedScope,
-		HGFeedEpisodes: a.hgFeedEpisodes,
-		HGNextSeason:   nextSeason,
-		HGSourceReader: a.hgSourceReader,
-		HGDenseGrid:    a.hgDenseGrid,
-		ExtPlayer:      a.ext.id,
-		ExtPlayerPath:  a.ext.path,
-		ExtPlayerArgs:  a.ext.args,
-		ProxyURL:       a.proxyURL,
-		TikTokRegion:   region,
-		Subtitles:      subs,
-		SubTranslate:   subTr,
-		SubtitleSize:   a.subSize,
-		SeeThrough:     a.seeThrough,
-		CloseToTray:    a.closeToTray,
-		BlurAction:     a.blurAction,
-		KeepOverlays:   a.keepOverlay,
-		ClearScreen:    a.clear,
-		CommentsBelow:  a.commentsBelow,
-		CommentsHeight: a.commentsH,
-		CommentsWidth:  a.commentsW,
-		DockLabels:     a.dockLabels,
-		Companion:      a.comp.on,
-		UIScale:        onOff(a.uiScale == 1, 0, a.uiScale),
-		YTQuality:      a.ytQuality,
-		YTTheater:      a.ytTheater,
-		AISub:          aiSubCfg,
-		AISubAuto:      a.aiSub.autoEnable,
-		Lang:           uiLang(),
-		KeyBindings:    a.keyOverrides,
+		AutoNext:          a.autoNext,
+		ReverseNext:       a.reverseNext,
+		FollowLatest:      a.followLatest,
+		SkipLive:          a.skipLive,
+		SkipAds:           a.skipAds,
+		LoudnessNorm:      a.loudnessNorm,
+		Danmaku:           !a.dmOff,
+		DanmakuSpeed:      dm.Speed,
+		DanmakuSize:       dm.Size,
+		DanmakuWeight:     dm.Weight,
+		DanmakuStroke:     dm.Stroke,
+		DanmakuOpacity:    dm.Opacity,
+		DanmakuArea:       dm.Area,
+		DanmakuMerge:      dmMerge,
+		DanmakuBlock:      a.dmBlock,
+		Quality:           a.quality,
+		LiveQuality:       a.liveQuality,
+		Volume:            a.volume,
+		PlaybackSpeed:     a.playSpeed(),
+		ModeSpeeds:        a.modeSpeeds(),
+		SpeedStep:         a.playSpeedStep(),
+		Muted:             a.muted,
+		AutoUpdate:        a.upd.auto,
+		Theme:             a.orbit.theme,
+		Mode:              a.mode.String(),
+		StartPage:         a.launchPage,
+		ModeOrder:         modeOrder,
+		HiddenModes:       hiddenModes,
+		EdgeDockOff:       a.dockOff,
+		HGDirect:          &hgDirect,
+		HGSignerURL:       strings.TrimSpace(a.hgSignerURL),
+		HGSignerToken:     strings.TrimSpace(a.hgSignerToken),
+		HGFeedScope:       a.hgFeedScope,
+		HGFeedEpisodes:    a.hgFeedEpisodes,
+		HGNextSeason:      nextSeason,
+		HGSourceReader:    a.hgSourceReader,
+		HGDenseGrid:       a.hgDenseGrid,
+		ExtPlayer:         a.ext.id,
+		ExtPlayerPath:     a.ext.path,
+		ExtPlayerArgs:     a.ext.args,
+		ProxyURL:          a.proxyURL,
+		TikTokRegion:      region,
+		Subtitles:         subs,
+		SubTranslate:      subTr,
+		SubtitleSize:      a.subSize,
+		SeeThrough:        a.seeThrough,
+		CloseToTray:       a.closeToTray,
+		BlurAction:        a.blurAction,
+		KeepOverlays:      a.keepOverlay,
+		ClearScreen:       a.clear,
+		CommentsBelow:     a.commentsBelow,
+		CommentsHeight:    a.commentsH,
+		CommentsWidth:     a.commentsW,
+		DockLabels:        a.dockLabels,
+		Companion:         a.comp.on,
+		UIScale:           onOff(a.uiScale == 1, 0, a.uiScale),
+		AcfunLater:        a.acfunLater,
+		AcfunShows:        a.acfunShows,
+		AcfunLikeVideos:   a.acfunLikeVideos,
+		AcfunLikeArticles: a.acfunLikeArticles,
+		AcfunHistory:      a.acfunHistory,
+		AcfunLikeScanAt:   a.acfunLikeScanAt,
+		YTQuality:         a.ytQuality,
+		YTTheater:         a.ytTheater,
+		AISub:             aiSubCfg,
+		AISubAuto:         a.aiSub.autoEnable,
+		Lang:              uiLang(),
+		KeyBindings:       a.keyOverrides,
 	}
 }
 
