@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,29 +23,37 @@ import (
 // acfunApp is the state of the MyAcFun mode: the rank feed, search results and
 // the single video open in the built-in player.
 type acfunApp struct {
-	img         *images
-	svc         acfun.Service
-	searchBox   ui.Handle
-	focusSearch bool
-	section     int
-	tab         int
-	channel     string
-	subChannel  string
-	channels    []acfun.Channel
-	chLoad      bool
-	chLoading   bool
-	feed        acfunList
-	search      acfunList
-	monkey      acfunList
-	live        acfunLive
-	theater     acfunTheater
-	series      *acfunTheaterSeries
-	searching   bool
-	searchQuery string
-	player      *acfunPlayer
-	related     acfunList
-	railTab     int
-	user        *acfunUserPage
+	img            *images
+	svc            acfun.Service
+	searchBox      ui.Handle
+	focusSearch    bool
+	section        int
+	tab            int
+	channel        string
+	subChannel     string
+	channels       []acfun.Channel
+	chLoad         bool
+	chLoading      bool
+	feed           acfunList
+	search         acfunList
+	monkey         acfunList
+	live           acfunLive
+	theater        acfunTheater
+	series         *acfunTheaterSeries
+	searching      bool
+	searchQuery    string
+	searchTab      int // 0 视频, 1 文章
+	searchArticles acfunArticleList
+	player         *acfunPlayer
+	related        acfunList
+	railTab        int
+	user           *acfunUserPage
+	article        *acfunArticle
+	articles       acfunArticleList
+	commentReplies map[int64]*acfunCommentReplies
+	durCache       map[string]time.Duration
+	emo            map[string]string
+	emoLoading     bool
 
 	cookiesLoaded  bool
 	signedIn       bool
@@ -130,6 +140,9 @@ type acfunPlayer struct {
 	// stats is the video's date and counters shown under its title.
 	stats  acfunStats
 	online string // a live room's viewers, as the list rendered them
+	// desc and tags are the page's 简介 and 标签, shown over the picture.
+	desc string
+	tags []string
 
 	// liked, collected and bananaed are the signed-in user's state; the busy
 	// flags keep one action from firing twice before it returns.
@@ -203,26 +216,26 @@ type acfunStats struct {
 type acfunLiveChatKind int
 
 const (
-	acfunLiveChatDanmaku   acfunLiveChatKind = iota // regular comment/弹幕
-	acfunLiveChatLike                                // 点赞 ❤️
-	acfunLiveChatEnter                               // 进入直播间
-	acfunLiveChatFollow                              // 关注主播
-	acfunLiveChatGift                                // 礼物 🎁
-	acfunLiveChatJoinClub                            // 加入守护团
-	acfunLiveChatShare                               // 分享直播间
+	acfunLiveChatDanmaku  acfunLiveChatKind = iota // regular comment/弹幕
+	acfunLiveChatLike                              // 点赞 ❤️
+	acfunLiveChatEnter                             // 进入直播间
+	acfunLiveChatFollow                            // 关注主播
+	acfunLiveChatGift                              // 礼物 🎁
+	acfunLiveChatJoinClub                          // 加入守护团
+	acfunLiveChatShare                             // 分享直播间
 )
 
 type acfunLiveChat struct {
-	Kind          acfunLiveChatKind
-	User          string
-	Text          string
+	Kind acfunLiveChatKind
+	User string
+	Text string
 	// Decoration fields — come from acfundanmu.UserInfo.
-	MedalClub     string // e.g. "ACER", "布狸"; empty if no medal
-	MedalLevel    int    // e.g. 17 → web shows tag "⑰"
-	Manager       bool   // true if the sender is a room manager
+	MedalClub  string // e.g. "ACER", "布狸"; empty if no medal
+	MedalLevel int    // e.g. 17 → web shows tag "⑰"
+	Manager    bool   // true if the sender is a room manager
 	// Gift-only fields.
-	GiftName      string
-	GiftCount     int
+	GiftName  string
+	GiftCount int
 }
 
 // acfunLiveSide is the live rail's profile, viewers, ranks and gifts.
@@ -248,9 +261,9 @@ type acfunLiveUser struct {
 	ID, Name, Avatar, Note string
 	// Medal decoration — populated by GetMedalRankList (ClubName/Level)
 	// and by WatchingUser.UserInfo.Medal for live viewers.
-	MedalClub   string
-	MedalLevel  int
-	Friendship  int // 亲密度 — for guards tab only
+	MedalClub  string
+	MedalLevel int
+	Friendship int // 亲密度 — for guards tab only
 }
 
 // acfunLiveGift is one gift the room offers.
@@ -278,6 +291,20 @@ type acfunComments struct {
 	err     string
 	gen     int
 	list    ui.ListState
+	// sourceID/sourceType are what a comment's replies are fetched with.
+	sourceID, sourceType string
+}
+
+// acfunCommentReplies is one root comment's expanded reply list.
+type acfunCommentReplies struct {
+	items   []acfun.Comment
+	page    int
+	hasMore bool
+	loading bool
+	loaded  bool
+	open    bool
+	err     string
+	gen     int
 }
 
 type acfunDanmaku struct {
@@ -301,6 +328,102 @@ type acfunUserPage struct {
 	bio            string
 	following      bool
 	list           acfunList
+	tab            int // 0 视频, 1 动态, 2 关注, 3 粉丝
+	dyn            acfunDynamics
+	followingList  acfunUserList
+	fansList       acfunUserList
+}
+
+// acfunArticle is one 文章 opened from the 文章 channel or a UP's 动态,
+// rendered in the app with an author/action/comment rail.
+type acfunArticle struct {
+	id      string
+	title   string
+	author  string
+	time    string
+	channel string
+	blocks  []acfunArticleBlock
+	images  []string
+	loading bool
+	err     string
+	list    ui.ListState
+
+	authorID      string
+	authorAvatar  string
+	authorFans    string
+	authorFollows string
+	authorPosts   string
+	authorFollow  bool
+	views         string
+	commentCount  string
+	likes         int64
+	stows         int64
+	bananas       int64
+	liked         bool
+	favorited     bool
+	bananaed      bool
+	likeBusy      bool
+	stowBusy      bool
+	bananaBusy    bool
+	followBusy    bool
+
+	comments    acfunComments
+	draft       string
+	commentBusy bool
+	posts       acfunArticlePosts
+	railTab     int // 0 最新投稿, 1 评论
+}
+
+// acfunArticlePosts is the author's 最新投稿 list in the reader's rail.
+type acfunArticlePosts struct {
+	items   []acfun.Article
+	loading bool
+	loaded  bool
+	err     string
+	gen     int
+	list    ui.ListState
+}
+
+// acfunArticleList is the 文章 channel's newest entries, cursored.
+type acfunArticleList struct {
+	items   []acfun.Article
+	cursor  string
+	page    int
+	hasMore bool
+	loading bool
+	loaded  bool
+	err     string
+	gen     int
+	list    ui.ListState
+}
+
+// acfunArticleBlock is one paragraph or inline image of an article.
+type acfunArticleBlock struct {
+	Text  string
+	Image string
+}
+
+// acfunDynamics is the UP's 动态 feed beside the video grid.
+type acfunDynamics struct {
+	items   []acfun.UserDynamic
+	cursor  string
+	loading bool
+	loaded  bool
+	err     string
+	gen     int
+	list    ui.ListState
+}
+
+// acfunUserList is one of the UP's 关注 / 粉丝 lists.
+type acfunUserList struct {
+	items   []acfun.UserBrief
+	page    int
+	hasMore bool
+	loading bool
+	loaded  bool
+	err     string
+	gen     int
+	list    ui.ListState
 }
 
 var acfunTabs = []struct {
@@ -457,6 +580,12 @@ func (a *app) acfunEnsureLoaded(d *acfunApp) {
 	if d == nil {
 		return
 	}
+	if acfunChannelID(d) == "63" {
+		if !d.articles.loaded && !d.articles.loading && d.articles.err == "" {
+			a.acfunLoadArticles(d, "", true)
+		}
+		return
+	}
 	if !d.feed.loaded && !d.feed.loading && d.feed.err == "" {
 		a.acfunLoadFeed(d, 1)
 	}
@@ -467,6 +596,17 @@ func (a *app) acfunLoadFeed(d *acfunApp, page int) {
 		return
 	}
 	a.acfunLoadChannels(d)
+	if acfunChannelID(d) == "63" {
+		// 文章 has its own feed, twenty entries at a time, no rank periods.
+		cursor := ""
+		if page <= 1 {
+			a.acfunResetArticles(d)
+		} else {
+			cursor = d.articles.cursor
+		}
+		a.acfunLoadArticles(d, cursor, page <= 1)
+		return
+	}
 	d.feed.loading = true
 	if page <= 1 {
 		d.feed.err = ""
@@ -531,6 +671,7 @@ func (a *app) acfunSetChannel(d *acfunApp, channel string) {
 	// Browsing within MyAcFun keeps 全屏, as the mode is already there.
 	a.acfunStopPlayer(d)
 	d.user = nil
+	d.article = nil
 	d.searching = false
 	d.feed.gen++
 	d.feed.items, d.feed.page, d.feed.hasMore = nil, 0, false
@@ -552,6 +693,7 @@ func (a *app) acfunSetSubChannel(d *acfunApp, sub string) {
 	d.subChannel = sub
 	a.acfunStopPlayer(d)
 	d.user = nil
+	d.article = nil
 	d.searching = false
 	d.feed.gen++
 	d.feed.items, d.feed.page, d.feed.hasMore = nil, 0, false
@@ -590,6 +732,7 @@ func (a *app) acfunSetSection(d *acfunApp, section int) {
 	}
 	a.acfunStopPlayer(d)
 	d.user = nil
+	d.article = nil
 	d.series = nil
 	d.searching = false
 	d.focusSearch = false
@@ -725,6 +868,7 @@ func (a *app) acfunOpenTheater(d *acfunApp, t acfun.Theater) {
 	}
 	a.acfunStopPlayer(d)
 	d.user = nil
+	d.article = nil
 	d.searching = false
 	s := &acfunTheaterSeries{id: t.ID, title: t.Title, cover: t.Cover}
 	d.series = s
@@ -841,10 +985,16 @@ func (a *app) acfunSearch(d *acfunApp, query string) {
 		return
 	}
 	d.searchQuery, d.searching = query, true
+	d.searchTab = 0
 	d.search.gen++
 	d.search.items, d.search.page, d.search.hasMore = nil, 0, false
 	d.search.loaded, d.search.loading, d.search.err = false, false, ""
+	sa := &d.searchArticles
+	sa.gen++
+	sa.items, sa.page, sa.hasMore = nil, 0, false
+	sa.loaded, sa.loading, sa.err = false, false, ""
 	a.acfunLoadSearch(d, 1)
+	a.acfunLoadSearchArticles(d, 1)
 }
 
 func (a *app) acfunLoadSearch(d *acfunApp, page int) {
@@ -882,11 +1032,94 @@ func (a *app) acfunLoadSearch(d *acfunApp, page int) {
 	}()
 }
 
+// acfunLoadSearchArticles pages through the articles matching the query.
+func (a *app) acfunLoadSearchArticles(d *acfunApp, page int) {
+	if d == nil || d.searchArticles.loading {
+		return
+	}
+	l := &d.searchArticles
+	l.loading = true
+	if page <= 1 {
+		l.err = ""
+	}
+	query := d.searchQuery
+	gen := l.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, more, err := d.svc.SearchArticles(ctx, query, page)
+		cancel()
+		a.post(func() {
+			if a.ac != d || l.gen != gen {
+				return
+			}
+			l.loading = false
+			if err != nil {
+				l.err = "加载失败：" + err.Error()
+				return
+			}
+			l.loaded, l.err = true, ""
+			if page <= 1 {
+				l.items = items
+			} else {
+				l.items = append(l.items, items...)
+			}
+			l.page, l.hasMore = page, more
+		})
+	}()
+}
+
+// acfunLoadCommentReplies expands one root comment's reply list.
+func (a *app) acfunLoadCommentReplies(d *acfunApp, sourceID, sourceType string, commentID int64, page int) {
+	if d == nil || sourceID == "" || commentID <= 0 {
+		return
+	}
+	if d.commentReplies == nil {
+		d.commentReplies = map[int64]*acfunCommentReplies{}
+	}
+	st := d.commentReplies[commentID]
+	if st == nil {
+		st = &acfunCommentReplies{open: true}
+		d.commentReplies[commentID] = st
+	}
+	if st.loading {
+		return
+	}
+	st.loading = true
+	if page <= 1 {
+		st.err = ""
+	}
+	st.gen++
+	gen := st.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		p, err := d.svc.CommentReplies(ctx, sourceID, sourceType, commentID, page)
+		cancel()
+		a.post(func() {
+			if a.ac != d || st.gen != gen {
+				return
+			}
+			st.loading = false
+			if err != nil {
+				st.err = "加载回复失败：" + err.Error()
+				return
+			}
+			st.loaded, st.err = true, ""
+			if page <= 1 {
+				st.items = p.Items
+			} else {
+				st.items = append(st.items, p.Items...)
+			}
+			st.page, st.hasMore = page, p.HasMore
+		})
+	}()
+}
+
 func (a *app) acfunPlay(d *acfunApp, v acfun.Video) {
 	if d == nil {
 		return
 	}
 	a.acfunStopPlayer(d)
+	d.article = nil
 	d.player = &acfunPlayer{video: v, danmaku: acfunDanmaku{on: true}}
 	a.acfunOpenStream(d)
 	a.acfunLoadRelated(d, v.ID)
@@ -1394,6 +1627,7 @@ func (a *app) acfunLoadComments(d *acfunApp, page int) {
 	if dp.bangumiID != "" {
 		sourceID, sourceType = dp.bangumiID, "2"
 	}
+	dp.comments.sourceID, dp.comments.sourceType = sourceID, sourceType
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		p, err := d.svc.CommentsWithSource(ctx, sourceID, sourceType, page)
@@ -1451,6 +1685,9 @@ func (a *app) acfunToggleFollow(d *acfunApp, author acfunAuthor) {
 			if u := d.user; u != nil && u.id == author.ID {
 				u.following = follow
 			}
+			if ar := d.article; ar != nil && ar.authorID == author.ID {
+				ar.authorFollow = follow
+			}
 			a.toast = onOff(follow, "已关注 "+author.Name, "已取消关注")
 		})
 	}()
@@ -1462,6 +1699,7 @@ func (a *app) acfunOpenUser(d *acfunApp, author acfunAuthor) {
 		return
 	}
 	a.acfunStopPlayer(d)
+	d.article = nil
 	d.user = &acfunUserPage{
 		id:        author.ID,
 		name:      author.Name,
@@ -1471,6 +1709,467 @@ func (a *app) acfunOpenUser(d *acfunApp, author acfunAuthor) {
 	}
 	a.acfunLoadUserVideos(d, 1)
 	a.acfunLoadUserInfo(d)
+}
+
+// acfunOpenArticle reads one 文章 from the UP's feed into the reader.
+func (a *app) acfunOpenArticle(d *acfunApp, it acfun.UserDynamic) {
+	if d == nil {
+		return
+	}
+	ar := &acfunArticle{id: it.ID, title: it.Title, time: it.Time, channel: it.Channel}
+	if d.user != nil {
+		ar.author = d.user.name
+		ar.authorID = d.user.id
+		ar.authorAvatar = d.user.avatar
+		ar.authorFans = d.user.fans
+	}
+	body := it.Body
+	if strings.TrimSpace(body) == "" {
+		body = it.Text
+	}
+	ar.blocks = acfunSplitArticle(body)
+	for _, b := range ar.blocks {
+		if b.Image != "" {
+			ar.images = append(ar.images, b.Image)
+		}
+	}
+	d.article = ar
+	a.acfunLoadArticle(d, ar)
+}
+
+// acfunResetArticles drops the 文章 channel's feed, invalidating a load in
+// flight so its reply cannot land on a new channel.
+func (a *app) acfunResetArticles(d *acfunApp) {
+	if d == nil {
+		return
+	}
+	d.articles.gen++
+	d.articles.items = nil
+	d.articles.cursor = ""
+	d.articles.loaded, d.articles.loading, d.articles.err = false, false, ""
+}
+
+// acfunLoadArticles pages the 文章 channel's feed; cursor is "" for the first.
+func (a *app) acfunLoadArticles(d *acfunApp, cursor string, first bool) {
+	if d == nil || d.articles.loading {
+		return
+	}
+	d.articles.loading = true
+	if first {
+		d.articles.err = ""
+	}
+	gen := d.articles.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, next, err := d.svc.ArticleFeed(ctx, cursor)
+		cancel()
+		a.post(func() {
+			if a.ac != d || d.articles.gen != gen {
+				return
+			}
+			d.articles.loading = false
+			if err != nil {
+				d.articles.err = "加载失败：" + err.Error()
+				return
+			}
+			d.articles.loaded, d.articles.err = true, ""
+			if first {
+				d.articles.items = items
+			} else {
+				d.articles.items = append(d.articles.items, items...)
+			}
+			if next == "no_more" {
+				next = ""
+			}
+			d.articles.cursor = next
+		})
+	}()
+}
+
+// acfunOpenArticleItem reads one 文章 of the 文章 channel into the reader.
+func (a *app) acfunOpenArticleItem(d *acfunApp, it acfun.Article) {
+	if d == nil || it.ID == "" {
+		return
+	}
+	ar := &acfunArticle{
+		id: it.ID, title: it.Title, author: it.Author, time: it.Time,
+		channel: it.Channel, views: it.Views, commentCount: it.Comments,
+		loading: true,
+	}
+	d.article = ar
+	a.acfunLoadArticle(d, ar)
+}
+
+// acfunLoadArticle fills the reader and its rail from the article's page.
+func (a *app) acfunLoadArticle(d *acfunApp, ar *acfunArticle) {
+	if d == nil || ar == nil || ar.id == "" {
+		return
+	}
+	a.acfunEnsureEmotions(d)
+	id := ar.id
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		full, err := d.svc.Article(ctx, id)
+		cancel()
+		a.post(func() {
+			if d.article != ar {
+				return
+			}
+			ar.loading = false
+			if err != nil {
+				ar.err = "加载失败：" + err.Error()
+				return
+			}
+			a.acfunApplyArticle(d, ar, full)
+		})
+	}()
+}
+
+// acfunApplyArticle copies a fetched article onto the reader and loads its rail.
+func (a *app) acfunApplyArticle(d *acfunApp, ar *acfunArticle, full acfun.Article) {
+	if full.Title != "" {
+		ar.title = full.Title
+	}
+	if full.Author != "" {
+		ar.author = full.Author
+	}
+	if full.Time != "" {
+		ar.time = full.Time
+	}
+	if full.Channel != "" {
+		ar.channel = full.Channel
+	}
+	ar.authorID, ar.authorAvatar = full.AuthorID, full.Avatar
+	ar.authorFans, ar.authorFollows, ar.authorPosts = full.AuthorFans, full.AuthorFollowCount, full.AuthorPosts
+	ar.authorFollow = full.AuthorFollowing
+	ar.views, ar.commentCount = full.Views, full.Comments
+	ar.likes, ar.stows, ar.bananas = full.LikeCount, full.StowCount, full.BananaCount
+	ar.liked, ar.favorited, ar.bananaed = full.Liked, full.Favorited, full.Bananaed
+	if strings.TrimSpace(full.Body) != "" {
+		ar.blocks = acfunSplitArticle(full.Body)
+		ar.images = ar.images[:0]
+		for _, b := range ar.blocks {
+			if b.Image != "" {
+				ar.images = append(ar.images, b.Image)
+			}
+		}
+	}
+	a.acfunLoadArticleComments(d, ar, 1)
+	a.acfunLoadArticlePosts(d, ar)
+}
+
+// acfunLoadArticleComments pages an article's comments into its rail.
+func (a *app) acfunLoadArticleComments(d *acfunApp, ar *acfunArticle, page int) {
+	if d == nil || ar == nil || ar.id == "" || ar.comments.loading {
+		return
+	}
+	ar.comments.loading = true
+	if page <= 1 {
+		ar.comments.err = ""
+	}
+	ar.comments.gen++
+	gen := ar.comments.gen
+	ar.comments.sourceID, ar.comments.sourceType = ar.id, "3"
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		p, err := d.svc.CommentsWithSource(ctx, ar.id, "3", page)
+		cancel()
+		a.post(func() {
+			if d.article != ar || ar.comments.gen != gen {
+				return
+			}
+			ar.comments.loading = false
+			if err != nil {
+				ar.comments.err = "加载失败：" + err.Error()
+				return
+			}
+			ar.comments.loaded, ar.comments.err = true, ""
+			if page <= 1 {
+				ar.comments.items = p.Items
+			} else {
+				ar.comments.items = append(ar.comments.items, p.Items...)
+			}
+			ar.comments.page = page
+			ar.comments.hasMore = p.HasMore
+		})
+	}()
+}
+
+// acfunLoadArticlePosts reads the author's 最新投稿 for the rail.
+func (a *app) acfunLoadArticlePosts(d *acfunApp, ar *acfunArticle) {
+	if d == nil || ar == nil || ar.authorID == "" || ar.posts.loading || ar.posts.loaded {
+		return
+	}
+	ar.posts.loading = true
+	ar.posts.gen++
+	gen := ar.posts.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, err := d.svc.UserArticles(ctx, ar.authorID)
+		cancel()
+		a.post(func() {
+			if d.article != ar || ar.posts.gen != gen {
+				return
+			}
+			ar.posts.loading = false
+			if err != nil {
+				ar.posts.err = "加载失败"
+				return
+			}
+			ar.posts.loaded = true
+			ar.posts.items = items
+		})
+	}()
+}
+
+// acfunEnsureEmotions loads the site's "acfun" emoticon table once, so
+// [emot=acfun,<id>/] in comments and article text can be drawn.
+func (a *app) acfunEnsureEmotions(d *acfunApp) {
+	if d == nil || d.emo != nil || d.emoLoading {
+		return
+	}
+	d.emoLoading = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		m, err := d.svc.Emotions(ctx)
+		cancel()
+		a.post(func() {
+			if a.ac != d {
+				return
+			}
+			d.emoLoading = false
+			if err == nil && len(m) > 0 {
+				d.emo = m
+			}
+		})
+	}()
+}
+
+// acfunArticleToggleLike likes or unlikes the open article.
+func (a *app) acfunArticleToggleLike(d *acfunApp) {
+	ar := d.article
+	if ar == nil || ar.id == "" || ar.likeBusy || a.acfunNeedLogin(d) {
+		return
+	}
+	ar.likeBusy = true
+	like := !ar.liked
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := d.svc.SetArticleLike(ctx, ar.id, like)
+		cancel()
+		a.post(func() {
+			if a.ac != d || d.article != ar {
+				return
+			}
+			ar.likeBusy = false
+			if err != nil {
+				a.toast = "点赞失败：" + err.Error()
+				return
+			}
+			ar.liked = like
+			if like {
+				ar.likes++
+			} else if ar.likes > 0 {
+				ar.likes--
+			}
+		})
+	}()
+}
+
+// acfunArticleToggleFavorite adds the article to or removes it from favorites.
+func (a *app) acfunArticleToggleFavorite(d *acfunApp) {
+	ar := d.article
+	if ar == nil || ar.id == "" || ar.stowBusy || a.acfunNeedLogin(d) {
+		return
+	}
+	ar.stowBusy = true
+	favorite := !ar.favorited
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := d.svc.SetArticleFavorite(ctx, ar.id, favorite)
+		cancel()
+		a.post(func() {
+			if a.ac != d || d.article != ar {
+				return
+			}
+			ar.stowBusy = false
+			if err != nil {
+				a.toast = "收藏失败：" + err.Error()
+				return
+			}
+			ar.favorited = favorite
+			if favorite {
+				ar.stows++
+			} else if ar.stows > 0 {
+				ar.stows--
+			}
+		})
+	}()
+}
+
+// acfunArticleThrowBanana feeds one banana to the open article.
+func (a *app) acfunArticleThrowBanana(d *acfunApp) {
+	ar := d.article
+	if ar == nil || ar.id == "" || ar.bananaBusy || a.acfunNeedLogin(d) {
+		return
+	}
+	ar.bananaBusy = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		n, err := d.svc.ThrowArticleBanana(ctx, ar.id, 1)
+		cancel()
+		a.post(func() {
+			if a.ac != d || d.article != ar {
+				return
+			}
+			ar.bananaBusy = false
+			if err != nil {
+				a.toast = "投蕉失败：" + err.Error()
+				return
+			}
+			ar.bananaed = true
+			ar.bananas += int64(n)
+		})
+	}()
+}
+
+// acfunArticleSubmitComment posts the rail's draft under the article.
+func (a *app) acfunArticleSubmitComment(d *acfunApp) {
+	ar := d.article
+	if ar == nil || ar.id == "" || ar.commentBusy {
+		return
+	}
+	text := strings.TrimSpace(ar.draft)
+	if text == "" {
+		return
+	}
+	if a.acfunNeedLogin(d) {
+		return
+	}
+	ar.commentBusy = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := d.svc.SendComment(ctx, ar.id, text)
+		cancel()
+		a.post(func() {
+			if a.ac != d || d.article != ar {
+				return
+			}
+			ar.commentBusy = false
+			if err != nil {
+				a.toast = "评论失败：" + err.Error()
+				return
+			}
+			ar.draft = ""
+			a.acfunLoadArticleComments(d, ar, 1)
+		})
+	}()
+}
+
+var (
+	acfunArticleTagRe   = regexp.MustCompile(`(?is)<img[^>]*?src=["']([^"']+)["'][^>]*>|</p\s*>|<br\s*/?>|</div\s*>|<p[^>]*>|</?h[1-6][^>]*>`)
+	acfunArticleStripRe = regexp.MustCompile(`(?s)<[^>]*>`)
+	acfunArticleLinkRe  = regexp.MustCompile(`(?is)<a[^>]*?href=["']([^"']+)["'][^>]*>(.*?)</a>`)
+	acfunRichRe         = regexp.MustCompile(`(?s)\[emot=([A-Za-z0-9_-]+),([A-Za-z0-9]+)/\]|\[img(?:=[^\]]*)?\](https?://[^\[\s]+)\[/img\]|\[url=(https?://[^\]]+)\](.*?)\[/url\]|\[resource\s+([^\]]+)\](.*?)\[/resource\]|\[at\s+uid=([0-9]+)\](.*?)\[/at\]`)
+	acfunResIDRe        = regexp.MustCompile(`\bid=([0-9]+)`)
+	acfunResTypeRe      = regexp.MustCompile(`\btype=([0-9]+)`)
+	acfunResIconRe      = regexp.MustCompile(`\bicon=(\S+)`)
+	acfunStyleTagRe     = regexp.MustCompile(`(?i)\[/?(?:font|size|color|b|i|u|s)(?:=[^\]]*)?\]`)
+	acfunBrTagRe        = regexp.MustCompile(`(?i)<br\s*/?>`)
+)
+
+// acfunSplitArticle turns an article's HTML body into paragraphs and images.
+func acfunSplitArticle(body string) []acfunArticleBlock {
+	// Keep links as [url=...]...[/url] so the renderer can make them clickable.
+	body = acfunArticleLinkRe.ReplaceAllStringFunc(body, func(tag string) string {
+		sub := acfunArticleLinkRe.FindStringSubmatch(tag)
+		if len(sub) < 3 {
+			return ""
+		}
+		href := strings.TrimSpace(sub[1])
+		if strings.HasPrefix(href, "//") {
+			href = "https:" + href
+		}
+		label := html.UnescapeString(strings.TrimSpace(acfunArticleStripRe.ReplaceAllString(sub[2], "")))
+		if !strings.HasPrefix(href, "http") {
+			return label
+		}
+		if label == "" {
+			label = href
+		}
+		label = strings.ReplaceAll(label, "]", "）")
+		return "[url=" + href + "]" + label + "[/url]"
+	})
+	var out []acfunArticleBlock
+	var buf strings.Builder
+	flush := func() {
+		s := acfunArticleStripRe.ReplaceAllString(buf.String(), "")
+		buf.Reset()
+		s = html.UnescapeString(s)
+		s = strings.ReplaceAll(s, "\u00a0", " ")
+		s = strings.Join(strings.Fields(s), " ")
+		if s != "" {
+			out = append(out, acfunArticleBlock{Text: s})
+		}
+	}
+	last := 0
+	for _, m := range acfunArticleTagRe.FindAllStringSubmatchIndex(body, -1) {
+		buf.WriteString(body[last:m[0]])
+		if m[2] >= 0 {
+			src := strings.TrimSpace(html.UnescapeString(body[m[2]:m[3]]))
+			if strings.HasPrefix(src, "//") {
+				src = "https:" + src
+			} else if strings.HasPrefix(src, "/") {
+				src = "https://www.acfun.cn" + src
+			}
+			// A ?query only sizes AcFun's own CDN pictures; an imageProxy URL
+			// carries the real picture in it, so its query must stay.
+			if i := strings.IndexByte(src, '?'); i > 0 && !strings.Contains(src, "/imageProxy?") {
+				src = src[:i]
+			}
+			if pack, id := acfunEmotSrc(src); pack != "" {
+				// An inline emoticon keeps its place in the sentence.
+				buf.WriteString("[emot=" + pack + "," + id + "/]")
+			} else if strings.HasPrefix(src, "http") {
+				flush()
+				out = append(out, acfunArticleBlock{Image: src})
+			}
+		} else {
+			// A paragraph, line break or heading boundary ends the block, so
+			// the page keeps its paragraphs instead of one dense run.
+			flush()
+		}
+		last = m[1]
+	}
+	buf.WriteString(body[last:])
+	flush()
+	return out
+}
+
+// acfunEmotSrc reads the pack and id of a legacy emoticon image address.
+func acfunEmotSrc(src string) (pack, id string) {
+	const marker = "/emotion/images/"
+	i := strings.Index(src, marker)
+	if i < 0 {
+		return "", ""
+	}
+	parts := strings.Split(strings.Trim(src[i+len(marker):], "/"), "/")
+	if len(parts) < 2 {
+		return "", ""
+	}
+	pack = parts[len(parts)-2]
+	id = strings.TrimSuffix(parts[len(parts)-1], ".gif")
+	for _, s := range []string{pack, id} {
+		if s == "" {
+			return "", ""
+		}
+		for _, r := range s {
+			if !(r == '_' || r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+				return "", ""
+			}
+		}
+	}
+	return pack, id
 }
 
 // acfunLoadUserInfo fills the space header's counts and signature.
@@ -1545,6 +2244,155 @@ func (a *app) acfunLoadUserVideos(d *acfunApp, page int) {
 			}
 			u.list.page = page
 			u.list.hasMore = p.HasMore
+			a.acfunFillDurations(d, u)
+		})
+	}()
+}
+
+// acfunFillDurations reads the running time of the UP's videos whose space
+// cards omit it, a few pages at a time, and keeps those it has seen.
+func (a *app) acfunFillDurations(d *acfunApp, u *acfunUserPage) {
+	if d == nil || u == nil {
+		return
+	}
+	if d.durCache == nil {
+		d.durCache = map[string]time.Duration{}
+	}
+	var missing []string
+	seen := map[string]bool{}
+	for i, it := range u.list.items {
+		if it.Duration > 0 {
+			continue
+		}
+		if dur, ok := d.durCache[it.ID]; ok {
+			if dur > 0 {
+				u.list.items[i].Duration = dur
+			}
+			continue
+		}
+		if !seen[it.ID] {
+			seen[it.ID] = true
+			missing = append(missing, it.ID)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	go func() {
+		sem := make(chan struct{}, 4)
+		for _, id := range missing {
+			sem <- struct{}{}
+			go func(id string) {
+				defer func() { <-sem }()
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				dur, err := d.svc.VideoDuration(ctx, id)
+				cancel()
+				if err != nil || dur <= 0 {
+					return
+				}
+				a.post(func() {
+					if a.ac != d {
+						return
+					}
+					if d.durCache == nil {
+						d.durCache = map[string]time.Duration{}
+					}
+					d.durCache[id] = dur
+					cur := d.user
+					if cur == nil {
+						return
+					}
+					for i := range cur.list.items {
+						if cur.list.items[i].ID == id && cur.list.items[i].Duration == 0 {
+							cur.list.items[i].Duration = dur
+						}
+					}
+				})
+			}(id)
+		}
+	}()
+}
+
+// acfunLoadUserDynamics appends the next page of the UP's 动态.
+func (a *app) acfunLoadUserDynamics(d *acfunApp) {
+	if d == nil {
+		return
+	}
+	u := d.user
+	if u == nil || u.dyn.loading {
+		return
+	}
+	u.dyn.loading = true
+	if u.dyn.cursor == "" {
+		u.dyn.err = ""
+	}
+	u.dyn.gen++
+	gen := u.dyn.gen
+	userID, cursor := u.id, u.dyn.cursor
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, next, err := d.svc.UserDynamics(ctx, userID, cursor)
+		cancel()
+		a.post(func() {
+			if d.user != u || u.dyn.gen != gen {
+				return
+			}
+			u.dyn.loading = false
+			if err != nil {
+				u.dyn.err = "加载失败：" + err.Error()
+				return
+			}
+			u.dyn.loaded, u.dyn.err = true, ""
+			u.dyn.items = append(u.dyn.items, items...)
+			u.dyn.cursor = next
+		})
+	}()
+}
+
+// acfunLoadUserFollows appends one page of the UP's 关注 or 粉丝 list.
+func (a *app) acfunLoadUserFollows(d *acfunApp, fans bool, page int) {
+	if d == nil {
+		return
+	}
+	u := d.user
+	if u == nil {
+		return
+	}
+	l, kind := &u.followingList, "following"
+	if fans {
+		l, kind = &u.fansList, "followed"
+	}
+	if l.loading {
+		return
+	}
+	l.loading = true
+	if page <= 1 {
+		l.err = ""
+	}
+	l.gen++
+	gen := l.gen
+	userID := u.id
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, err := d.svc.UserFollows(ctx, userID, kind, page)
+		cancel()
+		a.post(func() {
+			if d.user != u || l.gen != gen {
+				return
+			}
+			l.loading = false
+			if err != nil {
+				l.err = "加载失败：" + err.Error()
+				return
+			}
+			l.loaded, l.err = true, ""
+			if page <= 1 {
+				l.items = items
+			} else {
+				l.items = append(l.items, items...)
+			}
+			l.page = page
+			l.hasMore = len(items) >= 10
 		})
 	}()
 }
@@ -1589,6 +2437,12 @@ func (a *app) acfunOpenStream(d *acfunApp) {
 						meta.Title, meta.Views, meta.Danmakus, meta.CommentCount, meta.Favorites, meta.Bananas)
 					if play.Title == "" {
 						play.Title = meta.Title
+					}
+					if meta.Description != "" {
+						play.Description = meta.Description
+					}
+					if len(meta.Tags) > 0 {
+						play.Tags = meta.Tags
 					}
 					play.UploadTime = meta.UploadTime
 					play.Views = meta.Views
@@ -1638,6 +2492,7 @@ func (a *app) acfunOpenStream(d *acfunApp) {
 			if t := strings.TrimSpace(play.Title); t != "" {
 				dp.video.Title = t
 			}
+			dp.desc, dp.tags = strings.TrimSpace(play.Description), play.Tags
 			if play.Author != "" {
 				dp.video.Author = play.Author
 				dp.author = acfunAuthor{
@@ -2322,6 +3177,8 @@ func (a *app) acfunBack(d *acfunApp) {
 	switch {
 	case d.player != nil:
 		a.acfunStopPlayer(d)
+	case d.article != nil:
+		d.article = nil
 	case d.user != nil:
 		d.user = nil
 	case d.searching:
@@ -2332,7 +3189,7 @@ func (a *app) acfunBack(d *acfunApp) {
 }
 
 func (a *app) acfunCanBack(d *acfunApp) bool {
-	return d != nil && (d.player != nil || d.user != nil || d.series != nil || d.searching)
+	return d != nil && (d.player != nil || d.article != nil || d.user != nil || d.series != nil || d.searching)
 }
 
 func (a *app) acfunTitle(d *acfunApp) string {
@@ -2341,6 +3198,8 @@ func (a *app) acfunTitle(d *acfunApp) string {
 		return ""
 	case d.player != nil:
 		return d.player.video.Title
+	case d.article != nil:
+		return d.article.title
 	case d.user != nil:
 		return d.user.name
 	case d.searching:

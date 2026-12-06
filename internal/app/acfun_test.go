@@ -115,6 +115,10 @@ func (f *fakeAcfunService) Search(_ context.Context, keyword string, page int) (
 	return acfun.Page{Items: []acfun.Video{{ID: "2001", Title: "搜索结果视频", Author: "阿婆主丙"}}}, nil
 }
 
+func (f *fakeAcfunService) SearchArticles(_ context.Context, keyword string, page int) ([]acfun.Article, bool, error) {
+	return []acfun.Article{{ID: "2002", Title: "搜索结果文章", Author: "阿婆主丙"}}, false, nil
+}
+
 func (f *fakeAcfunService) Play(_ context.Context, id string) (acfun.Play, error) {
 	url := f.playURL
 	if url == "" {
@@ -139,7 +143,13 @@ func (f *fakeAcfunService) Comments(_ context.Context, id string, page int) (acf
 
 func (f *fakeAcfunService) CommentsWithSource(_ context.Context, sourceID, sourceType string, page int) (acfun.CommentPage, error) {
 	return acfun.CommentPage{Items: []acfun.Comment{
-		{ID: 11, User: "评论者甲", Text: "测试评论内容", Date: "刚刚", Likes: 3},
+		{ID: 11, User: "评论者甲", Text: "测试评论内容", Date: "刚刚", Likes: 3, ReplyCount: 1},
+	}}, nil
+}
+
+func (f *fakeAcfunService) CommentReplies(_ context.Context, sourceID, sourceType string, commentID int64, page int) (acfun.CommentPage, error) {
+	return acfun.CommentPage{Items: []acfun.Comment{
+		{ID: 12, User: "回复者乙", Text: "测试回复内容", Date: "刚刚", ReplyTo: "评论者甲"},
 	}}, nil
 }
 
@@ -154,6 +164,46 @@ func (f *fakeAcfunService) UserInfo(_ context.Context, userID string) (acfun.Pro
 		ID: userID, Name: "阿婆主甲", Fans: "1.2万",
 		Following: "130", Bio: "这里是 UP 主简介",
 	}, nil
+}
+
+func (f *fakeAcfunService) UserDynamics(_ context.Context, userID, cursor string) ([]acfun.UserDynamic, string, error) {
+	return []acfun.UserDynamic{{ID: "4001", Title: "UP主动态视频", Time: "22小时前"}}, "", nil
+}
+
+func (f *fakeAcfunService) UserFollows(_ context.Context, userID, kind string, page int) ([]acfun.UserBrief, error) {
+	return []acfun.UserBrief{{ID: "4002", Name: "被关注的UP", Fans: "486", Following: "24", Videos: "8"}}, nil
+}
+
+func (f *fakeAcfunService) ArticleFeed(_ context.Context, cursor string) ([]acfun.Article, string, error) {
+	return []acfun.Article{{ID: "4201", Title: "文章频道最新文章", Author: "文章作者", Channel: "生活", Time: "2026-12-06"}}, "", nil
+}
+
+func (f *fakeAcfunService) Article(_ context.Context, articleID string) (acfun.Article, error) {
+	return acfun.Article{ID: articleID, Title: "文章频道最新文章", Author: "文章作者", Body: "<p>正文</p>"}, nil
+}
+
+func (f *fakeAcfunService) VideoDuration(_ context.Context, videoID string) (time.Duration, error) {
+	return 90 * time.Second, nil
+}
+
+func (f *fakeAcfunService) UserArticles(_ context.Context, userID string) ([]acfun.Article, error) {
+	return []acfun.Article{{ID: "4301", Title: "UP 的最新投稿", Views: "120", Comments: "3"}}, nil
+}
+
+func (f *fakeAcfunService) SetArticleLike(_ context.Context, articleID string, like bool) error {
+	return nil
+}
+
+func (f *fakeAcfunService) SetArticleFavorite(_ context.Context, articleID string, favorite bool) error {
+	return nil
+}
+
+func (f *fakeAcfunService) ThrowArticleBanana(_ context.Context, articleID string, count int) (int, error) {
+	return count, nil
+}
+
+func (f *fakeAcfunService) Emotions(_ context.Context) (map[string]string, error) {
+	return map[string]string{"2187": "https://example.invalid/2187.gif"}, nil
 }
 
 func (f *fakeAcfunService) MonkeyVideos(_ context.Context) ([]acfun.Video, error) {
@@ -336,6 +386,10 @@ func TestAcfunDownload(t *testing.T) {
 	t.Cleanup(func() { a.acfunClose(d) })
 	dir := t.TempDir()
 	useDownloads(t, dir)
+	// The fake playlist is not real TS data, and with ffmpeg installed the
+	// download remuxes to .mp4 through ffmpeg; hide it so this exercises the
+	// built-in segment joiner that writes .ts.
+	t.Setenv("PATH", "")
 
 	dp := &acfunPlayer{video: acfun.Video{ID: "1001", Title: "测试视频一", Author: "阿婆主甲"}}
 	a.acfunDownload(d, dp)

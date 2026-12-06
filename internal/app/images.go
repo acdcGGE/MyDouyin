@@ -274,7 +274,10 @@ func decodePictureEdgeBytes(data []byte, maxEdge int) (*ui.Bitmap, []byte, error
 		}
 		return ui.NewBitmap(rgba), nil, nil
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 16<<20 {
+	// AcFun's CDN ignores its resize parameters, so a 动态 or 文章 picture can
+	// arrive as a full 25MP panorama; 40MP still bounds a decode bomb while
+	// letting those through. They are scaled to maxEdge before being kept.
+	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 40<<20 {
 		return nil, nil, fmt.Errorf("cover dimensions exceed limit: %dx%d", cfg.Width, cfg.Height)
 	}
 	if max(cfg.Width, cfg.Height) <= maxEdge && format != "heic" {

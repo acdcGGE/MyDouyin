@@ -41,13 +41,25 @@ type Service interface {
 	ChannelVideos(ctx context.Context, channelID, subChannelID string, page int) (Page, error)
 	Channels(ctx context.Context) ([]Channel, error)
 	Search(ctx context.Context, keyword string, page int) (Page, error)
+	SearchArticles(ctx context.Context, keyword string, page int) ([]Article, bool, error)
 	Play(ctx context.Context, videoID string) (Play, error)
 	Related(ctx context.Context, videoID string) ([]Video, error)
 	Danmakus(ctx context.Context, videoID string) ([]Danmaku, error)
 	Comments(ctx context.Context, videoID string, page int) (CommentPage, error)
 	CommentsWithSource(ctx context.Context, sourceID, sourceType string, page int) (CommentPage, error)
+	CommentReplies(ctx context.Context, sourceID, sourceType string, commentID int64, page int) (CommentPage, error)
 	UserVideos(ctx context.Context, userID string, page int) (Page, error)
+	VideoDuration(ctx context.Context, videoID string) (time.Duration, error)
 	UserInfo(ctx context.Context, userID string) (Profile, error)
+	UserDynamics(ctx context.Context, userID, cursor string) ([]UserDynamic, string, error)
+	UserFollows(ctx context.Context, userID, kind string, page int) ([]UserBrief, error)
+	ArticleFeed(ctx context.Context, cursor string) ([]Article, string, error)
+	Article(ctx context.Context, articleID string) (Article, error)
+	UserArticles(ctx context.Context, userID string) ([]Article, error)
+	SetArticleLike(ctx context.Context, articleID string, like bool) error
+	SetArticleFavorite(ctx context.Context, articleID string, favorite bool) error
+	ThrowArticleBanana(ctx context.Context, articleID string, count int) (int, error)
+	Emotions(ctx context.Context) (map[string]string, error)
 	Follow(ctx context.Context, userID string, follow bool) error
 	SetLike(ctx context.Context, videoID string, like bool) error
 	SetFavorite(ctx context.Context, videoID string, favorite bool) error
@@ -218,11 +230,14 @@ func (c *Client) Profile(ctx context.Context) (Account, error) {
 }
 
 // Video is one catalog entry.
+// Video is one video listed in a rank, search or space page.
 type Video struct {
 	ID       string
 	Title    string
 	Cover    string
 	Author   string
+	AuthorID string
+	Date     string // upload date, 2026-12-05
 	Duration time.Duration
 	Views    string
 }
@@ -232,6 +247,61 @@ type Page struct {
 	Items   []Video
 	HasMore bool
 	PageNum int
+}
+
+// UserDynamic is one entry of a UP's 动态 feed: a video, an article or a
+// text/image moment.
+type UserDynamic struct {
+	Kind     int // 2 视频, 3 文章, 10 动态
+	ID       string
+	Title    string
+	Text     string
+	Body     string // an article's HTML body
+	Channel  string
+	Cover    string
+	Images   []string
+	Time     string
+	Duration time.Duration
+}
+
+// UserBrief is one row of a UP's 关注 or 粉丝 list.
+type UserBrief struct {
+	ID        string
+	Name      string
+	Avatar    string
+	Bio       string
+	Following string
+	Fans      string
+	Videos    string
+}
+
+// Article is one entry of AcFun's 文章 channel, and, once its body is read,
+// the article itself.
+type Article struct {
+	ID       string
+	Title    string
+	Cover    string
+	Author   string
+	AuthorID string
+	Avatar   string
+	Time     string
+	Channel  string
+	Desc     string
+	Views    string
+	Comments string
+	Tags     []string
+	Body     string // the HTML body, as parts' contents joined
+
+	// The author's counts and the signed-in user's state, for the reader's rail.
+	AuthorFollowing   bool
+	AuthorFans        string
+	AuthorFollowCount string
+	AuthorPosts       string
+	LikeCount         int64
+	StowCount         int64
+	BananaCount       int64
+	Liked, Favorited  bool
+	Bananaed          bool
 }
 
 // Source is one definition a video, episode or live room offers.
@@ -244,10 +314,12 @@ type Source struct {
 
 // Play is a resolved playback address.
 type Play struct {
-	URL     string
-	Quality string
-	Title   string
-	Author  string
+	URL         string
+	Quality     string
+	Title       string
+	Author      string
+	Description string
+	Tags        []string
 
 	// Sources are the definitions the page offers, best first; URL is the one
 	// picked by default.
@@ -312,14 +384,17 @@ type Danmaku struct {
 
 // Comment is one comment under a video.
 type Comment struct {
-	ID     int64
-	User   string
-	UserID string
-	Avatar string
-	Text   string
-	Date   string
-	Likes  int
-	IsUp   bool
+	ID         int64
+	User       string
+	UserID     string
+	Avatar     string
+	Text       string
+	Date       string
+	Likes      int
+	IsUp       bool
+	ReplyCount int    // replies under this root comment
+	ReplyTo    string // the user a reply answers, empty on root comments
+	ReplyToID  int64  // the reply a reply answers, 0 for the floor owner
 }
 
 // CommentPage is one page of a video's comments.
@@ -420,6 +495,42 @@ func plainText(s string) string {
 	return strings.TrimSpace(tagRe.ReplaceAllString(s, ""))
 }
 
+// hotTagNames reads the 剧场 page's hotTags, which is either a list of names
+// or a list of tag objects depending on the series.
+func hotTagNames(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var objs []acfunTag
+	if json.Unmarshal(raw, &objs) == nil {
+		if names := tagNames(objs); len(names) > 0 {
+			return names
+		}
+	}
+	var names []string
+	if json.Unmarshal(raw, &names) == nil {
+		var out []string
+		for _, n := range names {
+			if n = strings.TrimSpace(n); n != "" {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// tagNames lists the video's tags in the order the page shows them.
+func tagNames(tags []acfunTag) []string {
+	var out []string
+	for _, t := range tags {
+		if name := strings.TrimSpace(t.Name); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 var videoIDRe = regexp.MustCompile(`^[0-9]{1,20}$`)
 
 func cleanCover(u string) string {
@@ -440,6 +551,14 @@ func formatCount(n int64) string {
 		return strconv.FormatInt(n, 10)
 	}
 	return ""
+}
+
+// dateOfMillis formats a millisecond timestamp as the cards' upload date.
+func dateOfMillis(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	return time.UnixMilli(ms).Format("2006-01-02")
 }
 
 func parseClock(s string) time.Duration {
@@ -539,14 +658,16 @@ func (c *Client) Rank(ctx context.Context, channelID, subChannelID string, perio
 	var env struct {
 		Result   int `json:"result"`
 		RankList []struct {
-			DougaID      flexString `json:"dougaId"`
-			ContentTitle string     `json:"contentTitle"`
-			Title        string     `json:"title"`
-			VideoCover   string     `json:"videoCover"`
-			CoverURL     string     `json:"coverUrl"`
-			UserName     string     `json:"userName"`
-			Duration     int64      `json:"duration"`
-			ViewCount    int64      `json:"viewCount"`
+			DougaID        flexString `json:"dougaId"`
+			ContentTitle   string     `json:"contentTitle"`
+			Title          string     `json:"title"`
+			VideoCover     string     `json:"videoCover"`
+			CoverURL       string     `json:"coverUrl"`
+			UserName       string     `json:"userName"`
+			UserID         flexString `json:"userId"`
+			Duration       int64      `json:"duration"`
+			ViewCount      int64      `json:"viewCount"`
+			ContributeTime int64      `json:"contributeTime"`
 		} `json:"rankList"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -576,6 +697,8 @@ func (c *Client) Rank(ctx context.Context, channelID, subChannelID string, perio
 			Title:    title,
 			Cover:    cover,
 			Author:   plainText(it.UserName),
+			AuthorID: it.UserID.String(),
+			Date:     dateOfMillis(it.ContributeTime),
 			Duration: time.Duration(it.Duration) * time.Millisecond,
 			Views:    formatCount(it.ViewCount),
 		})
@@ -647,7 +770,8 @@ func (c *Client) channelFeed(ctx context.Context, channelID string, page int) ([
 			ViewCount      int64      `json:"viewCount"`
 			ViewCountShow  string     `json:"viewCountShow"`
 			User           struct {
-				Name string `json:"name"`
+				ID   flexString `json:"id"`
+				Name string     `json:"name"`
 			} `json:"user"`
 		} `json:"feed"`
 	}
@@ -677,6 +801,8 @@ func (c *Client) channelFeed(ctx context.Context, channelID string, page int) ([
 				Title:    title,
 				Cover:    cover,
 				Author:   plainText(it.User.Name),
+				AuthorID: it.User.ID.String(),
+				Date:     dateOfMillis(it.CreateTime),
 				Duration: time.Duration(it.DurationMillis) * time.Millisecond,
 				Views:    views,
 			},
@@ -775,6 +901,7 @@ func (c *Client) Search(ctx context.Context, keyword string, page int) (Page, er
 		PageNum   int `json:"pageNum"`
 		VideoList []struct {
 			VideoID          flexString `json:"videoId"`
+			ContentID        flexString `json:"contentId"`
 			Title            string     `json:"title"`
 			EmTitle          string     `json:"emTitle"`
 			CoverURL         string     `json:"coverUrl"`
@@ -782,6 +909,8 @@ func (c *Client) Search(ctx context.Context, keyword string, page int) (Page, er
 			PlayDuration     string     `json:"playDuration"`
 			ViewCountInfo    string     `json:"viewCountInfo"`
 			DanmakuCountInfo string     `json:"danmakuCountInfo"`
+			UserID           flexString `json:"userId"`
+			CreateTime       int64      `json:"ctime"`
 		} `json:"videoList"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -793,7 +922,12 @@ func (c *Client) Search(ctx context.Context, keyword string, page int) (Page, er
 	seen := map[string]bool{}
 	items := make([]Video, 0, len(env.VideoList))
 	for _, it := range env.VideoList {
-		id := strings.TrimSpace(it.VideoID.String())
+		// contentId is the ac id the video page lives at; videoId is the
+		// internal stream id, which /v/ac<videoId> does not serve.
+		id := strings.TrimSpace(it.ContentID.String())
+		if id == "" {
+			id = strings.TrimSpace(it.VideoID.String())
+		}
 		title := plainText(it.Title)
 		if title == "" {
 			title = plainText(it.EmTitle)
@@ -810,6 +944,8 @@ func (c *Client) Search(ctx context.Context, keyword string, page int) (Page, er
 			Title:    title,
 			Cover:    cover,
 			Author:   plainText(it.UserName),
+			AuthorID: it.UserID.String(),
+			Date:     dateOfMillis(it.CreateTime),
 			Duration: parseClock(it.PlayDuration),
 			Views:    views,
 		})
@@ -819,6 +955,61 @@ func (c *Client) Search(ctx context.Context, keyword string, page int) (Page, er
 		hasMore = true
 	}
 	return Page{Items: items, HasMore: hasMore, PageNum: env.PageNum}, nil
+}
+
+// SearchArticles finds articles by keyword; page starts at 1.
+func (c *Client) SearchArticles(ctx context.Context, keyword string, page int) ([]Article, bool, error) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return nil, false, errors.New("acfun: empty keyword")
+	}
+	if page < 1 {
+		page = 1
+	}
+	q := url.Values{
+		"keyword":  {keyword},
+		"pageNum":  {strconv.Itoa(page)},
+		"pageSize": {"20"},
+		"pCursor":  {strconv.Itoa(page)},
+	}
+	raw, err := c.getJSON(ctx, "/rest/pc-direct/search/article", q)
+	if err != nil {
+		return nil, false, err
+	}
+	var env struct {
+		Result      int `json:"result"`
+		TotalNum    int `json:"totalNum"`
+		ArticleList []struct {
+			ContentID        flexString `json:"contentId"`
+			Title            string     `json:"title"`
+			UserID           flexString `json:"userId"`
+			UserName         string     `json:"userName"`
+			UserImg          string     `json:"userImg"`
+			ChannelName      string     `json:"channelName"`
+			ViewCountInfo    string     `json:"viewCountInfo"`
+			CommentCountInfo string     `json:"commentCountInfo"`
+			CreateTime       int64      `json:"ctime"`
+		} `json:"articleList"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, false, err
+	}
+	items := make([]Article, 0, len(env.ArticleList))
+	for _, it := range env.ArticleList {
+		items = append(items, Article{
+			ID:       it.ContentID.String(),
+			Title:    plainText(it.Title),
+			Author:   plainText(it.UserName),
+			AuthorID: it.UserID.String(),
+			Avatar:   it.UserImg,
+			Channel:  it.ChannelName,
+			Time:     dateOfMillis(it.CreateTime),
+			Views:    it.ViewCountInfo,
+			Comments: it.CommentCountInfo,
+		})
+	}
+	hasMore := page*20 < env.TotalNum
+	return items, hasMore, nil
 }
 
 func (c *Client) getJSON(ctx context.Context, path string, q url.Values) ([]byte, error) {
@@ -918,6 +1109,8 @@ func (c *Client) Play(ctx context.Context, videoID string) (Play, error) {
 		}
 		return Play{
 			Title:           plainText(info.Title),
+			Description:     plainText(info.Description),
+			Tags:            tagNames(info.TagList),
 			Author:          plainText(info.User.Name),
 			VideoID:         vid,
 			ChannelID:       strings.TrimSpace(info.Channel.ParentID.String()),
@@ -955,6 +1148,8 @@ func (c *Client) Play(ctx context.Context, videoID string) (Play, error) {
 		Quality:         quality,
 		Sources:         streamSources(ks.AdaptationSet),
 		Title:           plainText(info.Title),
+		Description:     plainText(info.Description),
+		Tags:            tagNames(info.TagList),
 		Author:          plainText(info.User.Name),
 		VideoID:         strings.TrimSpace(info.CurrentVideoInfo.ID.String()),
 		ChannelID:       strings.TrimSpace(info.Channel.ParentID.String()),
@@ -974,6 +1169,40 @@ func (c *Client) Play(ctx context.Context, videoID string) (Play, error) {
 		Collected:       info.IsFavorite,
 		Bananaed:        info.IsThrowBanana,
 	}, nil
+}
+
+// VideoDuration reads a video's running time off its page; the space page's
+// video cards omit it, so the UP page fills them in one by one.
+func (c *Client) VideoDuration(ctx context.Context, videoID string) (time.Duration, error) {
+	videoID = strings.TrimSpace(videoID)
+	if !videoIDRe.MatchString(videoID) {
+		return 0, errors.New("acfun: invalid video id")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, BaseURL+"/v/ac"+videoID, nil)
+	if err != nil {
+		return 0, err
+	}
+	c.headers(req)
+	resp, err := c.client().Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("acfun: HTTP %d", resp.StatusCode)
+	}
+	html, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return 0, err
+	}
+	info, err := pageInfo(html)
+	if err != nil {
+		return 0, err
+	}
+	if info.DurationMillis <= 0 {
+		return 0, errors.New("acfun: no duration")
+	}
+	return time.Duration(info.DurationMillis) * time.Millisecond, nil
 }
 
 // countOf reads a counter the page may render as a number or a string.
@@ -1064,14 +1293,22 @@ func (c *Client) Related(ctx context.Context, videoID string) ([]Video, error) {
 	return out, nil
 }
 
+type acfunTag struct {
+	ID   flexString `json:"id"`
+	Name string     `json:"name"`
+}
+
 type acfunPageInfo struct {
 	CurrentVideoID flexString `json:"currentVideoId"`
 	DougaID        flexString `json:"dougaId"`
+	DurationMillis int64      `json:"durationMillis"`
 	Channel        struct {
 		ParentID   flexString `json:"parentId"`
 		ParentName string     `json:"parentName"`
 	} `json:"channel"`
 	Title            string     `json:"title"`
+	Description      string     `json:"description"`
+	TagList          []acfunTag `json:"tagList"`
 	CommentCount     int        `json:"commentCount"`
 	CreateTime       flexString `json:"createTime"`
 	ViewCount        flexString `json:"viewCount"`
@@ -1348,21 +1585,91 @@ func (c *Client) CommentsWithSource(ctx context.Context, sourceID, sourceType st
 	if err != nil {
 		return CommentPage{}, err
 	}
+	return parseCommentPage(raw, page)
+}
+
+// CommentReplies lists the replies under one root comment. The dedicated
+// sublist endpoint returns them flat, each replyTo naming the reply it answers
+// (0 for the floor owner); page starts at 1.
+func (c *Client) CommentReplies(ctx context.Context, sourceID, sourceType string, commentID int64, page int) (CommentPage, error) {
+	sourceID = strings.TrimSpace(sourceID)
+	sourceType = strings.TrimSpace(sourceType)
+	if sourceID == "" || sourceType == "" || commentID <= 0 {
+		return CommentPage{}, errors.New("acfun: missing comment reply source")
+	}
+	if page < 1 {
+		page = 1
+	}
+	raw, err := c.getJSON(ctx, "/rest/pc-direct/comment/sublist", url.Values{
+		"sourceId":      {sourceID},
+		"sourceType":    {sourceType},
+		"rootCommentId": {strconv.FormatInt(commentID, 10)},
+		"page":          {strconv.Itoa(page)},
+		"limit":         {"20"},
+	})
+	if err != nil {
+		return CommentPage{}, err
+	}
 	var env struct {
-		Result       int `json:"result"`
-		TotalPage    int `json:"totalPage"`
-		RootComments []struct {
-			CommentID    int64      `json:"commentId"`
-			UserName     string     `json:"userName"`
-			UserID       flexString `json:"userId"`
-			Content      string     `json:"content"`
-			PostDate     string     `json:"postDate"`
-			LikeCount    int        `json:"likeCount"`
-			IsUp         bool       `json:"isUp"`
-			UserHeadImgs struct {
-				ThumbnailImageCdnURL string `json:"thumbnailImageCdnUrl"`
-			} `json:"userHeadImgInfo"`
-		} `json:"rootComments"`
+		Result      int           `json:"result"`
+		TotalPage   int           `json:"totalPage"`
+		SubComments []commentJSON `json:"subComments"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return CommentPage{}, err
+	}
+	if env.Result != 0 {
+		return CommentPage{}, errors.New("acfun: comment replies failed")
+	}
+	out := commentsFromJSON(env.SubComments)
+	return CommentPage{Items: out, HasMore: page < env.TotalPage}, nil
+}
+
+type commentJSON struct {
+	CommentID       int64      `json:"commentId"`
+	UserName        string     `json:"userName"`
+	UserID          flexString `json:"userId"`
+	Content         string     `json:"content"`
+	PostDate        string     `json:"postDate"`
+	LikeCount       int        `json:"likeCount"`
+	IsUp            bool       `json:"isUp"`
+	SubCommentCount int        `json:"subCommentCount"`
+	ReplyTo         int64      `json:"replyTo"`
+	ReplyToUserName string     `json:"replyToUserName"`
+	UserHeadImgs    struct {
+		ThumbnailImageCdnURL string `json:"thumbnailImageCdnUrl"`
+	} `json:"userHeadImgInfo"`
+}
+
+func commentsFromJSON(items []commentJSON) []Comment {
+	out := make([]Comment, 0, len(items))
+	for _, it := range items {
+		text := strings.TrimSpace(it.Content)
+		if text == "" {
+			text = "[表情]"
+		}
+		out = append(out, Comment{
+			ID:         it.CommentID,
+			User:       plainText(it.UserName),
+			UserID:     strings.TrimSpace(it.UserID.String()),
+			Avatar:     cleanCover(it.UserHeadImgs.ThumbnailImageCdnURL),
+			Text:       text,
+			Date:       strings.TrimSpace(it.PostDate),
+			Likes:      it.LikeCount,
+			IsUp:       it.IsUp,
+			ReplyCount: it.SubCommentCount,
+			ReplyTo:    plainText(it.ReplyToUserName),
+			ReplyToID:  it.ReplyTo,
+		})
+	}
+	return out
+}
+
+func parseCommentPage(raw []byte, page int) (CommentPage, error) {
+	var env struct {
+		Result       int           `json:"result"`
+		TotalPage    int           `json:"totalPage"`
+		RootComments []commentJSON `json:"rootComments"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return CommentPage{}, err
@@ -1370,24 +1677,7 @@ func (c *Client) CommentsWithSource(ctx context.Context, sourceID, sourceType st
 	if env.Result != 0 {
 		return CommentPage{}, errors.New("acfun: comments failed")
 	}
-	out := make([]Comment, 0, len(env.RootComments))
-	for _, it := range env.RootComments {
-		text := strings.TrimSpace(emoticonRe.ReplaceAllString(it.Content, ""))
-		if text == "" {
-			text = "[表情]"
-		}
-		out = append(out, Comment{
-			ID:     it.CommentID,
-			User:   plainText(it.UserName),
-			UserID: strings.TrimSpace(it.UserID.String()),
-			Avatar: cleanCover(it.UserHeadImgs.ThumbnailImageCdnURL),
-			Text:   text,
-			Date:   strings.TrimSpace(it.PostDate),
-			Likes:  it.LikeCount,
-			IsUp:   it.IsUp,
-		})
-	}
-	return CommentPage{Items: out, HasMore: page < env.TotalPage}, nil
+	return CommentPage{Items: commentsFromJSON(env.RootComments), HasMore: page < env.TotalPage}, nil
 }
 
 // UserVideos lists a user's videos, newest first; page starts at 1.
@@ -1430,7 +1720,7 @@ var (
 	userVideoTitleRe = regexp.MustCompile(`<p class="title[^"]*" title="([^"]*)"`)
 	userVideoImgRe   = regexp.MustCompile(`<img[^>]+src="([^"]+)"`)
 	userVideoInfoRe  = regexp.MustCompile(`<p class="play-info">([^<]*)</p>`)
-	emoticonRe       = regexp.MustCompile(`\[emot=[^\]]*\]`)
+	userVideoDateRe  = regexp.MustCompile(`<p class="date">([^<]*)</p>`)
 )
 
 // parseUserVideos reads the video cards out of a space pagelet's HTML.
@@ -1453,11 +1743,15 @@ func parseUserVideos(html string) []Video {
 		if s := userVideoInfoRe.FindStringSubmatch(block); len(s) > 1 {
 			views = parseWatchCount(s[1])
 		}
+		date := ""
+		if m := userVideoDateRe.FindStringSubmatch(block); len(m) > 1 {
+			date = strings.ReplaceAll(strings.TrimSpace(m[1]), "/", "-")
+		}
 		if !videoIDRe.MatchString(id) || title == "" || cover == "" {
 			continue
 		}
 		seen[id] = true
-		out = append(out, Video{ID: id, Title: title, Cover: cover, Views: views})
+		out = append(out, Video{ID: id, Title: title, Cover: cover, Date: date, Views: views})
 	}
 	return out
 }
@@ -1512,6 +1806,556 @@ func (c *Client) UserInfo(ctx context.Context, userID string) (Profile, error) {
 		Bio:       strings.TrimSpace(env.Profile.Signature),
 	}, nil
 }
+
+// UserDynamics lists a UP's 动态, one page at a time; cursor is "" for the
+// first page and the previous reply's cursor after that.
+func (c *Client) UserDynamics(ctx context.Context, userID, cursor string) ([]UserDynamic, string, error) {
+	userID = strings.TrimSpace(userID)
+	if !videoIDRe.MatchString(userID) {
+		return nil, "", errors.New("acfun: invalid user id")
+	}
+	raw, err := c.getJSON(ctx, "/u/"+userID+"/dynamics", url.Values{"pcursor": {cursor}})
+	if err != nil {
+		return nil, "", err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		Pcursor  string `json:"pcursor"`
+		FeedList []struct {
+			Caption      string `json:"caption"`
+			CoverURL     string `json:"coverUrl"`
+			PlayDuration string `json:"playDuration"`
+			Time         string `json:"time"`
+			ShareURL     string `json:"shareUrl"`
+			ResourceType int    `json:"resourceType"`
+			ArticleTitle string `json:"articleTitle"`
+			ArticleBody  string `json:"articleBody"`
+			Channel      struct {
+				Name string `json:"name"`
+			} `json:"channel"`
+			Description string `json:"description"`
+			Moment      struct {
+				Text           string `json:"text"`
+				ReplaceUbbText string `json:"replaceUbbText"`
+				Imgs           []struct {
+					OriginURL string `json:"originUrl"`
+					URL       string `json:"url"`
+				} `json:"imgs"`
+			} `json:"moment"`
+		} `json:"feedList"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, "", err
+	}
+	if env.Result != 0 {
+		return nil, "", errors.New("acfun: dynamics failed")
+	}
+	out := make([]UserDynamic, 0, len(env.FeedList))
+	for _, it := range env.FeedList {
+		d := UserDynamic{Kind: it.ResourceType, Time: strings.TrimSpace(it.Time)}
+		switch it.ResourceType {
+		case 2:
+			d.ID = firstGroup(acShareIDRe, it.ShareURL)
+			d.Title = plainText(it.Caption)
+			d.Cover = cleanCover(it.CoverURL)
+			d.Duration = parseClock(it.PlayDuration)
+			if !videoIDRe.MatchString(d.ID) || d.Title == "" {
+				continue
+			}
+		case 3:
+			d.ID = firstGroup(acArticleIDRe, it.ShareURL)
+			if d.ID == "" {
+				// Article shares come as /v/?ac=<id> like videos do.
+				d.ID = firstGroup(acShareIDRe, it.ShareURL)
+			}
+			d.Title = plainText(it.ArticleTitle)
+			d.Text = plainText(it.Description)
+			d.Body = it.ArticleBody
+			d.Channel = plainText(it.Channel.Name)
+			d.Cover = cleanCover(it.CoverURL)
+			if d.Title == "" {
+				continue
+			}
+		case 10:
+			// text keeps the UBB ([img], [at], [emot]) the feed renders inline;
+			// replaceUbbText is its flattened form.
+			d.Text = plainText(firstNonEmpty(it.Moment.Text, it.Moment.ReplaceUbbText))
+			for _, img := range it.Moment.Imgs {
+				if src := cleanCover(firstNonEmpty(img.OriginURL, img.URL)); src != "" {
+					d.Images = append(d.Images, src)
+				}
+			}
+			if len(d.Images) > 4 {
+				d.Images = d.Images[:4]
+			}
+			d.Cover = cleanCover(it.CoverURL)
+			if d.Text == "" && len(d.Images) == 0 {
+				continue
+			}
+		default:
+			// 番剧 and other resource kinds have no surface in this app.
+			continue
+		}
+		out = append(out, d)
+	}
+	return out, strings.TrimSpace(env.Pcursor), nil
+}
+
+// UserFollows lists who userID follows (kind "following") or its 粉丝
+// ("followed"), ten per page, as the space page renders them.
+func (c *Client) UserFollows(ctx context.Context, userID, kind string, page int) ([]UserBrief, error) {
+	userID = strings.TrimSpace(userID)
+	if !videoIDRe.MatchString(userID) {
+		return nil, errors.New("acfun: invalid user id")
+	}
+	kn := strings.TrimSpace(kind)
+	quick := "ac-space-following-user-list"
+	if kn == "followed" {
+		quick = "ac-space-followed-user-list"
+	} else {
+		kn = "following"
+	}
+	if page < 1 {
+		page = 1
+	}
+	q := url.Values{
+		"quickViewId": {quick},
+		"ajaxpipe":    {"1"},
+		"reqID":       {"1"},
+		"type":        {kn},
+		"page":        {strconv.Itoa(page)},
+		"pageSize":    {"10"},
+	}
+	raw, err := c.getJSON(ctx, "/u/"+userID, q)
+	if err != nil {
+		return nil, err
+	}
+	if i := bytes.Index(raw, fetchStreamMarker); i >= 0 {
+		raw = raw[:i]
+	}
+	var env struct {
+		HTML string `json:"html"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	// "#following" vs "#followed": the widget HTML has one <li> per user.
+	out := make([]UserBrief, 0, 10)
+	for _, m := range acFollowBlockRe.FindAllStringSubmatch(env.HTML, -1) {
+		block := m[1]
+		am := acFollowAvatarRe.FindStringSubmatch(block)
+		if len(am) < 3 {
+			continue
+		}
+		b := UserBrief{
+			ID:     am[1],
+			Avatar: cleanCover(stdhtml.UnescapeString(am[2])),
+			Name:   plainText(stdhtml.UnescapeString(firstGroup(acFollowNameRe, block))),
+			Bio:    strings.Join(strings.Fields(plainText(stdhtml.UnescapeString(firstGroup(acFollowDescRe, block)))), " "),
+		}
+		for _, cm := range acFollowCountRe.FindAllStringSubmatch(block, -1) {
+			switch cm[1] {
+			case "关注":
+				b.Following = strings.TrimSpace(cm[2])
+			case "粉丝":
+				b.Fans = strings.TrimSpace(cm[2])
+			case "投稿":
+				b.Videos = strings.TrimSpace(cm[2])
+			}
+		}
+		if !videoIDRe.MatchString(b.ID) || b.Name == "" {
+			continue
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+// ArticleFeed lists the 文章 channel's newest entries, twenty at a time;
+// cursor is "" for the first page and the previous reply's cursor after that.
+func (c *Client) ArticleFeed(ctx context.Context, cursor string) ([]Article, string, error) {
+	if strings.TrimSpace(cursor) == "" {
+		cursor = "first_page"
+	}
+	raw, err := c.postForm(ctx, "/rest/pc-direct/article/feed", url.Values{
+		"cursor":   {cursor},
+		"limit":    {"20"},
+		"sortType": {"lastCommentTime"},
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	var env struct {
+		Result int    `json:"result"`
+		Cursor string `json:"cursor"`
+		Data   []struct {
+			ArticleID   int64  `json:"articleId"`
+			Title       string `json:"title"`
+			CreateTime  int64  `json:"createTime"`
+			UserID      int64  `json:"userId"`
+			UserName    string `json:"userName"`
+			Description string `json:"description"`
+			RealmName   string `json:"realmName"`
+			ViewCount   string `json:"formatViewCount"`
+			CommentNum  string `json:"formatCommentCount"`
+			CoverInfo   struct {
+				Thumbnail string `json:"thumbnailImageCdnUrl"`
+			} `json:"coverImgInfo"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, "", err
+	}
+	if env.Result != 0 {
+		return nil, "", errors.New("acfun: article feed failed")
+	}
+	out := make([]Article, 0, len(env.Data))
+	for _, it := range env.Data {
+		a := Article{
+			ID:       strconv.FormatInt(it.ArticleID, 10),
+			Title:    plainText(it.Title),
+			Cover:    cleanCover(it.CoverInfo.Thumbnail),
+			Author:   plainText(it.UserName),
+			AuthorID: strconv.FormatInt(it.UserID, 10),
+			Channel:  plainText(it.RealmName),
+			Desc:     plainText(it.Description),
+			Views:    strings.TrimSpace(it.ViewCount),
+			Comments: strings.TrimSpace(it.CommentNum),
+		}
+		if it.CreateTime > 0 {
+			a.Time = time.UnixMilli(it.CreateTime).Format("2006-01-02")
+		}
+		if !videoIDRe.MatchString(a.ID) || a.Title == "" {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out, strings.TrimSpace(env.Cursor), nil
+}
+
+// Article reads one 文章's title, author, tags and HTML body.
+func (c *Client) Article(ctx context.Context, articleID string) (Article, error) {
+	articleID = strings.TrimSpace(articleID)
+	if !videoIDRe.MatchString(articleID) {
+		return Article{}, errors.New("acfun: invalid article id")
+	}
+	raw, err := c.getJSON(ctx, "/rest/pc-direct/article/info", url.Values{"articleId": {articleID}})
+	if err != nil {
+		return Article{}, err
+	}
+	var env struct {
+		Result      int        `json:"result"`
+		ArticleID   string     `json:"articleId"`
+		Title       string     `json:"title"`
+		Description string     `json:"description"`
+		CreateTime  string     `json:"createTime"`
+		CoverURL    string     `json:"coverUrl"`
+		Views       string     `json:"formatViewCount"`
+		Comments    string     `json:"formatCommentCount"`
+		LikeCount   flexString `json:"likeCount"`
+		StowCount   flexString `json:"stowCount"`
+		BananaCount flexString `json:"bananaCount"`
+		IsLike      bool       `json:"isLike"`
+		IsFavorite  bool       `json:"isFavorite"`
+		IsBananaed  bool       `json:"isThrowBanana"`
+		Channel     struct {
+			Name string `json:"name"`
+		} `json:"channel"`
+		Realm struct {
+			Name string `json:"realmName"`
+		} `json:"realm"`
+		User struct {
+			ID          string     `json:"id"`
+			Name        string     `json:"name"`
+			Head        string     `json:"headUrl"`
+			Avatar      string     `json:"avatarImage"`
+			IsFollowing bool       `json:"isFollowing"`
+			FanCount    flexString `json:"fanCountValue"`
+			Follows     flexString `json:"followingCountValue"`
+			Posts       flexString `json:"contributeCountValue"`
+		} `json:"user"`
+		TagList []struct {
+			Name string `json:"name"`
+		} `json:"tagList"`
+		Parts []struct {
+			Content string `json:"content"`
+		} `json:"parts"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return Article{}, err
+	}
+	if env.Result != 0 {
+		return Article{}, errors.New("acfun: article failed")
+	}
+	a := Article{
+		ID:       firstNonEmpty(env.ArticleID, articleID),
+		Title:    plainText(env.Title),
+		Cover:    cleanCover(env.CoverURL),
+		Author:   plainText(env.User.Name),
+		AuthorID: env.User.ID,
+		Avatar:   cleanCover(firstNonEmpty(env.User.Head, env.User.Avatar)),
+		Time:     strings.TrimSpace(env.CreateTime),
+		Channel:  plainText(firstNonEmpty(env.Channel.Name, env.Realm.Name)),
+		Desc:     plainText(env.Description),
+		Views:    strings.TrimSpace(env.Views),
+		Comments: strings.TrimSpace(env.Comments),
+
+		AuthorFollowing:   env.User.IsFollowing,
+		AuthorFans:        env.User.FanCount.String(),
+		AuthorFollowCount: env.User.Follows.String(),
+		AuthorPosts:       env.User.Posts.String(),
+		LikeCount:         countOf(env.LikeCount),
+		StowCount:         countOf(env.StowCount),
+		BananaCount:       countOf(env.BananaCount),
+		Liked:             env.IsLike,
+		Favorited:         env.IsFavorite,
+		Bananaed:          env.IsBananaed,
+	}
+	for _, t := range env.TagList {
+		if n := plainText(t.Name); n != "" {
+			a.Tags = append(a.Tags, n)
+		}
+	}
+	var body strings.Builder
+	for _, p := range env.Parts {
+		if s := strings.TrimSpace(p.Content); s != "" {
+			if body.Len() > 0 {
+				body.WriteString("\n")
+			}
+			body.WriteString(s)
+		}
+	}
+	a.Body = body.String()
+	return a, nil
+}
+
+var (
+	userArticleRe     = regexp.MustCompile(`(?s)<article class="ac-space-article[^"]*"[^>]*>(.*?)</article>`)
+	userArticleLinkRe = regexp.MustCompile(`<a class="title line" href="/a/ac(\d+)"[^>]*title="([^"]*)"`)
+	userArticleInfoRe = regexp.MustCompile(`发布于\s*([^<]*?)\s*/\s*([0-9]*)\s*条评论\s*/\s*([0-9]*)\s*人围观`)
+)
+
+// UserArticles lists the articles a UP published, newest first, as the article
+// page's 最新投稿 rail shows them.
+func (c *Client) UserArticles(ctx context.Context, userID string) ([]Article, error) {
+	userID = strings.TrimSpace(userID)
+	if !videoIDRe.MatchString(userID) {
+		return nil, errors.New("acfun: invalid user id")
+	}
+	q := url.Values{
+		"quickViewId": {"ac-space-article-list"},
+		"reqID":       {"1"},
+		"ajaxpipe":    {"1"},
+		"type":        {"article"},
+		"order":       {"newest"},
+		"page":        {"1"},
+		"pageSize":    {"12"},
+	}
+	raw, err := c.getJSON(ctx, "/u/"+userID, q)
+	if err != nil {
+		return nil, err
+	}
+	if i := bytes.Index(raw, fetchStreamMarker); i >= 0 {
+		raw = raw[:i]
+	}
+	var env struct {
+		HTML string `json:"html"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	out := make([]Article, 0, 12)
+	for _, m := range userArticleRe.FindAllStringSubmatch(env.HTML, -1) {
+		block := m[1]
+		lm := userArticleLinkRe.FindStringSubmatch(block)
+		if len(lm) < 3 {
+			continue
+		}
+		a := Article{ID: lm[1], Title: plainText(stdhtml.UnescapeString(lm[2])), Author: userID}
+		if im := userArticleInfoRe.FindStringSubmatch(block); len(im) > 3 {
+			a.Time = strings.ReplaceAll(strings.TrimSpace(im[1]), "/", "-")
+			a.Comments = strings.TrimSpace(im[2])
+			a.Views = strings.TrimSpace(im[3])
+		}
+		if !videoIDRe.MatchString(a.ID) || a.Title == "" {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+// SetArticleLike likes or unlikes an article.
+func (c *Client) SetArticleLike(ctx context.Context, articleID string, like bool) error {
+	articleID = strings.TrimSpace(articleID)
+	if !videoIDRe.MatchString(articleID) {
+		return errors.New("acfun: invalid article id")
+	}
+	tok, err := c.interactToken(ctx)
+	if err != nil {
+		return err
+	}
+	action := "add"
+	if !like {
+		action = "delete"
+	}
+	raw, err := c.postFormURL(ctx, "https://kuaishouzt.com/rest/zt/interact/"+action, url.Values{
+		"objectId":               {articleID},
+		"objectType":             {"3"},
+		"userId":                 {tok.userID},
+		"acfun.midground.api_st": {tok.token},
+		"kpn":                    {"ACFUN_APP"},
+		"kpf":                    {"PC_WEB"},
+		"subBiz":                 {"mainApp"},
+		"interactType":           {"1"},
+	})
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return err
+	}
+	if env.Result != 1 {
+		if env.ErrorMsg == "" {
+			env.ErrorMsg = "点赞失败"
+		}
+		return errors.New("acfun: " + env.ErrorMsg)
+	}
+	return nil
+}
+
+// SetArticleFavorite adds an article to, or removes it from, the favorites.
+func (c *Client) SetArticleFavorite(ctx context.Context, articleID string, favorite bool) error {
+	articleID = strings.TrimSpace(articleID)
+	if !videoIDRe.MatchString(articleID) {
+		return errors.New("acfun: invalid article id")
+	}
+	path, form := "/rest/pc-direct/favorite", url.Values{
+		"resourceId":   {articleID},
+		"resourceType": {"3"},
+	}
+	if !favorite {
+		path = "/rest/pc-direct/unFavorite"
+		form = url.Values{"resourceIds": {articleID}, "resourceType": {"3"}}
+	}
+	raw, err := c.postForm(ctx, path, form)
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return err
+	}
+	if env.Result != 0 {
+		if env.ErrorMsg == "" {
+			env.ErrorMsg = "收藏失败"
+		}
+		return errors.New("acfun: " + env.ErrorMsg)
+	}
+	return nil
+}
+
+// ThrowArticleBanana feeds count bananas to an article.
+func (c *Client) ThrowArticleBanana(ctx context.Context, articleID string, count int) (int, error) {
+	articleID = strings.TrimSpace(articleID)
+	if !videoIDRe.MatchString(articleID) {
+		return 0, errors.New("acfun: invalid article id")
+	}
+	if count <= 0 {
+		count = 1
+	}
+	raw, err := c.postForm(ctx, "/rest/pc-direct/banana/throwBanana", url.Values{
+		"resourceId":   {articleID},
+		"count":        {strconv.Itoa(count)},
+		"resourceType": {"3"},
+	})
+	if err != nil {
+		return 0, err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
+		ExtData  struct {
+			BananaRealCount int `json:"bananaRealCount"`
+		} `json:"extData"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return 0, err
+	}
+	if env.Result != 0 {
+		if env.ErrorMsg == "" {
+			env.ErrorMsg = "投蕉失败"
+		}
+		return 0, errors.New("acfun: " + env.ErrorMsg)
+	}
+	n := env.ExtData.BananaRealCount
+	if n <= 0 {
+		n = count
+	}
+	return n, nil
+}
+
+// Emotions maps the site's newer "acfun" emoticon ids to their image URLs, as
+// comments encode them as [emot=acfun,<id>/].
+func (c *Client) Emotions(ctx context.Context) (map[string]string, error) {
+	raw, err := c.postForm(ctx, "/rest/pc-direct/emotion/getUserEmotion", url.Values{})
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Result int `json:"result"`
+		Packs  []struct {
+			Emotions []struct {
+				ID    flexString `json:"id"`
+				Small struct {
+					ThumbnailURL string `json:"thumbnailImageCdnUrl"`
+					Thumbnail    struct {
+						CdnURLs []struct {
+							URL string `json:"url"`
+						} `json:"cdnUrls"`
+					} `json:"thumbnailImage"`
+				} `json:"smallImageInfo"`
+			} `json:"emotions"`
+		} `json:"emotionPackageList"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if env.Result != 0 {
+		return nil, errors.New("acfun: emotions failed")
+	}
+	out := map[string]string{}
+	for _, p := range env.Packs {
+		for _, e := range p.Emotions {
+			src := e.Small.ThumbnailURL
+			if src == "" && len(e.Small.Thumbnail.CdnURLs) > 0 {
+				src = e.Small.Thumbnail.CdnURLs[0].URL
+			}
+			id := strings.TrimSpace(e.ID.String())
+			if id != "" && src != "" {
+				out[id] = cleanCover(strings.Replace(src, "http://", "https://", 1))
+			}
+		}
+	}
+	return out, nil
+}
+
+var (
+	acShareIDRe      = regexp.MustCompile(`[?&]ac=([0-9]+)`)
+	acArticleIDRe    = regexp.MustCompile(`/a/ac([0-9]+)`)
+	acFollowBlockRe  = regexp.MustCompile(`(?s)<li>(.*?)</li>`)
+	acFollowAvatarRe = regexp.MustCompile(`(?s)<a href="/u/([0-9]+)"[^>]*class="name">\s*<img src="([^"]+)"`)
+	acFollowNameRe   = regexp.MustCompile(`<a href="/u/[0-9]+"[^>]*class="name">([^<]+)</a>`)
+	acFollowCountRe  = regexp.MustCompile(`(关注|粉丝|投稿)<span class="nums">([^<]*)</span>`)
+	acFollowDescRe   = regexp.MustCompile(`(?s)<p class="desc">(.*?)</p>`)
+)
 
 // MonkeyVideos reads the 猴子推荐 picks off AcFun's homepage.
 func (c *Client) MonkeyVideos(ctx context.Context) ([]Video, error) {
@@ -1999,27 +2843,30 @@ func (c *Client) BangumiEpisodeInfo(ctx context.Context, bangumiID, videoID stri
 		return Play{}, errors.New("acfun: truncated bangumi data")
 	}
 	var raw struct {
-		VideoID        flexString `json:"videoId"`
-		ItemID         flexString `json:"itemId"`
-		Title          string     `json:"title"`
-		EpisodeName    string     `json:"episodeName"`
-		BangumiTitle   string     `json:"bangumiTitle"`
-		Introduction   string     `json:"introduction"`
-		PlayCount      flexString `json:"playCount"`
-		CommentCount   int        `json:"commentCount"`
-		StowCount      flexString `json:"stowCount"`
-		BananaCount    flexString `json:"bananaCount"`
-		IsLike         bool       `json:"isLike"`
-		IsFavorite     bool       `json:"isFavorite"`
-		IsThrowBanana  bool       `json:"isThrowBanana"`
-		Online         flexString `json:"online"`
+		VideoID       flexString      `json:"videoId"`
+		ItemID        flexString      `json:"itemId"`
+		Title         string          `json:"title"`
+		EpisodeName   string          `json:"episodeName"`
+		BangumiTitle  string          `json:"bangumiTitle"`
+		Introduction  string          `json:"introduction"`
+		BangumiIntro  string          `json:"bangumiIntro"`
+		BangumiStyles []acfunTag      `json:"bangumiStyleList"`
+		HotTags       json.RawMessage `json:"hotTags"`
+		PlayCount     flexString      `json:"playCount"`
+		CommentCount  int             `json:"commentCount"`
+		StowCount     flexString      `json:"stowCount"`
+		BananaCount   flexString      `json:"bananaCount"`
+		IsLike        bool            `json:"isLike"`
+		IsFavorite    bool            `json:"isFavorite"`
+		IsThrowBanana bool            `json:"isThrowBanana"`
+		Online        flexString      `json:"online"`
 		// bangumi-series level counters — these are what AcFun's web UI
 		// shows on the theater page; per-episode like/banana counters are
 		// absent or tiny, so prefer the series-level values.
-		BangumiLikeCount  flexString `json:"bangumiLikeCount"`
+		BangumiLikeCount   flexString `json:"bangumiLikeCount"`
 		BangumiBananaCount flexString `json:"bangumiBananaCount"`
-		BangumiIsLike     bool       `json:"bangumiIsLike"`
-		CurrentVideoInfo struct {
+		BangumiIsLike      bool       `json:"bangumiIsLike"`
+		CurrentVideoInfo   struct {
 			UploadTime       flexString `json:"uploadTime"`
 			DanmakuCountShow flexString `json:"danmakuCountShow"`
 		} `json:"currentVideoInfo"`
@@ -2042,19 +2889,25 @@ func (c *Client) BangumiEpisodeInfo(ctx context.Context, bangumiID, videoID stri
 	// If the bangumiData's current video id doesn't match, we still have
 	// what we need because bangumiData always mirrors the latest-played
 	// episode's counters; callers only use this Play for metadata, not URL.
+	tags := tagNames(raw.BangumiStyles)
+	if len(tags) == 0 {
+		tags = hotTagNames(raw.HotTags)
+	}
 	return Play{
-		Title:          firstNonEmpty(strings.TrimSpace(raw.EpisodeName), strings.TrimSpace(raw.Title)),
-		VideoID:        strings.TrimSpace(raw.VideoID.String()),
-		Views:          countOf(raw.PlayCount),
-		Danmakus:       countOf(raw.CurrentVideoInfo.DanmakuCountShow),
-		CommentCount:   raw.CommentCount,
-		Favorites:      countOf(raw.StowCount),
-		Likes:          likeCount,
-		Bananas:        bananaCount,
-		Liked:          isLike,
-		Collected:      raw.IsFavorite,
-		Bananaed:       raw.IsThrowBanana,
-		UploadTime:     strings.TrimSpace(raw.CurrentVideoInfo.UploadTime.String()),
+		Title:        firstNonEmpty(strings.TrimSpace(raw.EpisodeName), strings.TrimSpace(raw.Title)),
+		Description:  plainText(firstNonEmpty(raw.BangumiIntro, raw.Introduction)),
+		Tags:         tags,
+		VideoID:      strings.TrimSpace(raw.VideoID.String()),
+		Views:        countOf(raw.PlayCount),
+		Danmakus:     countOf(raw.CurrentVideoInfo.DanmakuCountShow),
+		CommentCount: raw.CommentCount,
+		Favorites:    countOf(raw.StowCount),
+		Likes:        likeCount,
+		Bananas:      bananaCount,
+		Liked:        isLike,
+		Collected:    raw.IsFavorite,
+		Bananaed:     raw.IsThrowBanana,
+		UploadTime:   strings.TrimSpace(raw.CurrentVideoInfo.UploadTime.String()),
 	}, nil
 }
 

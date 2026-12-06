@@ -2,12 +2,14 @@ package app
 
 import (
 	"fmt"
+	"html"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/acfun"
+	"douyin/internal/dy"
 )
 
 // acfunView draws the MyAcFun mode: rank tabs or search results, and the
@@ -59,11 +61,13 @@ func (a *app) acfunView(c *ui.Context, d *acfunApp) {
 		})
 		a.topRight(c)
 		ui.Row(c.Key("acfun-main-row")).Fill().AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c.Key("acfun-main")).Grow(1).Children(func() {
+			ui.Column(c.Key("acfun-main")).Grow(1).MinHeight(0).Children(func() {
 				a.acfunTopBar(c, d)
-				ui.Column(c.Key("acfun-body")).Grow(1).PaddingStart(contentLeft).Children(func() {
+				ui.Column(c.Key("acfun-body")).Grow(1).MinHeight(0).PaddingStart(contentLeft).Children(func() {
 					if d.player != nil {
 						a.acfunPlayerView(c, d)
+					} else if d.article != nil {
+						a.acfunArticleView(c, d)
 					} else if d.user != nil {
 						a.acfunUserView(c, d)
 					} else if d.series != nil && !d.searching {
@@ -182,6 +186,10 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 					}
 				})
 			}
+			if !d.searching && acfunChannelID(d) == "63" {
+				a.acfunArticleFeedView(c, d)
+				return
+			}
 			ui.Row(c.Key("acfun-period-row")).Height(46).Padding(0, 24, 10, 24).AlignItems(ui.Center).Gap(8).Children(func() {
 				for i, tab := range acfunTabs {
 					on := d.tab == i
@@ -236,6 +244,24 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 			})
 		}
 
+		if d.searching {
+			ui.Row(c.Key("acfun-search-tabs")).Height(44).Padding(0, 24, 0, 24).Gap(8).AlignItems(ui.Center).Children(func() {
+				for i, label := range []string{"视频", "文章"} {
+					res := chip(c.Key(fmt.Sprintf("acfun-search-tab:%d", i)), label, d.searchTab == i)
+					if res.Clicked() && d.searchTab != i {
+						d.searchTab = i
+						if i == 1 && !d.searchArticles.loaded && !d.searchArticles.loading {
+							a.acfunLoadSearchArticles(d, 1)
+						}
+					}
+				}
+			})
+			if d.searchTab == 1 {
+				a.acfunSearchArticlesView(c, d)
+				return
+			}
+		}
+
 		l := &d.feed
 		more := func() {}
 		first := func() { a.acfunLoadFeed(d, 1) }
@@ -251,6 +277,148 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 		}
 		a.acfunGrid(c, d, l, more, first, pageNav)
 	})
+}
+
+// acfunArticleFeedView is the 文章 channel: its newest entries, cursored.
+func (a *app) acfunArticleFeedView(c *ui.Context, d *acfunApp) {
+	l := &d.articles
+	ui.Row(c.Key("acfun-article-feed-head")).Height(40).Padding(0, 24, 4, 24).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, tl("文章")).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
+		ui.Text(c, tl("最新更新")).FontSize(12).TextColor(pal.faint).SingleLine()
+	})
+	n := len(l.items)
+	l.list.KeepOffset = true
+	l.list.Key = func(row int) any {
+		if row == n {
+			return "foot"
+		}
+		return row
+	}
+	ui.List(c.Key("acfun-article-feed"), &l.list, n+1, func(row int) {
+		if row >= n-3 && l.cursor != "" && !l.loading && l.err == "" && n > 0 {
+			a.acfunLoadArticles(d, l.cursor, false)
+		}
+		if row == n {
+			ui.Column(c.Key("acfun-article-foot")).Padding(20, 0, 28, 0).AlignItems(ui.Center).Gap(8).Children(func() {
+				text := ""
+				switch {
+				case l.err != "":
+					text = l.err
+				case l.loading:
+					text = "载入中…"
+				case l.loaded && n == 0:
+					text = "暂无文章"
+				case l.loaded && l.cursor == "":
+					text = "没有更多了"
+				}
+				if text != "" {
+					ui.Text(c, tl(text)).FontSize(12.5).TextColor(onOff(l.err != "", pal.accent, pal.faint)).MaxLines(2)
+				}
+				if l.err != "" {
+					if ui.Button(c.Key("acfun-article-retry"), tl("重试")).Clicked() {
+						a.acfunLoadArticles(d, "", true)
+					}
+				}
+			})
+			return
+		}
+		a.acfunArticleRow(c, d, l.items[row], row)
+	}).Grow(1).Padding(4, 24, 0, 24)
+}
+
+// acfunSearchArticlesView is the 文章 half of the search results.
+func (a *app) acfunSearchArticlesView(c *ui.Context, d *acfunApp) {
+	l := &d.searchArticles
+	n := len(l.items)
+	l.list.KeepOffset = true
+	l.list.Key = func(row int) any {
+		if row == n {
+			return "foot"
+		}
+		return row
+	}
+	ui.List(c.Key("acfun-search-articles"), &l.list, n+1, func(row int) {
+		if row >= n-3 && l.hasMore && !l.loading && l.err == "" && n > 0 {
+			a.acfunLoadSearchArticles(d, l.page+1)
+		}
+		if row == n {
+			ui.Column(c.Key("acfun-search-articles-foot")).Padding(20, 0, 28, 0).AlignItems(ui.Center).Gap(8).Children(func() {
+				text := ""
+				switch {
+				case l.err != "":
+					text = l.err
+				case l.loading:
+					text = "载入中…"
+				case l.loaded && n == 0:
+					text = "没有找到相关文章"
+				case l.loaded && !l.hasMore:
+					text = "没有更多了"
+				}
+				if text != "" {
+					ui.Text(c, tl(text)).FontSize(12.5).TextColor(onOff(l.err != "", pal.accent, pal.faint)).MaxLines(2)
+				}
+				if l.err != "" {
+					if ui.Button(c.Key("acfun-search-articles-retry"), tl("重试")).Clicked() {
+						a.acfunLoadSearchArticles(d, 1)
+					}
+				}
+			})
+			return
+		}
+		a.acfunArticleRow(c, d, l.items[row], row)
+	}).Grow(1).Padding(4, 24, 0, 24)
+}
+
+// acfunArticleRow is one article of the 文章 channel feed.
+func (a *app) acfunArticleRow(c *ui.Context, d *acfunApp, it acfun.Article, i int) {
+	b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-article:%d", i))).FillWidth().Row().
+		AlignItems(ui.Start).Gap(14).Padding(12, 0, 12, 0).FocusRing(false).Label(tl(it.Title))
+	b.Children(func() {
+		if it.Cover != "" {
+			cover := ui.Box(c).Width(168).Height(96).Radius(8).Clip().Background(pal.well)
+			cover.Children(func() {
+				if d.img != nil {
+					if bmp := d.img.getSized(it.Cover, coverEdge); bmp != nil {
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+					}
+				}
+				if b.Hovered() {
+					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.06))
+				}
+			})
+		}
+		ui.Column(c).Grow(1).Gap(6).Children(func() {
+			title := ui.Text(c, tl(it.Title)).FontSize(15).FontWeight(600).TextColor(pal.text).MaxLines(2)
+			if b.Hovered() {
+				title.TextColor(pal.strong)
+			}
+			if it.Desc != "" {
+				ui.Text(c, tl(it.Desc)).FontSize(12.5).TextColor(pal.muted).MaxLines(2)
+			}
+			meta := it.Author
+			for _, part := range []string{it.Time, it.Channel} {
+				if strings.TrimSpace(part) == "" {
+					continue
+				}
+				if meta != "" {
+					meta += " · "
+				}
+				meta += part
+			}
+			if it.Views != "" {
+				if meta != "" {
+					meta += " · "
+				}
+				meta += it.Views + " 阅读"
+			}
+			if meta != "" {
+				ui.Text(c, tl(meta)).FontSize(12).TextColor(pal.faint).SingleLine()
+			}
+		})
+	})
+	if b.Clicked() {
+		a.acfunOpenArticleItem(d, it)
+	}
 }
 
 func (a *app) acfunGrid(c *ui.Context, d *acfunApp, l *acfunList, more, retry func(), pageNav func(int)) {
@@ -340,17 +508,25 @@ func (a *app) acfunGrid(c *ui.Context, d *acfunApp, l *acfunList, more, retry fu
 }
 
 func (a *app) acfunCard(c *ui.Context, d *acfunApp, v acfun.Video) ui.Element {
-	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(tl(v.Title))
-	b.Children(func() {
-		cover := ui.Box(c).AspectRatio(16.0 / 9.0).Radius(10).Clip().Background(pal.well)
+	ownPage := d.user != nil // the UP's own page hides their name under each title
+	col := ui.Column(c).AlignItems(ui.Stretch).Justify(ui.Start).Gap(8)
+	col.Children(func() {
+		cover := ui.ButtonBase(c.Key("cover")).AspectRatio(16.0 / 9.0).Radius(10).Clip().
+			FocusRing(false).Label(tl(v.Title))
 		cover.Children(func() {
 			if d.img != nil {
 				if bmp := d.img.getSized(v.Cover, coverEdge); bmp != nil {
 					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
 				}
 			}
-			if b.Hovered() {
+			if cover.Hovered() {
 				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.06))
+			}
+			if v.Views != "" {
+				ui.Row(c).Absolute().Left(6).Bottom(6).Height(20).PaddingX(6).Radius(5).
+					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
+					ui.Text(c, tl(v.Views)).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
+				})
 			}
 			if v.Duration > 0 {
 				ui.Row(c).Absolute().Right(6).Bottom(6).Height(20).PaddingX(6).Radius(5).
@@ -359,26 +535,52 @@ func (a *app) acfunCard(c *ui.Context, d *acfunApp, v acfun.Video) ui.Element {
 				})
 			}
 		})
-		title := ui.Text(c, tl(v.Title)).FontSize(14).TextColor(pal.text).MaxLines(2)
-		if b.Hovered() {
-			title.TextColor(pal.strong)
+		if cover.Clicked() {
+			a.acfunPlay(d, v)
 		}
-		sub := strings.TrimSpace(v.Author)
-		if v.Views != "" {
-			if sub != "" {
-				sub += " · " + v.Views
-			} else {
-				sub = v.Views
+
+		titleBtn := ui.ButtonBase(c.Key("title")).FillWidth().FocusRing(false).Label(tl(v.Title))
+		titleBtn.Children(func() {
+			t := ui.Text(c, tl(v.Title)).FontSize(14).TextColor(pal.text).MaxLines(2)
+			if cover.Hovered() || titleBtn.Hovered() {
+				t.TextColor(pal.strong)
 			}
+		})
+		if titleBtn.Clicked() {
+			a.acfunPlay(d, v)
 		}
-		if sub != "" {
-			ui.Text(c, tl(sub)).FontSize(12).TextColor(pal.faint).SingleLine()
+
+		if ownPage {
+			if v.Date != "" {
+				ui.Text(c, tl(v.Date)).FontSize(12).TextColor(pal.faint).SingleLine()
+			}
+			return
 		}
+		ui.Row(c.Key("meta")).Gap(6).AlignItems(ui.Center).Children(func() {
+			if v.Date != "" {
+				ui.Text(c, tl(v.Date)).FontSize(12).TextColor(pal.faint).SingleLine()
+				ui.Text(c, "·").FontSize(12).TextColor(pal.faint).SingleLine()
+			}
+			if v.Author == "" {
+				return
+			}
+			if v.AuthorID == "" {
+				ui.Text(c, tl(v.Author)).FontSize(12).TextColor(pal.faint).SingleLine()
+				return
+			}
+			link := ui.ButtonBase(c.Key("author")).Padding(0, 0, 0, 0).FocusRing(false).Label(tl("打开 UP 主主页"))
+			link.Children(func() {
+				u := ui.Text(c, tl(v.Author)).FontSize(12).TextColor(pal.faint).SingleLine()
+				if link.Hovered() {
+					u.TextColor(pal.accent)
+				}
+			})
+			if link.Clicked() {
+				a.acfunOpenUser(d, acfunAuthor{ID: v.AuthorID, Name: v.Author})
+			}
+		})
 	})
-	if b.Clicked() {
-		a.acfunPlay(d, v)
-	}
-	return b
+	return col
 }
 
 // acfunMonkeyView is the 猴子推荐 section: AcFun's daily hand-picked videos.
@@ -702,6 +904,7 @@ func (a *app) acfunUserView(c *ui.Context, d *acfunApp) {
 	if u == nil {
 		return
 	}
+	a.acfunEnsureEmotions(d)
 	ui.Column(c.Key("acfun-user")).Fill().Children(func() {
 		ui.Row(c.Key("acfun-user-head")).Padding(18, 24, 12, 24).Gap(14).AlignItems(ui.Center).Children(func() {
 			av := ui.Box(c.Key("acfun-user-avatar")).Width(56).Height(56).Radius(28).Clip().Background(pal.well)
@@ -734,11 +937,813 @@ func (a *app) acfunUserView(c *ui.Context, d *acfunApp) {
 			})
 			a.acfunFollowButton(c, "acfun-user-follow", acfunAuthor{ID: u.id, Name: u.name, Following: u.following}, false)
 		})
-		ui.Row(c.Key("acfun-user-title")).Padding(4, 24, 8, 24).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("TA 的视频")).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
+		ui.Row(c.Key("acfun-user-tabs")).Padding(0, 24, 10, 24).Gap(6).AlignItems(ui.Center).Children(func() {
+			for i, label := range []string{"TA 的视频", "动态", "关注", "粉丝"} {
+				text := tl(label)
+				if i == 2 && u.followingCount != "" {
+					text += " " + u.followingCount
+				}
+				if i == 3 && u.fans != "" {
+					text += " " + u.fans
+				}
+				on := u.tab == i
+				b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-user-tab:%d", i))).Height(30).PaddingX(12).Radius(15).
+					FocusRing(false).Label(tl(text))
+				switch {
+				case on:
+					b.Background(pal.accent.Alpha(0.12))
+				case b.Hovered():
+					b.Background(pal.hover)
+				}
+				b.Children(func() {
+					ui.Text(c, tl(text)).FontSize(13).FontWeight(onOff(on, 700, 500)).TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
+				})
+				if b.Clicked() && !on {
+					u.tab = i
+					switch i {
+					case 1:
+						if !u.dyn.loaded && !u.dyn.loading {
+							a.acfunLoadUserDynamics(d)
+						}
+					case 2:
+						if !u.followingList.loaded && !u.followingList.loading {
+							a.acfunLoadUserFollows(d, false, 1)
+						}
+					case 3:
+						if !u.fansList.loaded && !u.fansList.loading {
+							a.acfunLoadUserFollows(d, true, 1)
+						}
+					}
+				}
+			}
 		})
-		a.acfunGrid(c, d, &u.list, func() { a.acfunLoadUserVideos(d, u.list.page+1) }, func() { a.acfunLoadUserVideos(d, 1) }, nil)
+		switch u.tab {
+		case 1:
+			a.acfunUserDynamics(c, d, u)
+		case 2:
+			a.acfunUserFollows(c, d, u, false)
+		case 3:
+			a.acfunUserFollows(c, d, u, true)
+		default:
+			a.acfunGrid(c, d, &u.list, func() { a.acfunLoadUserVideos(d, u.list.page+1) }, func() { a.acfunLoadUserVideos(d, 1) }, nil)
+		}
 	})
+}
+
+// acfunUserDynamics is the UP's 动态 tab: one row per uploaded video.
+func (a *app) acfunUserDynamics(c *ui.Context, d *acfunApp, u *acfunUserPage) {
+	l := &u.dyn
+	switch {
+	case l.loading && len(l.items) == 0:
+		ui.Column(c).Fill().Center().Children(func() {
+			ui.Text(c, tl("载入中…")).FontSize(12.5).TextColor(pal.faint)
+		})
+	case l.err != "" && len(l.items) == 0:
+		ui.Column(c).Fill().Center().Gap(8).Children(func() {
+			ui.Text(c, tl(l.err)).FontSize(12).TextColor(pal.faint).MaxLines(3)
+			if ui.Button(c.Key("acfun-dyn-retry"), tl("重试")).Clicked() {
+				a.acfunLoadUserDynamics(d)
+			}
+		})
+	case l.loaded && len(l.items) == 0:
+		ui.Column(c).Fill().Center().Children(func() {
+			ui.Text(c, tl("暂无动态")).FontSize(12.5).TextColor(pal.faint)
+		})
+	default:
+		l.list.KeepOffset = true
+		ui.List(c.Key("acfun-user-dyn"), &l.list, len(l.items)+1, func(i int) {
+			if i >= len(l.items) {
+				if l.cursor != "" && !l.loading && l.err == "" {
+					a.acfunLoadUserDynamics(d)
+				}
+				ui.Row(c).Height(44).Center().Children(func() {
+					text := ""
+					switch {
+					case l.loading:
+						text = "载入中…"
+					case l.cursor == "":
+						text = "没有更多了"
+					}
+					if text != "" {
+						ui.Text(c, tl(text)).FontSize(12).TextColor(pal.faint)
+					}
+				})
+				return
+			}
+			it := l.items[i]
+			switch it.Kind {
+			case 2:
+				b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-dyn:%d", i))).FillWidth().Height(84).
+					Row().AlignItems(ui.Center).Gap(12).FocusRing(false).Label(tl(it.Title))
+				b.Children(func() {
+					cover := ui.Box(c).Width(120).Height(68).Radius(8).Clip().Background(pal.well)
+					cover.Children(func() {
+						if d.img != nil {
+							if bmp := d.img.getSized(it.Cover, thumbEdge); bmp != nil {
+								ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+							}
+						}
+						if it.Duration > 0 {
+							ui.Row(c).Absolute().Right(6).Bottom(6).Height(20).PaddingX(6).Radius(5).
+								AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
+								ui.Text(c, tl(clockShort(it.Duration))).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
+							})
+						}
+					})
+					ui.Column(c).Grow(1).Gap(6).Children(func() {
+						ui.Text(c, tl(it.Title)).FontSize(13.5).FontWeight(600).TextColor(pal.text).MaxLines(2)
+						ui.Text(c, tl(it.Time)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+					})
+				})
+				if b.Clicked() {
+					a.acfunPlay(d, acfun.Video{ID: it.ID, Title: it.Title, Cover: it.Cover, Author: u.name, Duration: it.Duration})
+				}
+			case 3:
+				a.acfunDynArticle(c, d, it, i)
+			default:
+				a.acfunDynMoment(c, d, it, i)
+			}
+		}).Grow(1).Padding(6, 24, 12, 24)
+	}
+}
+
+// acfunDynArticle is one 文章 entry of the UP's 动态; clicking opens the reader.
+func (a *app) acfunDynArticle(c *ui.Context, d *acfunApp, it acfun.UserDynamic, i int) {
+	b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-dyn-article:%d", i))).FillWidth().Column().
+		AlignItems(ui.Stretch).Padding(10, 0, 10, 0).Gap(6).FocusRing(false).Label(tl(it.Title))
+	b.Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, tl("文章")).FontSize(11).FontWeight(600).TextColor(pal.accent).SingleLine()
+			ui.Text(c, tl(it.Time)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+		})
+		ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
+			if it.Cover != "" {
+				cover := ui.Box(c).Width(120).Height(68).Radius(8).Clip().Background(pal.well)
+				cover.Children(func() {
+					if d.img != nil {
+						if bmp := d.img.getSized(it.Cover, thumbEdge); bmp != nil {
+							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+						}
+					}
+				})
+			}
+			ui.Column(c).Grow(1).Gap(4).Children(func() {
+				ui.Text(c, tl(it.Title)).FontSize(13.5).FontWeight(600).TextColor(pal.text).MaxLines(2)
+				if it.Text != "" {
+					ui.Text(c, tl(it.Text)).FontSize(12).TextColor(pal.muted).MaxLines(2)
+				}
+			})
+		})
+	})
+	if b.Clicked() {
+		a.acfunOpenArticle(d, it)
+	}
+}
+
+// acfunDynMoment is one 文字/图片 entry of the UP's 动态.
+func (a *app) acfunDynMoment(c *ui.Context, d *acfunApp, it acfun.UserDynamic, i int) {
+	ui.Column(c.Key(fmt.Sprintf("acfun-dyn-moment:%d", i))).FillWidth().Padding(10, 0, 10, 0).Gap(8).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, tl("动态")).FontSize(11).FontWeight(600).TextColor(pal.accent).SingleLine()
+			ui.Text(c, tl(it.Time)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+		})
+		if it.Text != "" {
+			// Moments carry [img], [at] and [emot] UBB like comments do.
+			a.acfunRichText(c, d, it.Text, 13, 4)
+		}
+		if len(it.Images) > 0 {
+			ui.Row(c).Gap(6).Children(func() {
+				for j, src := range it.Images {
+					btn := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-dyn-img:%d:%d", i, j))).Width(96).Height(96).
+						Radius(6).Clip().FocusRing(false).Label(tl("查看大图"))
+					btn.Children(func() {
+						if d.img == nil {
+							return
+						}
+						if bmp, player := d.img.getMotion("acfun-dyn:"+src, src, 192); bmp != nil {
+							if player != nil {
+								ui.Video(c, player).Size(96, 96)
+							} else {
+								ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+							}
+						}
+					})
+					if btn.Clicked() {
+						a.acfunOpenDynImages(d, it.Images, j)
+					}
+				}
+			})
+		}
+	})
+}
+
+// acfunArticleView shows one 文章 with the author/interaction/comment rail.
+func (a *app) acfunArticleView(c *ui.Context, d *acfunApp) {
+	ar := d.article
+	if ar == nil {
+		return
+	}
+	a.acfunEnsureEmotions(d)
+	ui.Row(c.Key("acfun-article")).Fill().AlignItems(ui.Stretch).MinHeight(0).Clip().Children(func() {
+		ui.Column(c.Key("acfun-article-main")).Grow(1).MinWidth(0).MinHeight(0).Clip().Children(func() {
+			ui.Row(c.Key("acfun-article-head")).Shrink(0).Padding(18, 24, 8, 24).Gap(10).AlignItems(ui.Start).Children(func() {
+				if iconButton(c.Key("acfun-article-back"), iconBack, 18, pal.muted, "返回").Clicked() {
+					d.article = nil
+				}
+				ui.Column(c).Grow(1).Gap(6).Children(func() {
+					ui.Text(c, tl(ar.title)).FontSize(20).FontWeight(700).TextColor(pal.strong).MaxLines(3)
+					meta := ar.author
+					for _, part := range []string{ar.time, ar.channel} {
+						if part != "" {
+							meta += " · " + part
+						}
+					}
+					if ar.views != "" {
+						meta += " · " + ar.views + " 阅读"
+					}
+					if ar.commentCount != "" {
+						meta += " · " + ar.commentCount + " 评论"
+					}
+					ui.Text(c, tl(meta)).FontSize(12).TextColor(pal.faint).SingleLine()
+				})
+			})
+			if len(ar.blocks) == 0 {
+				text := ""
+				switch {
+				case ar.err != "":
+					text = ar.err
+				case ar.loading:
+					text = "载入中…"
+				default:
+					text = "没有内容"
+				}
+				ui.Column(c.Key("acfun-article-status")).Grow(1).MinHeight(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					ui.Text(c, tl(text)).FontSize(13).TextColor(onOff(ar.err != "", pal.accent, pal.faint)).MaxLines(2)
+				})
+				return
+			}
+			ar.list.KeepOffset = true
+			ui.List(c.Key("acfun-article-body"), &ar.list, len(ar.blocks), func(i int) {
+				blk := ar.blocks[i]
+				ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
+					if blk.Image != "" {
+						a.acfunArticleImage(c, d, ar, blk.Image, i)
+						return
+					}
+					ui.Row(c).Width(760).Padding(8, 20, 8, 20).Children(func() {
+						a.acfunRichText(c, d, blk.Text, 14.5, 0)
+					})
+				})
+			}).Grow(1).MinHeight(0)
+		})
+		a.acfunArticleRail(c, d, ar)
+	})
+}
+
+// acfunArticleRail is the article's right column: author, actions, and the
+// 最新投稿 / 评论 tabs, as AcFun's own article page puts them.
+func (a *app) acfunArticleRail(c *ui.Context, d *acfunApp, ar *acfunArticle) {
+	ui.Column(c.Key("acfun-article-rail-wrap")).Width(344).FillHeight().MinHeight(0).Clip().Padding(8, 4, 12, 12).Children(func() {
+		ui.Column(c.Key("acfun-article-rail")).Fill().MinHeight(0).Clip().
+			Background(pal.raised).Border(1, pal.cardBorder).Radius(12).Children(func() {
+			a.acfunArticleUpCard(c, d, ar)
+			a.acfunArticleActions(c, d, ar)
+			labels := []string{"最新投稿", "评论"}
+			if ar.commentCount != "" {
+				labels[1] += " " + ar.commentCount
+			} else if n := len(ar.comments.items); n > 0 {
+				labels[1] += " " + fmt.Sprintf("%d", n)
+			}
+			ui.Row(c.Key("acfun-article-rail-tabs")).FillWidth().Height(42).PaddingX(8).Gap(6).
+				AlignItems(ui.Center).Children(func() {
+				for i, label := range labels {
+					on := ar.railTab == i
+					b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-article-tab:%d", i))).Grow(1).Basis(0).Height(30).
+						Radius(8).FocusRing(false).Label(tl(label))
+					switch {
+					case on:
+						b.Background(pal.accent.Alpha(0.1))
+					case b.Hovered():
+						b.Background(pal.hover)
+					}
+					b.Children(func() {
+						ui.Text(c, tl(label)).FontSize(12.5).FontWeight(onOff(on, 700, 500)).
+							TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
+					})
+					if b.Clicked() {
+						ar.railTab = i
+					}
+				}
+			})
+			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+			if ar.railTab == 1 {
+				a.acfunArticleCommentsPane(c, d, ar)
+			} else {
+				a.acfunArticlePostsPane(c, d, ar)
+			}
+		})
+	})
+}
+
+// acfunArticlePostsPane is the rail's 最新投稿 page.
+func (a *app) acfunArticlePostsPane(c *ui.Context, d *acfunApp, ar *acfunArticle) {
+	n := len(ar.posts.items)
+	ar.posts.list.KeepOffset = true
+	ui.List(c.Key("acfun-article-post-list"), &ar.posts.list, n+1, func(i int) {
+		if i == n {
+			ui.Column(c.Key("acfun-article-post-foot")).Padding(16, 12, 20, 12).AlignItems(ui.Center).Children(func() {
+				text := ""
+				switch {
+				case ar.posts.err != "":
+					text = ar.posts.err
+				case ar.posts.loading:
+					text = "载入中…"
+				case ar.posts.loaded && n == 0:
+					text = "暂无投稿"
+				}
+				if text != "" {
+					ui.Text(c, tl(text)).FontSize(11.5).TextColor(onOff(ar.posts.err != "", pal.accent, pal.faint)).MaxLines(2)
+				}
+			})
+			return
+		}
+		a.acfunArticlePostRow(c, d, ar.posts.items[i])
+	}).Grow(1).MinHeight(0)
+}
+
+// acfunArticleCommentsPane is the rail's 评论 page, with its composer pinned.
+func (a *app) acfunArticleCommentsPane(c *ui.Context, d *acfunApp, ar *acfunArticle) {
+	ui.Column(c.Key("acfun-article-cm-pane")).Grow(1).MinHeight(0).Children(func() {
+		n := len(ar.comments.items)
+		ar.comments.list.KeepOffset = true
+		ui.List(c.Key("acfun-article-cm-list"), &ar.comments.list, n+1, func(i int) {
+			if i >= n-2 && ar.comments.hasMore && !ar.comments.loading && ar.comments.err == "" && n > 0 {
+				a.acfunLoadArticleComments(d, ar, ar.comments.page+1)
+			}
+			if i == n {
+				ui.Column(c.Key("acfun-article-cm-foot")).Padding(16, 12, 20, 12).AlignItems(ui.Center).Gap(6).Children(func() {
+					text := ""
+					switch {
+					case ar.comments.err != "":
+						text = ar.comments.err
+					case ar.comments.loading:
+						text = "载入中…"
+					case !ar.comments.loaded:
+						text = "载入评论中…"
+					case n == 0:
+						text = "暂无评论"
+					}
+					if text != "" {
+						ui.Text(c, tl(text)).FontSize(11.5).TextColor(onOff(ar.comments.err != "", pal.accent, pal.faint)).MaxLines(2)
+					}
+					if ar.comments.err != "" {
+						if ui.Button(c.Key("acfun-article-cm-retry"), tl("重试")).Clicked() {
+							a.acfunLoadArticleComments(d, ar, 1)
+						}
+					}
+				})
+				return
+			}
+			a.acfunCommentRow(c, d, ar.comments.items[i], ar.comments.sourceID, ar.comments.sourceType)
+		}).Grow(1).MinHeight(0)
+		ui.Row(c.Key("acfun-article-compose")).FillWidth().Height(46).Padding(8, 10, 8, 10).Gap(8).
+			AlignItems(ui.Center).Border(1, pal.hairline).Children(func() {
+			in := ui.TextInputBase(c.Key("acfun-article-comment-input"), &ar.draft).Grow(1).MinWidth(0).Height(30).
+				Placeholder(tl("发一条评论吧")).PlaceholderColor(pal.faint).TextColor(pal.strong).
+				FontSize(12.5).Label(tl("评论内容"))
+			if in.Submitted() {
+				a.acfunArticleSubmitComment(d)
+			}
+			ready := strings.TrimSpace(ar.draft) != ""
+			b := ui.ButtonBase(c.Key("acfun-article-comment-send")).Height(30).PaddingX(12).Radius(8).Center().
+				FocusRing(false).Label(tl("发送评论"))
+			b.Background(onOff(ready, pal.accent, pal.well)).Children(func() {
+				ui.Text(c, tl("发送")).FontSize(12).FontWeight(600).TextColor(onOff(ready, white, pal.faint))
+			})
+			if b.Clicked() {
+				a.acfunArticleSubmitComment(d)
+			}
+		})
+	})
+}
+
+// acfunArticleUpCard is the rail's author box with a follow button.
+func (a *app) acfunArticleUpCard(c *ui.Context, d *acfunApp, ar *acfunArticle) {
+	ui.Column(c.Key("acfun-article-up")).FillWidth().Padding(12, 12, 10, 12).Gap(8).Children(func() {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			av := ui.ButtonBase(c.Key("acfun-article-up-avatar")).Width(44).Height(44).Radius(22).Clip().
+				FocusRing(false).Background(pal.well).Label(tl("打开 UP 主主页"))
+			av.Children(func() {
+				if d.img != nil {
+					if bmp := d.img.getSized(ar.authorAvatar, 88); bmp != nil {
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+					}
+				}
+			})
+			if av.Clicked() && ar.authorID != "" {
+				a.acfunOpenUser(d, acfunAuthor{ID: ar.authorID, Name: ar.author, Avatar: ar.authorAvatar, Following: ar.authorFollow})
+			}
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				name := ar.author
+				if name == "" {
+					name = ar.authorID
+				}
+				link := ui.ButtonBase(c.Key("acfun-article-up-name")).Height(20).Padding(0, 0, 0, 0).FocusRing(false).Label(tl("打开 UP 主主页"))
+				link.Children(func() {
+					u := ui.Text(c, tl(name)).FontSize(13.5).FontWeight(700).TextColor(pal.strong).SingleLine()
+					if link.Hovered() {
+						u.TextColor(pal.accent)
+					}
+				})
+				if link.Clicked() && ar.authorID != "" {
+					a.acfunOpenUser(d, acfunAuthor{ID: ar.authorID, Name: ar.author, Avatar: ar.authorAvatar, Following: ar.authorFollow})
+				}
+				ui.Text(c, tl(ar.channel)).FontSize(11).TextColor(pal.faint).SingleLine()
+			})
+		})
+		ui.Row(c).Gap(16).Children(func() {
+			for _, st := range []struct{ label, value string }{
+				{"投稿", ar.authorPosts}, {"关注", ar.authorFollows}, {"粉丝", ar.authorFans},
+			} {
+				ui.Column(c).Gap(1).Children(func() {
+					ui.Text(c, tl(st.value)).FontSize(13).FontWeight(700).TextColor(pal.strong).SingleLine()
+					ui.Text(c, tl(st.label)).FontSize(10.5).TextColor(pal.faint).SingleLine()
+				})
+			}
+		})
+		if ar.authorID != "" {
+			b := ui.ButtonBase(c.Key("acfun-article-follow")).FillWidth().Height(30).Radius(8).Center().
+				FocusRing(false).Label(tl("关注"))
+			b.Background(onOff(ar.authorFollow, pal.well, pal.accent)).Children(func() {
+				ui.Text(c, tl(onOff(ar.authorFollow, "已关注", "+ 关注"))).FontSize(12.5).FontWeight(600).
+					TextColor(onOff(ar.authorFollow, pal.muted, white))
+			})
+			if b.Clicked() {
+				a.acfunToggleFollow(d, acfunAuthor{ID: ar.authorID, Name: ar.author, Following: ar.authorFollow})
+			}
+		}
+	})
+}
+
+// acfunArticleActions is the rail's 点赞 / 收藏 / 投蕉 row.
+func (a *app) acfunArticleActions(c *ui.Context, d *acfunApp, ar *acfunArticle) {
+	ui.Row(c.Key("acfun-article-actions")).FillWidth().Padding(10, 12, 10, 12).Gap(8).Children(func() {
+		act := func(key string, icon *ui.SVG, count int64, on bool, label string, click func()) {
+			b := ui.ButtonBase(c.Key(key)).Grow(1).Basis(0).Height(32).Radius(8).Center().FocusRing(false).Label(tl(label))
+			b.Background(onOff(on, pal.accent.Alpha(0.12), pal.well)).Children(func() {
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, icon).Size(14, 14).TextColor(onOff(on, pal.accent, pal.muted))
+					if count > 0 {
+						ui.Text(c, tl(biliCount(count))).FontSize(11.5).TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
+					}
+				})
+			})
+			if b.Clicked() {
+				click()
+			}
+		}
+		act("acfun-article-like", iconHeart, ar.likes, ar.liked, "点赞", func() { a.acfunArticleToggleLike(d) })
+		act("acfun-article-stow", iconStar, ar.stows, ar.favorited, "收藏", func() { a.acfunArticleToggleFavorite(d) })
+		act("acfun-article-banana", iconBanana, ar.bananas, ar.bananaed, "投蕉", func() { a.acfunArticleThrowBanana(d) })
+	})
+}
+
+// acfunArticlePostRow is one 最新投稿 entry in the rail.
+func (a *app) acfunArticlePostRow(c *ui.Context, d *acfunApp, p acfun.Article) {
+	b := ui.ButtonBase(c.Key("acfun-article-post:"+p.ID)).FillWidth().Padding(8, 12, 8, 12).
+		Column().AlignItems(ui.Stretch).Gap(3).FocusRing(false).Label(tl(p.Title))
+	b.Children(func() {
+		ui.Text(c, tl(p.Title)).FontSize(12.5).FontWeight(600).TextColor(pal.text).MaxLines(2)
+		meta := ""
+		if p.Time != "" {
+			meta = p.Time
+		}
+		if p.Views != "" {
+			meta += onOff(meta != "", " · ", "") + p.Views + " 阅读"
+		}
+		if p.Comments != "" {
+			meta += onOff(meta != "", " · ", "") + p.Comments + " 评论"
+		}
+		if meta != "" {
+			ui.Text(c, tl(meta)).FontSize(11).TextColor(pal.faint).SingleLine()
+		}
+	})
+	if b.Clicked() {
+		a.acfunOpenArticleItem(d, p)
+	}
+}
+
+// acfunRichText draws a comment or paragraph, turning [emot=pack,id/] and
+// [img=标题]URL[/img] into the pictures AcFun's web client shows.
+func (a *app) acfunRichText(c *ui.Context, d *acfunApp, text string, size float32, maxLines int) {
+	// Comments also carry [font]/[size]/[color] styling codes; drop them and
+	// decode entities so the words themselves show. Older ones break lines
+	// with <br/>, which becomes a newline instead of showing as text.
+	text = acfunStyleTagRe.ReplaceAllString(text, "")
+	text = strings.ReplaceAll(html.UnescapeString(text), "\uFFFC", "")
+	text = strings.TrimSpace(acfunBrTagRe.ReplaceAllString(text, "\n"))
+	if !acfunRichRe.MatchString(text) {
+		t := ui.Text(c, tl(text)).FontSize(size).TextColor(pal.text)
+		if maxLines > 0 {
+			t.MaxLines(maxLines)
+		}
+		return
+	}
+	ui.Row(c).Wrap().AlignItems(ui.Center).Gap(2).Children(func() {
+		addText := func(s string) {
+			if s == "" {
+				return
+			}
+			t := ui.Text(c, tl(s)).FontSize(size).TextColor(pal.text).Wrap().Shrink(1).MinWidth(0)
+			if maxLines > 0 {
+				t.MaxLines(maxLines)
+			}
+		}
+		last := 0
+		for _, m := range acfunRichRe.FindAllStringSubmatchIndex(text, -1) {
+			addText(text[last:m[0]])
+			if m[6] >= 0 {
+				a.acfunRichImage(c, d, text[m[6]:m[7]])
+				last = m[1]
+				continue
+			}
+			if m[8] >= 0 {
+				href, label := text[m[8]:m[9]], text[m[10]:m[11]]
+				link := ui.ButtonBase(c.Key("acfun-link:"+href)).Padding(0, 0, 0, 0).FocusRing(false).Label(tl(label))
+				link.Children(func() {
+					u := ui.Text(c, tl(label)).FontSize(size).TextColor(pal.accent).Wrap().Shrink(1).MinWidth(0)
+					if maxLines > 0 {
+						u.MaxLines(maxLines)
+					}
+					if link.Hovered() {
+						u.TextColor(pal.strong)
+					}
+				})
+				if link.Clicked() {
+					a.openInBrowser(href)
+				}
+				last = m[1]
+				continue
+			}
+			if m[12] >= 0 {
+				a.acfunRichResource(c, d, text[m[12]:m[13]], text[m[14]:m[15]], size)
+				last = m[1]
+				continue
+			}
+			if m[16] >= 0 {
+				uid, name := text[m[16]:m[17]], text[m[18]:m[19]]
+				at := ui.ButtonBase(c.Key("acfun-at:"+uid+"#"+name)).Padding(0, 0, 0, 0).FocusRing(false).Label(tl("打开 UP 主主页"))
+				at.Children(func() {
+					u := ui.Text(c, tl("@"+name)).FontSize(size).TextColor(pal.accent).SingleLine()
+					if at.Hovered() {
+						u.TextColor(pal.strong)
+					}
+				})
+				if at.Clicked() && uid != "" {
+					a.acfunOpenUser(d, acfunAuthor{ID: uid, Name: name})
+				}
+				last = m[1]
+				continue
+			}
+			pack, id := text[m[2]:m[3]], text[m[4]:m[5]]
+			src := ""
+			if pack == "acfun" {
+				if d != nil {
+					src = d.emo[id]
+				}
+			} else {
+				src = "https://cdn.aixifan.com/dotnet/20130418/umeditor/dialogs/emotion/images/" + pack + "/" + id + ".gif"
+			}
+			drawn := false
+			if src != "" && d != nil && d.img != nil {
+				if bmp, player := d.img.getMotion("acfun-emot:"+src, src, 40); bmp != nil {
+					if player != nil {
+						ui.Video(c, player).Width(18).Height(18)
+					} else {
+						ui.Image(c, bmp).Width(18).Height(18)
+					}
+					drawn = true
+				}
+			}
+			if !drawn {
+				addText(text[m[0]:m[1]])
+			}
+			last = m[1]
+		}
+		addText(text[last:])
+	})
+}
+
+// acfunRichImage draws one [img]...[/img] picture, scaled to a thumbnail and
+// opening the lightbox when clicked.
+func (a *app) acfunRichImage(c *ui.Context, d *acfunApp, src string) {
+	if src == "" || d == nil || d.img == nil {
+		return
+	}
+	bmp, player := d.img.getMotion("acfun-rich:"+src, src, 480)
+	if bmp == nil {
+		return // it shows on the next frame, once loaded
+	}
+	w, h := bmp.Size()
+	fw, fh := float32(w), float32(h)
+	const maxW, maxH = float32(200), float32(150)
+	if fw > maxW {
+		fh, fw = fh*maxW/fw, maxW
+	}
+	if fh > maxH {
+		fw, fh = fw*maxH/fh, maxH
+	}
+	if fw < 60 {
+		fw, fh = 60, 60
+	}
+	b := ui.ButtonBase(c.Key("acfun-rich-img:" + src)).Width(fw).Height(fh).Radius(6).Clip().
+		FocusRing(false).Label(tl("查看大图"))
+	b.Children(func() {
+		if player != nil {
+			ui.Video(c, player).Size(fw, fh).Clip().Radius(6)
+			return
+		}
+		ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+	})
+	if b.Clicked() {
+		a.openPicViewer(d.img, []dy.CommentPic{{Thumb: src, Origin: src}}, 0)
+	}
+}
+
+// acfunRichResource draws a comment's [resource ...]...[/resource] as the link
+// card AcFun's web client shows: its icon and title; a video plays in-app.
+func (a *app) acfunRichResource(c *ui.Context, d *acfunApp, attrs, label string, size float32) {
+	label = strings.TrimSpace(label)
+	id, typ, icon := "", "", ""
+	if m := acfunResIDRe.FindStringSubmatch(attrs); len(m) > 1 {
+		id = m[1]
+	}
+	if m := acfunResTypeRe.FindStringSubmatch(attrs); len(m) > 1 {
+		typ = m[1]
+	}
+	if m := acfunResIconRe.FindStringSubmatch(attrs); len(m) > 1 {
+		icon = m[1]
+	}
+	if label == "" {
+		label = id
+	}
+	b := ui.ButtonBase(c.Key("acfun-res:"+id+"#"+label)).Row().AlignItems(ui.Center).Gap(6).
+		Padding(3, 8, 3, 8).Radius(6).Background(pal.well).FocusRing(false).Label(tl(label))
+	b.Children(func() {
+		if icon != "" && d != nil && d.img != nil {
+			if bmp := d.img.getSized(icon, 40); bmp != nil {
+				ui.Image(c, bmp).Width(18).Height(18).Radius(3)
+			}
+		}
+		ui.Text(c, tl(label)).FontSize(size).TextColor(onOff(b.Hovered(), pal.strong, pal.accent)).MaxLines(2)
+	})
+	if b.Clicked() && id != "" {
+		switch typ {
+		case "2": // a video
+			a.acfunPlay(d, acfun.Video{ID: id, Title: label})
+		default:
+			a.openInBrowser("https://www.acfun.cn/a/ac" + id)
+		}
+	}
+}
+
+// acfunArticleImage is one picture in the article body, scaled to its aspect;
+// a GIF or an animated WebP plays in place.
+func (a *app) acfunArticleImage(c *ui.Context, d *acfunApp, ar *acfunArticle, src string, i int) {
+	var bmp *ui.Bitmap
+	var player *ui.VideoPlayer
+	if d.img != nil {
+		bmp, player = d.img.getMotion("acfun-article:"+src, src, 900)
+	}
+	w, h := float32(720), float32(405)
+	if bmp != nil {
+		if bw, bh := bmp.Size(); bw > 0 && bh > 0 {
+			h = w * float32(bh) / float32(bw)
+			if h > 880 {
+				h = 880
+				w = h * float32(bw) / float32(bh)
+			}
+		}
+	}
+	btn := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-article-img:%d", i))).Width(w).Height(h).Radius(8).
+		Clip().FocusRing(false).Label(tl("查看大图"))
+	btn.Children(func() {
+		switch {
+		case player != nil:
+			ui.Video(c, player).Size(w, h)
+		case bmp != nil:
+			ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain)
+		}
+	})
+	if btn.Clicked() {
+		idx := 0
+		for k, u := range ar.images {
+			if u == src {
+				idx = k
+				break
+			}
+		}
+		a.acfunOpenDynImages(d, ar.images, idx)
+	}
+}
+
+// acfunOpenDynImages shows a 动态's pictures in the lightbox.
+func (a *app) acfunOpenDynImages(d *acfunApp, urls []string, idx int) {
+	if d == nil || d.img == nil || len(urls) == 0 {
+		return
+	}
+	pics := make([]dy.CommentPic, 0, len(urls))
+	for _, u := range urls {
+		pics = append(pics, dy.CommentPic{Thumb: u, Origin: u})
+	}
+	a.picViewer.label = "查看动态图片"
+	a.picViewer.saveTitle = "保存图片"
+	a.picViewer.saveBase = "dynamic"
+	a.openPicViewer(d.img, pics, idx)
+}
+
+// acfunUserFollows is the UP's 关注 or 粉丝 tab, one row per user.
+func (a *app) acfunUserFollows(c *ui.Context, d *acfunApp, u *acfunUserPage, fans bool) {
+	l, empty := &u.followingList, "TA 还没有关注任何人"
+	if fans {
+		l, empty = &u.fansList, "TA 还没有粉丝"
+	}
+	switch {
+	case l.loading && len(l.items) == 0:
+		ui.Column(c).Fill().Center().Children(func() {
+			ui.Text(c, tl("载入中…")).FontSize(12.5).TextColor(pal.faint)
+		})
+	case l.err != "" && len(l.items) == 0:
+		ui.Column(c).Fill().Center().Gap(8).Children(func() {
+			ui.Text(c, tl(l.err)).FontSize(12).TextColor(pal.faint).MaxLines(3)
+			if ui.Button(c.Key("acfun-follows-retry"), tl("重试")).Clicked() {
+				a.acfunLoadUserFollows(d, fans, 1)
+			}
+		})
+	case l.loaded && len(l.items) == 0:
+		ui.Column(c).Fill().Center().Children(func() {
+			ui.Text(c, tl(empty)).FontSize(12.5).TextColor(pal.faint)
+		})
+	default:
+		l.list.KeepOffset = true
+		ui.List(c.Key(fmt.Sprintf("acfun-user-follows:%v", fans)), &l.list, len(l.items)+1, func(i int) {
+			if i >= len(l.items) {
+				if l.hasMore && !l.loading {
+					a.acfunLoadUserFollows(d, fans, l.page+1)
+				}
+				ui.Row(c).Height(44).Center().Children(func() {
+					text := ""
+					switch {
+					case l.loading:
+						text = "载入中…"
+					case !l.hasMore:
+						text = "没有更多了"
+					}
+					if text != "" {
+						ui.Text(c, tl(text)).FontSize(12).TextColor(pal.faint)
+					}
+				})
+				return
+			}
+			b := l.items[i]
+			row := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-follow-row:%d", i))).FillWidth().Height(64).
+				Row().AlignItems(ui.Center).Gap(12).FocusRing(false).Label(tl(b.Name))
+			row.Children(func() {
+				av := ui.Box(c).Width(40).Height(40).Radius(20).Clip().Background(pal.well)
+				av.Children(func() {
+					if d.img != nil {
+						if bmp := d.img.getSized(b.Avatar, 80); bmp != nil {
+							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+						}
+					}
+				})
+				ui.Column(c).Grow(1).Gap(3).Children(func() {
+					ui.Text(c, tl(b.Name)).FontSize(13.5).FontWeight(600).TextColor(pal.text).SingleLine()
+					stats := ""
+					for _, s := range []struct{ label, count string }{
+						{"关注", b.Following}, {"粉丝", b.Fans}, {"投稿", b.Videos},
+					} {
+						if s.count == "" {
+							continue
+						}
+						if stats != "" {
+							stats += " · "
+						}
+						stats += s.label + " " + s.count
+					}
+					if stats != "" {
+						ui.Text(c, tl(stats)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+					}
+					if b.Bio != "" {
+						ui.Text(c, tl(b.Bio)).FontSize(11.5).TextColor(pal.muted).SingleLine()
+					}
+				})
+			})
+			if row.Clicked() {
+				a.acfunOpenUser(d, acfunAuthor{ID: b.ID, Name: b.Name, Avatar: b.Avatar, Fans: b.Fans})
+			}
+		}).Grow(1).Padding(6, 24, 12, 24)
+	}
 }
 
 // acfunFollowButton draws 关注/已关注 for an author, on the dark player or the
@@ -790,6 +1795,8 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 			// The bar's fade state is shared with the collapsed rail's button.
 			var barAlpha float32
 			var wantControls bool
+			// The quality and speed buttons' rects anchor their menus above them.
+			var qualityRect, speedRect ui.Rect
 			stage.Children(func() {
 				// The bottom bar fades out once the pointer rests, and comes
 				// back on move or hover. Menus, the composer's focus and a
@@ -895,12 +1902,21 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 					controls.PassThrough()
 				}
 				controls.Children(func() {
-					a.acfunPlayerStats(c, d, dp)
-					if !dp.live {
-						ui.Row(c).Padding(8, 12, 0, 12).Children(func() {
+					if dp.live {
+						a.acfunPlayerStats(c, d, dp)
+					} else {
+						// 播放/评论数与弹幕输入同一排，进度条在下方。
+						ui.Row(c.Key("acfun-player-topline")).FillWidth().Height(40).PaddingX(12).Gap(8).
+							AlignItems(ui.Center).Children(func() {
+							a.acfunPlayerStats(c, d, dp)
+							ui.Box(c).Grow(1)
+							a.acfunDanmakuComposer(c, d)
+							ui.Box(c).Grow(1)
+						})
+						ui.Row(c).Padding(2, 12, 0, 12).Children(func() {
 							a.acfunProgress(c, dp, at, dur)
 						})
-						a.acfunDanmakuComposer(c, d)
+						a.acfunPlayerIntro(c, d, dp)
 					}
 					ui.Row(c).Height(44).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
 						// Back to the rank list keeps 全屏: only the player is
@@ -952,14 +1968,20 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 							if qLabel == "" {
 								qLabel = "清晰度"
 							}
-							if ytHudPill(c, "acfun-ctrl-quality", qLabel, dp.qualityOpen) {
+							qb := acfunHudPill(c, "acfun-ctrl-quality", qLabel, dp.qualityOpen)
+							qualityRect = qb.Bounds()
+							if qb.Clicked() {
 								dp.qualityOpen = !dp.qualityOpen
 								dp.speedOpen = false
 							}
 						}
-						if !dp.live && ytHudPill(c, "acfun-ctrl-speed", fmt.Sprintf("%gx", a.playSpeed()), dp.speedOpen) {
-							dp.speedOpen = !dp.speedOpen
-							dp.qualityOpen = false
+						if !dp.live {
+							sb := acfunHudPill(c, "acfun-ctrl-speed", fmt.Sprintf("%gx", a.playSpeed()), dp.speedOpen)
+							speedRect = sb.Bounds()
+							if sb.Clicked() {
+								dp.speedOpen = !dp.speedOpen
+								dp.qualityOpen = false
+							}
 						}
 						ui.Text(c, tl(dp.video.Author)).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().MaxWidth(180)
 						ui.Box(c).Grow(1)
@@ -1011,7 +2033,7 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 						}
 					})
 				})
-				a.acfunStagePopovers(c, d)
+				a.acfunStagePopovers(c, d, stageBounds, qualityRect, speedRect)
 				// Collapsed, the rail's button floats over the video's edge
 				// rather than taking a column of its own.
 				if dp.railClosed {
@@ -1038,8 +2060,7 @@ func (a *app) acfunDanmakuComposer(c *ui.Context, d *acfunApp) {
 	if dp == nil {
 		return
 	}
-	ui.Row(c.Key("acfun-dm-compose")).FillWidth().Height(40).PaddingX(12).Gap(8).
-		AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+	ui.Row(c.Key("acfun-dm-compose")).Height(40).Gap(8).AlignItems(ui.Center).Children(func() {
 		in := ui.TextInputBase(c.Key("acfun-dm-input"), &dp.dmDraft).Bind(&dp.dmBox).Width(360).Height(28).Radius(8).
 			PaddingX(8).Background(ui.RGBA(255, 255, 255, 0.12)).Placeholder(tl("发一条弹幕吧")).
 			PlaceholderColor(ui.RGBA(255, 255, 255, 0.45)).TextColor(white).FontSize(12.5).Label(tl("弹幕内容"))
@@ -1064,13 +2085,34 @@ func (a *app) acfunDanmakuComposer(c *ui.Context, d *acfunApp) {
 }
 
 // acfunStagePopovers draws the quality and speed menus above the controls.
-func (a *app) acfunStagePopovers(c *ui.Context, d *acfunApp) {
+// acfunStagePopovers draws the quality and speed menus above the buttons that
+// opened them.
+func (a *app) acfunStagePopovers(c *ui.Context, d *acfunApp, stage, qualityBtn, speedBtn ui.Rect) {
 	dp := d.player
 	if dp == nil || (!dp.qualityOpen && !dp.speedOpen) {
 		return
 	}
-	panel := func(key string, right, width float32) ui.Element {
-		return ui.Column(c.Key(key)).Absolute().Right(right).Bottom(62).Width(width).Padding(6).Gap(3).Radius(10).
+	// anchor turns a button's window rect into the menu's right and bottom
+	// offsets inside the stage, keeping the panel on screen.
+	anchor := func(btn ui.Rect, width, fallbackRight, fallbackBottom float32) (float32, float32) {
+		if btn.W <= 0 || stage.W <= 0 {
+			return fallbackRight, fallbackBottom
+		}
+		right := stage.W - (btn.X - stage.X + btn.W)
+		bottom := stage.H - (btn.Y - stage.Y) + 6
+		if right < 6 {
+			right = 6
+		}
+		if right+width > stage.W-6 {
+			right = stage.W - width - 6
+		}
+		if right < 0 {
+			right = 0
+		}
+		return right, bottom
+	}
+	panel := func(key string, right, bottom, width float32) ui.Element {
+		return ui.Column(c.Key(key)).Absolute().Right(right).Bottom(bottom).Width(width).Padding(6).Gap(3).Radius(10).
 			Background(ui.RGBA(20, 22, 28, 0.94)).Border(1, ui.RGBA(255, 255, 255, 0.12)).ZIndex(24)
 	}
 	opt := func(key, label string, on bool) ui.Element {
@@ -1088,7 +2130,8 @@ func (a *app) acfunStagePopovers(c *ui.Context, d *acfunApp) {
 		return b
 	}
 	if dp.qualityOpen {
-		pop := panel("acfun-quality-pop", 150, 120)
+		right, bottom := anchor(qualityBtn, 120, 150, 62)
+		pop := panel("acfun-quality-pop", right, bottom, 120)
 		pop.Children(func() {
 			for i, src := range dp.sources {
 				if opt(fmt.Sprintf("acfun-q:%d", i), src.Label, src.Label == dp.quality).Clicked() {
@@ -1098,7 +2141,8 @@ func (a *app) acfunStagePopovers(c *ui.Context, d *acfunApp) {
 		})
 	}
 	if dp.speedOpen {
-		pop := panel("acfun-speed-pop", 110, 92)
+		right, bottom := anchor(speedBtn, 92, 110, 62)
+		pop := panel("acfun-speed-pop", right, bottom, 92)
 		pop.Children(func() {
 			for i, sp := range speeds {
 				lbl := fmt.Sprintf("%gx", sp)
@@ -1109,6 +2153,22 @@ func (a *app) acfunStagePopovers(c *ui.Context, d *acfunApp) {
 			}
 		})
 	}
+}
+
+// acfunHudPill is the control bar's text pill, returning its element so the
+// menu it opens can sit above it.
+func acfunHudPill(c *ui.Context, key, label string, active bool) ui.Element {
+	btn := ui.ButtonBase(c.Key(key)).Height(26).PaddingX(9).Radius(6).Center().FocusRing(false).Label(tl(label))
+	bg := ui.RGBA(255, 255, 255, 0.12)
+	if active {
+		bg = pal.accent.Alpha(0.85)
+	} else if btn.Hovered() {
+		bg = ui.RGBA(255, 255, 255, 0.22)
+	}
+	btn.Background(bg).Children(func() {
+		ui.Text(c, tl(label)).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
+	})
+	return btn
 }
 
 // acfunRailLauncher is the collapsed rail's button, floating over the video's
@@ -1165,6 +2225,36 @@ func (a *app) acfunPlayerAuthor(c *ui.Context, d *acfunApp, dp *acfunPlayer, alp
 	})
 }
 
+// acfunPlayerIntro shows the video's 简介 and 标签 under the danmaku composer,
+// inside the control HUD so it fades with it.
+func (a *app) acfunPlayerIntro(c *ui.Context, d *acfunApp, dp *acfunPlayer) {
+	if dp == nil || (dp.desc == "" && len(dp.tags) == 0) {
+		return
+	}
+	ui.Column(c.Key("acfun-player-intro")).FillWidth().Padding(2, 12, 2, 12).Gap(5).Children(func() {
+		if dp.desc != "" {
+			ui.Text(c, tl(dp.desc)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.75)).MaxLines(2)
+		}
+		if len(dp.tags) > 0 {
+			ui.Row(c.Key("acfun-player-tags")).Gap(6).Wrap().Children(func() {
+				for i, tag := range dp.tags {
+					b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-player-tag:%d", i))).Height(22).PaddingX(9).Radius(11).
+						FocusRing(false).Background(ui.RGBA(255, 255, 255, 0.14)).Cursor(ui.CursorPointer).Label(tl(tag))
+					b.Children(func() {
+						ui.Text(c, tl("#"+tag)).FontSize(11).TextColor(onOff(b.Hovered(), white, ui.RGBA(255, 255, 255, 0.85))).SingleLine()
+					})
+					if b.Clicked() {
+						// A tag searches AcFun for itself, dropping the player but
+						// keeping the window as it is (全屏 stays 全屏).
+						a.acfunStopPlayer(d)
+						a.acfunSearch(d, tag)
+					}
+				}
+			})
+		}
+	})
+}
+
 // acfunPlayerStats is the date and counter line under the player's title.
 func (a *app) acfunPlayerStats(c *ui.Context, d *acfunApp, dp *acfunPlayer) {
 	text := ui.RGBA(255, 255, 255, 0.72)
@@ -1179,7 +2269,7 @@ func (a *app) acfunPlayerStats(c *ui.Context, d *acfunApp, dp *acfunPlayer) {
 		}
 		ui.Text(c.Key(key), tl(s)).FontSize(11).TextColor(text).SingleLine()
 	}
-	ui.Row(c.Key("acfun-player-stats")).FillWidth().Padding(8, 12, 0, 12).Height(18).Gap(14).
+	ui.Row(c.Key("acfun-player-stats")).Height(18).Gap(14).
 		AlignItems(ui.Center).PassThrough().Children(func() {
 		if dp.live {
 			label("acfun-stats-online", dp.online+" 人在线")
@@ -1868,6 +2958,7 @@ func (a *app) acfunCommentsPane(c *ui.Context, d *acfunApp) {
 	if dp == nil {
 		return
 	}
+	a.acfunEnsureEmotions(d)
 	ui.Column(c.Key("acfun-comments-col")).Grow(1).MinHeight(0).Children(func() {
 		a.acfunCommentList(c, d)
 		a.acfunCommentComposer(c, d)
@@ -1951,12 +3042,12 @@ func (a *app) acfunCommentList(c *ui.Context, d *acfunApp) {
 				})
 				return
 			}
-			a.acfunCommentRow(c, d, cm.items[i])
+			a.acfunCommentRow(c, d, cm.items[i], cm.sourceID, cm.sourceType)
 		}).Grow(1)
 	}
 }
 
-func (a *app) acfunCommentRow(c *ui.Context, d *acfunApp, cm acfun.Comment) {
+func (a *app) acfunCommentRow(c *ui.Context, d *acfunApp, cm acfun.Comment, sourceID, sourceType string) {
 	ui.Column(c.Key(fmt.Sprintf("acfun-comment:%d", cm.ID))).FillWidth().Padding(10, 12, 10, 12).Gap(5).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			who := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-comment-user:%d", cm.ID))).Height(22).Padding(0).Gap(8).
@@ -1982,10 +3073,96 @@ func (a *app) acfunCommentRow(c *ui.Context, d *acfunApp, cm acfun.Comment) {
 			ui.Box(c).Grow(1)
 			ui.Text(c, tl(cm.Date)).FontSize(11).TextColor(pal.faint).SingleLine()
 		})
-		ui.Text(c, tl(cm.Text)).FontSize(12.5).TextColor(pal.text).MaxLines(4)
+		a.acfunRichText(c, d, cm.Text, 12.5, 4)
 		if cm.Likes > 0 {
 			ui.Text(c, tl(fmt.Sprintf("赞 %d", cm.Likes))).FontSize(11).TextColor(pal.faint).SingleLine()
 		}
+		if cm.ReplyCount > 0 {
+			if d.commentReplies == nil {
+				d.commentReplies = map[int64]*acfunCommentReplies{}
+			}
+			st := d.commentReplies[cm.ID]
+			if st == nil {
+				st = &acfunCommentReplies{}
+				d.commentReplies[cm.ID] = st
+			}
+			if !st.open {
+				if ui.Button(c.Key(fmt.Sprintf("acfun-comment-open-replies:%d", cm.ID)),
+					tl(fmt.Sprintf("查看 %d 条回复", cm.ReplyCount))).Clicked() {
+					st.open = true
+					if !st.loaded && !st.loading {
+						a.acfunLoadCommentReplies(d, sourceID, sourceType, cm.ID, 1)
+					}
+				}
+			} else {
+				ui.Column(c.Key(fmt.Sprintf("acfun-comment-replies:%d", cm.ID))).FillWidth().Gap(4).
+					Padding(0, 0, 2, 22).Children(func() {
+					for _, r := range st.items {
+						a.acfunCommentReplyRow(c, d, r, cm.ID)
+					}
+					if st.loading {
+						ui.Text(c, tl("载入回复中…")).FontSize(11.5).TextColor(pal.faint).SingleLine()
+					} else if st.err != "" {
+						ui.Text(c, tl(st.err)).FontSize(11.5).TextColor(pal.accent).MaxLines(2)
+					} else if st.hasMore {
+						if ui.Button(c.Key(fmt.Sprintf("acfun-comment-more-replies:%d", cm.ID)),
+							tl("查看更多回复")).Clicked() {
+							a.acfunLoadCommentReplies(d, sourceID, sourceType, cm.ID, st.page+1)
+						}
+					}
+					if ui.Button(c.Key(fmt.Sprintf("acfun-comment-fold-replies:%d", cm.ID)),
+						tl("收起回复")).Clicked() {
+						st.open = false
+					}
+				})
+			}
+		}
+	})
+}
+
+// acfunCommentReplyRow is one reply under a root comment; a reply to another
+// reply is indented one step further, as on AcFun's page.
+func (a *app) acfunCommentReplyRow(c *ui.Context, d *acfunApp, cm acfun.Comment, rootID int64) {
+	indent := float32(0)
+	if cm.ReplyToID != 0 && cm.ReplyToID != rootID {
+		indent = 18
+	}
+	ui.Row(c.Key(fmt.Sprintf("acfun-reply:%d", cm.ID))).FillWidth().Gap(6).AlignItems(ui.Start).
+		Padding(0, 0, 0, indent).Children(func() {
+		av := ui.Box(c).Width(18).Height(18).Radius(9).Clip().Background(pal.well)
+		av.Children(func() {
+			if d.img != nil {
+				if bmp := d.img.getSized(cm.Avatar, 36); bmp != nil {
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+				}
+			}
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				who := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-reply-user:%d", cm.ID))).Height(18).Padding(0).
+					FocusRing(false).Label(tl(cm.User))
+				who.Children(func() {
+					ui.Text(c, tl(cm.User)).FontSize(11.5).FontWeight(600).TextColor(pal.muted).SingleLine()
+				})
+				if who.Clicked() && cm.UserID != "" {
+					a.acfunOpenUser(d, acfunAuthor{ID: cm.UserID, Name: cm.User})
+				}
+				if cm.ReplyTo != "" {
+					reply := tl("回复") + " @" + tl(cm.ReplyTo)
+					ui.Text(c, tl(reply)).FontSize(11).TextColor(pal.faint).SingleLine().Shrink(1)
+				}
+				if cm.IsUp {
+					ui.Text(c, "UP").FontSize(9).FontWeight(700).TextColor(pal.accent).
+						Padding(2, 4).Radius(4).Background(pal.accent.Alpha(0.12))
+				}
+				ui.Box(c).Grow(1)
+				ui.Text(c, tl(cm.Date)).FontSize(10.5).TextColor(pal.faint).SingleLine()
+			})
+			a.acfunRichText(c, d, cm.Text, 12, 3)
+			if cm.Likes > 0 {
+				ui.Text(c, tl(fmt.Sprintf("赞 %d", cm.Likes))).FontSize(10.5).TextColor(pal.faint).SingleLine()
+			}
+		})
 	})
 }
 
