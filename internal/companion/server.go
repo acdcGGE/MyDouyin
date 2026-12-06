@@ -272,6 +272,16 @@ func (s *Server) routes() http.Handler {
 
 var errUnpaired = errors.New("设备未配对或配对已失效")
 
+// statusError carries an explicit HTTP status from an authed handler so
+// validation (400) or auth failures do not fall through to 502 Bad Gateway.
+type statusError struct {
+	status int
+	err    error
+}
+
+func (e statusError) Error() string { return e.err.Error() }
+func (e statusError) Unwrap() error { return e.err }
+
 func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 	var req PairRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil || req.DeviceID == "" || len(req.Pub) != 32 {
@@ -380,7 +390,15 @@ func (s *Server) authed(fn func(r *http.Request, d Device, body []byte) (any, er
 		}
 		v, err := fn(r, d, body)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			status := http.StatusBadGateway
+			var se statusError
+			switch {
+			case errors.As(err, &se):
+				status = se.status
+			case errors.Is(err, errUnpaired):
+				status = http.StatusUnauthorized
+			}
+			http.Error(w, err.Error(), status)
 			return
 		}
 		out, err := seal(key, dirResponse, v)

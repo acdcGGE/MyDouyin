@@ -84,7 +84,10 @@ func (c *Client) Pair(ctx context.Context, host string, port int, code string) (
 		return Peer{}, err
 	}
 	pub := priv.PublicKey().Bytes()
-	body, _ := json.Marshal(PairRequest{DeviceID: c.deviceID, DeviceName: c.deviceName, Code: code, Pub: pub})
+	c.mu.Lock()
+	deviceName := c.deviceName
+	c.mu.Unlock()
+	body, _ := json.Marshal(PairRequest{DeviceID: c.deviceID, DeviceName: deviceName, Code: code, Pub: pub})
 	base := "http://" + net.JoinHostPort(host, strconv.Itoa(port))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/companion/v1/pair", bytes.NewReader(body))
 	if err != nil {

@@ -3,6 +3,7 @@ package companion
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -184,5 +185,36 @@ func TestMDNSAnswerRoundTrip(t *testing.T) {
 	p, ok := parseMDNS(b, &net.UDPAddr{IP: net.IPv4(10, 0, 0, 1)})
 	if !ok || p.ID != "abc" || p.Host != "192.168.1.5" || p.Port != 4321 || p.Name != "书房 电脑" {
 		t.Fatalf("parsed %+v %v", p, ok)
+	}
+}
+
+func TestAuthedMapsStatusAndUnpairedErrors(t *testing.T) {
+	s, c := startPair(t, Handlers{})
+	p, key, err := c.current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name       string
+		err        error
+		wantStatus int
+	}{
+		{"bad_request", statusError{status: http.StatusBadRequest, err: errors.New("bad input")}, http.StatusBadRequest},
+		{"unpaired", errUnpaired, http.StatusUnauthorized},
+		{"upstream", errors.New("boom"), http.StatusBadGateway},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := s.authed(func(*http.Request, Device, []byte) (any, error) {
+				return nil, tc.err
+			})
+			req := httptest.NewRequest(http.MethodPost, "/companion/v1/test", nil)
+			req.Header.Set("Authorization", authHeader(key, p.DeviceID, http.MethodPost, "/companion/v1/test", nil, time.Now()))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body=%q)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+		})
 	}
 }

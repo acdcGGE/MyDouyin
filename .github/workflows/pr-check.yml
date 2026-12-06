@@ -208,6 +208,8 @@ jobs:
                       continue
                   if path.startswith("build.noindex/") or path.endswith((".exe", ".dmg", ".apk", ".deb", ".rpm", ".delta")):
                       errors.append(f"禁止提交构建产物或二进制包：`{path}`")
+                  if path == "skills-lock.json" or path.startswith((".agents/", ".claude/skills/", ".cursor/rules/")):
+                      errors.append(f"禁止提交本地 Agent 技能/规则安装产物：`{path}`")
 
           if errors:
               for e in errors:

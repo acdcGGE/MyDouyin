@@ -12,7 +12,7 @@ import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonObject
 
-/** One JSON configuration for every boundary with the Go core (docs/tv-core-contract.md). */
+/** One JSON configuration for every boundary with the Go core (verified by ContractJsonTest). */
 val CoreJson = Json {
     ignoreUnknownKeys = true
     explicitNulls = false

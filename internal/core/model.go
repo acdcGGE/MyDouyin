@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// The types here are the JSON of docs/tv-core-contract.md §5, field for
-// field: the Kotlin app decodes them by these names.
+// Wire JSON types shared with tv/android (Models.kt), verified by
+// internal/core/contract_test.go and ContractJsonTest.kt.
 
 // Mode is one of the seven modes, by the id the contract gives it.
 type Mode string

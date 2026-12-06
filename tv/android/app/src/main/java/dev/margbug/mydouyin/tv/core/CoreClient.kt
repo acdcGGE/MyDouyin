@@ -36,7 +36,7 @@ class CoreException(val status: Int, val detail: ErrorDetail) :
 internal class WebAuthCookie(val name: String, val value: String)
 
 /**
- * Typed client for the Go core's loopback API (docs/tv-core-contract.md §6).
+ * Typed client for the Go core's loopback API (routes verified by internal/core/contract_test.go).
  * Every `/api/v1` request carries `Authorization: Bearer <token>`.
  */
 class CoreClient(

@@ -3,6 +3,7 @@ package dev.margbug.mydouyin.tv.core
 import java.io.File
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,95 +11,176 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Every JSON example in docs/tv-core-contract.md must decode into the shell's models. */
+/**
+ * Every JSON wire fixture generated from Go's internal/core structs
+ * (internal/core/testdata/contract_fixtures.json) must decode cleanly into the shell's models.
+ */
 class ContractJsonTest {
-    private val blocks: List<String> by lazy {
-        val doc = generateSequence(File("").absoluteFile) { it.parentFile }
-            .map { File(it, "docs/tv-core-contract.md") }
+    private val fixtures: JsonObject by lazy {
+        val file = generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { File(it, "internal/core/testdata/contract_fixtures.json") }
             .first { it.exists() }
-            .readText()
-        Regex("```json\\n(.*?)```", RegexOption.DOT_MATCHES_ALL).findAll(doc).map { it.groupValues[1] }.toList()
+        CoreJson.parseToJsonElement(file.readText()).jsonObject
     }
 
-    private fun <T> block(i: Int, s: KSerializer<T>): T = CoreJson.decodeFromString(s, blocks[i])
+    private fun raw(key: String): String =
+        (fixtures[key] ?: error("missing fixture $key")).toString()
 
-    @Test
-    fun contractHasTheExpectedExamples() {
-        assertEquals(13, blocks.size)
-    }
+    private fun <T> fixture(key: String, s: KSerializer<T>): T =
+        CoreJson.decodeFromString(s, raw(key))
 
     @Test
     fun startCoreConfigAndResult() {
-        val cfg = block(0, CoreStartConfig.serializer())
+        val cfg = fixture("startCoreConfig", CoreStartConfig.serializer())
         assertEquals("android-tv-uuid", cfg.deviceId)
         assertTrue(cfg.enableRemoteWeb)
-        // Encoding writes the same field names back.
         val reencoded = CoreJson.parseToJsonElement(CoreJson.encodeToString(CoreStartConfig.serializer(), cfg)) as JsonObject
-        assertEquals((CoreJson.parseToJsonElement(blocks[0]) as JsonObject).keys, reencoded.keys)
+        assertEquals(fixtures["startCoreConfig"]!!.jsonObject.keys, reencoded.keys)
 
-        val ready = CoreRuntime.parse(blocks[1])
+        val ready = CoreRuntime.parse(raw("startCoreResult"))
         assertTrue(ready is CoreStart.Ready)
-        assertEquals("http://127.0.0.1:43210", (ready as CoreStart.Ready).endpoint.apiBaseUrl)
+        val endpoint: CoreEndpoint = (ready as CoreStart.Ready).endpoint
+        assertEquals("http://127.0.0.1:43210", endpoint.apiBaseUrl)
         assertTrue(CoreRuntime.parse("""{"error":"bind: address in use"}""") is CoreStart.Failed)
     }
 
     @Test
     fun errorBody() {
-        val e = block(2, ErrorBody.serializer()).error
+        val e: ErrorDetail = fixture("errorBody", ErrorBody.serializer()).error
         assertEquals("need_login", e.code)
         assertEquals(ErrorAction.LOGIN, e.action)
     }
 
     @Test
     fun domainModels() {
-        val mode = block(3, ModeInfo.serializer())
+        val mode = fixture("modeInfo", ModeInfo.serializer())
         assertEquals(Mode.TVBOX, mode.id)
         assertEquals("#0EA5E9", mode.accentColor)
+        val modes = fixture("modesResponse", ModesResponse.serializer()).modes
+        assertEquals(Mode.TVBOX, modes.single().id)
 
-        val card = block(4, MediaCard.serializer())
+        val card = fixture("mediaCard", MediaCard.serializer())
         assertEquals(Mode.BILI, card.source)
         assertEquals(Aspect.LANDSCAPE, card.aspect)
         assertEquals(CoverFormat.AUTO, card.coverFormat)
         assertEquals(145, card.progressSec)
 
-        val channels = block(5, ChannelsResponse.serializer()).channels
+        val channels: List<ChannelTab> = fixture("channelsResponse", ChannelsResponse.serializer()).channels
         assertEquals(listOf(ChannelKind.SHELVES, ChannelKind.LIVE), channels.map { it.kind })
 
-        val feed = block(6, FeedPage.serializer())
+        val feed = fixture("feedPage", FeedPage.serializer())
         assertNull(feed.hero)
         assertEquals(Aspect.POSTER, feed.shelves.single().aspect)
         assertEquals("全部", feed.filters.single().options.single().label)
 
-        val detail = block(7, Detail.serializer())
-        assertNull("the contract's placeholder card {} is read as absent", detail.card)
+        val detail = fixture("detail", Detail.serializer())
+        assertEquals("BV1xx411c7mD", detail.card!!.id)
         assertEquals(2700, detail.routes.single().episodes.single().durationSec)
         assertTrue(detail.canCollect)
+
+        val placeholderDetail = CoreJson.decodeFromString(Detail.serializer(), """{"card":{},"routes":[]}""")
+        assertNull("placeholder card {} is read as absent", placeholderDetail.card)
     }
 
     @Test
-    fun playRequestAndSession() {
-        val req = block(8, PlayRequest.serializer())
+    fun playRequestSessionProgressAndSocial() {
+        val req = fixture("playRequest", PlayRequest.serializer())
         assertEquals(Mode.BILI, req.source)
-        val session = block(9, PlaySession.serializer())
+        val session = fixture("playSession", PlaySession.serializer())
         assertEquals(StreamType.HLS, session.streamKind)
         assertEquals(DanmakuMode.VOD, session.danmaku.mode)
         assertTrue(session.subtitles.single().bilingual)
         assertEquals(SubtitleFormat.VTT, session.subtitles.single().format)
-        assertEquals(1234L, session.actions.likeCount)
+        val actions: PlayActions = session.actions
+        assertEquals(1234L, actions.likeCount)
         assertNull(session.nextCard)
-        // Round trip keeps the session intact.
         assertEquals(session, CoreJson.decodeFromString(PlaySession.serializer(), CoreJson.encodeToString(PlaySession.serializer(), session)))
+
+        val progress = fixture("progressReport", ProgressReport.serializer())
+        assertEquals("sess-1", progress.sessionId)
+        assertEquals(145, progress.positionSec)
+
+        val interact = fixture("interaction", InteractRequest.serializer())
+        assertEquals(InteractAction.LIKE, interact.action)
+        assertTrue(interact.on)
+
+        val comments = fixture("commentPage", CommentPage.serializer())
+        assertEquals("c1", comments.items.single().id)
+        assertTrue(comments.hasMore)
+
+        val search = fixture("searchResponse", SearchResponse.serializer())
+        assertEquals(Mode.BILI, search.sections.single().source)
+
+        val danmaku: DanmakuItem = fixture("danmakuPage", DanmakuPage.serializer()).items.single()
+        assertEquals("前方高能", danmaku.text)
+
+        val qrStart = fixture("qrStart", QrStart.serializer())
+        assertEquals(5, qrStart.pollIntervalSec)
+
+        val qrPoll = fixture("qrPoll", QrPoll.serializer())
+        assertEquals("https://example.com/qr-refreshed", qrPoll.qrUrl)
+        assertTrue(qrPoll.slowDown)
+    }
+
+    @Test
+    fun healthHistorySourcesAuthAndCompanionModels() {
+        val health = fixture("health", Health.serializer())
+        assertTrue(health.ok)
+        assertEquals("http://192.168.1.100:43212/remote", health.remoteWebUrl)
+
+        val suggest = fixture("suggestResponse", SuggestResponse.serializer())
+        assertEquals(listOf("三体"), suggest.suggestions)
+
+        val history = fixture("historyResponse", HistoryResponse.serializer())
+        assertEquals("BV1xx411c7mD", history.items.single().id)
+
+        val sources = fixture("tvboxSources", TvboxSources.serializer())
+        assertEquals("sub-1", sources.activeSubId)
+        assertEquals("sub-1", sources.subscriptions.single().id)
+
+        val disk = fixture("diskListing", DiskListing.serializer())
+        val entry: DiskEntry = disk.entries.single()
+        assertEquals("remote:d1:/a.mp4", entry.id)
+        assertTrue(entry.isVideo)
+
+        val lives = fixture("liveGroups", LiveGroups.serializer())
+        val group: LiveGroup = lives.groups.single()
+        assertEquals("CCTV1", group.channels.single().name)
+
+        val auth = fixture("authStatus", AuthStatus.serializer())
+        val biliAuth: AuthModeStatus = auth.modes["bili"]!!
+        assertTrue(biliAuth.signedIn)
+        assertEquals("user1", biliAuth.account)
+
+        val proxy = fixture("proxyUpdate", ProxyUpdate.serializer())
+        assertEquals("http://127.0.0.1:7890", proxy.proxyUrl)
+
+        val peers = fixture("companionPeers", CompanionPeers.serializer())
+        val peer: CompanionPeer = peers.peers.single()
+        assertEquals("peer-1", peer.id)
+
+        val pairReq = fixture("pairRequest", PairRequest.serializer())
+        assertEquals("123456", pairReq.code)
+
+        val pairRes = fixture("pairResult", PairResult.serializer())
+        assertTrue(pairRes.paired)
+
+        val compStatus = fixture("companionStatus", CompanionStatus.serializer())
+        assertTrue(compStatus.paired && compStatus.online)
+        assertEquals(listOf("handoff", "history"), compStatus.capabilities)
     }
 
     @Test
     fun eventsAndBridgeFrames() {
-        assertEquals(CoreEvent.RemoteSearch("三体", "all"), CoreEvent.parse(blocks[10]))
-        val req = block(11, BridgeRequest.serializer())
+        assertEquals(CoreEvent.RemoteSearch("三体", "all"), CoreEvent.parse(raw("eventRemoteSearch")))
+        val req = fixture("bridgeRequest", BridgeRequest.serializer())
         assertEquals("webview.eval", req.method)
-        assertEquals(15000L, CoreJson.decodeFromJsonElement(WebEvalParams.serializer(), req.params).timeoutMs)
-        val resp = block(12, BridgeResponse.serializer())
+        val evalParams = CoreJson.decodeFromJsonElement(WebEvalParams.serializer(), req.params)
+        assertEquals(15000L, evalParams.timeoutMs)
+        assertTrue(evalParams.blank)
+        val resp = fixture("bridgeReply", BridgeResponse.serializer())
         assertEquals("req-1", resp.id)
-        assertEquals("...", (resp.result as JsonObject)["value"]!!.jsonPrimitive.content)
+        assertEquals("2", (resp.result as JsonObject)["value"]!!.jsonPrimitive.content)
     }
 
     @Test
@@ -118,7 +200,6 @@ class ContractJsonTest {
         val handoff = CoreEvent.parse("""{"type":"companion.handoff","payload":{"card":{"source":"tvbox","id":"m1","title":"三体"},"positionSec":600,"episode":3}}""")
         assertEquals(600, (handoff as CoreEvent.Handoff).positionSec)
         assertEquals(Mode.TVBOX, handoff.card.source)
-        // A payload that does not fit its type is not fatal.
         assertTrue(CoreEvent.parse("""{"type":"remote.open","payload":{"id":1}}""") is CoreEvent.Unknown)
         assertTrue(CoreEvent.parse("not json") is CoreEvent.Unknown)
     }
@@ -152,19 +233,15 @@ class ContractJsonTest {
         assertEquals(0, MediaCard(source = Mode.TVBOX, id = "x").episodeIndex)
     }
 
-    /** PUT /api/v1/settings replaces the whole object: every core field must survive a round trip. */
+    /** PUT /api/v1/settings replaces the whole object: every Go Settings field must survive a round trip. */
     @Test
     fun settingsRoundTripTheCoreFieldNames() {
-        val fromCore = """{"theme":"dark","proxyUrl":"","skipLive":true,"autoNext":false,"danmaku":true,"danmakuDensity":0.5,"danmakuSize":1.2,"danmakuOpacity":0.8,"danmakuArea":0.35,"danmakuBlock":["剧透"],"subtitles":true,"subtitleBilingual":false,"subtitleSize":1,"oledBlack":true,"skipIntroOutro":true,"tiktokRegion":"JP","defaultMode":"bili"}"""
-        val s = CoreJson.decodeFromString(TvSettings.serializer(), fromCore)
-        assertFalse(s.autoplayNext)
-        assertTrue(s.oledPureBlack)
+        val core = fixtures["settings"]!!.jsonObject
+        val s = CoreJson.decodeFromString(TvSettings.serializer(), core.toString())
         assertEquals(listOf("剧透"), s.danmakuBlock)
-        assertEquals(Mode.BILI, s.defaultMode)
+        assertEquals(Mode.TVBOX, s.defaultMode)
         val back = CoreJson.parseToJsonElement(CoreJson.encodeToString(TvSettings.serializer(), s)) as JsonObject
-        val core = CoreJson.parseToJsonElement(fromCore) as JsonObject
         assertEquals(core.keys, back.keys)
-        // Go writes 1.0 as 1; compare numbers by value.
         core.forEach { (k, v) ->
             val a = (v as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()
             val b = (back[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()
