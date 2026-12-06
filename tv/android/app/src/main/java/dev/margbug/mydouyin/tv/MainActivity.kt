@@ -17,6 +17,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.lifecycle.lifecycleScope
 import dev.margbug.mydouyin.tv.remote.KeyInput
 import dev.margbug.mydouyin.tv.remote.KeyPhase
+import dev.margbug.mydouyin.tv.remote.KeyRepeatFilter
 import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.ui.AppRoot
 import dev.margbug.mydouyin.tv.ui.AppViewModel
@@ -33,6 +34,9 @@ class MainActivity : ComponentActivity() {
 
     /** Key codes whose DOWN the state machine took; their UP must not reach Compose or onBackPressed. */
     private val swallowed = HashSet<Int>()
+
+    /** The MiTV 4 remote sends some presses twice: see [KeyRepeatFilter]. */
+    private val repeats = KeyRepeatFilter(DUP_WINDOW_MS)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,6 +83,8 @@ class MainActivity : ComponentActivity() {
             return super.dispatchKeyEvent(event)
         }
         val key = remoteKeyOf(code) ?: return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && repeats.dropDown(code, event.eventTime)) return true
+        if (event.action == KeyEvent.ACTION_UP && repeats.dropUp(code, event.eventTime)) return true
         when (event.action) {
             KeyEvent.ACTION_DOWN -> {
                 val heldByStateMachine = event.repeatCount > 0 && code in swallowed
@@ -125,6 +131,9 @@ class MainActivity : ComponentActivity() {
             "menu" to KeyEvent.KEYCODE_MENU,
             "play_pause" to KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
         )
+
+        /** How soon after a release a second DOWN is this remote's duplicate of the same press. */
+        private const val DUP_WINDOW_MS = 50L
 
         fun remoteKeyOf(code: Int): RemoteKey? = when (code) {
             KeyEvent.KEYCODE_DPAD_UP -> RemoteKey.UP

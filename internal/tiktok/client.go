@@ -1458,11 +1458,12 @@ func (c *Client) Image(u string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
 
-// Download saves a video to dst through the configured proxy, with the
+// DownloadContext saves a video to dst through the configured proxy, with the
 // headers the player sends: without tt_chain_token the CDN answers 403.
 // progress, when not nil, is told how much of total (-1 unknown) it has.
-func (c *Client) Download(u, dst string, progress func(done, total int64)) error {
-	req, err := http.NewRequest(http.MethodGet, u, nil)
+// Once ctx is done it stops, the connection closed and its .part removed.
+func (c *Client) DownloadContext(ctx context.Context, u, dst string, progress func(done, total int64)) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return err
 	}

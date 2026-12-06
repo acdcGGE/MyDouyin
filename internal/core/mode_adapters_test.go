@@ -241,11 +241,14 @@ func TestRenrenFeedDetailPlayDanmakuSearch(t *testing.T) {
 		t.Fatalf("detail = %+v", d)
 	}
 
+	// The preferred definition is Douyin's and TikTok's: 人人's own quality code still decides.
+	var st Settings
+	call(t, c, "PUT", "/api/v1/settings", map[string]any{"preferredQuality": "720P"}, &st)
 	s, body := playAndFetch(t, c, PlayRequest{Source: ModeRenren, ID: "d1", EpisodeIndex: 1})
 	if body != "FAKE-VIDEO:/ok/rr-102.mp4" || !fake.retried {
 		t.Fatalf("stream body = %q (retried %v)", body, fake.retried)
 	}
-	if s.SkipIntroSec != 90 || s.CurrentEpisodeIndex != 1 || s.StreamType != "progressive" || len(s.Qualities) != 1 {
+	if s.SkipIntroSec != 90 || s.CurrentEpisodeIndex != 1 || s.StreamType != "progressive" || len(s.Qualities) != 1 || s.Qualities[0].ID != "HD" || !s.Qualities[0].Active {
 		t.Fatalf("session = %+v", s)
 	}
 

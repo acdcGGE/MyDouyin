@@ -1283,22 +1283,62 @@ func TestRelatedTab(t *testing.T) {
 }
 
 // A video of a series shows it under its text, with its episode; a click
-// opens the series' grid. Live: the series loads in the background.
-func TestLiveMixChip(t *testing.T) {
+// opens 合集 beside the video, the video still playing, and closes it when
+// 合集 shows, as the avatar does TA的作品 (#266). In a 合集's own page, played
+// from that tab, the chip still opens and closes it.
+func TestMixChipTogglesSidePanel(t *testing.T) {
 	t.Parallel()
-	c := live(t)
+	ep := func(n int) dy.Video {
+		return dy.Video{ID: fmt.Sprint("e", n), Desc: fmt.Sprintf("第%d集正片", n), Author: "作者", AuthorID: "au",
+			Mix: dy.Mix{ID: "m", Name: "某合集", Episode: n, Updated: 9}}
+	}
 	p := stub("推荐", 1)
-	p.list[0].v.Mix = dy.Mix{ID: "1", Name: "某合集", Episode: 2, Updated: 9}
-	a := withRoots(&app{c: c, pages: []*page{p}})
+	p.list[0].v = ep(2)
+	ready(t, p.list[0])
+	a := withRoots(&app{pages: []*page{p}})
 	tt := newTester(a)
 	if !tt.HasText("合集 · 某合集 · 第2集，更新至第9集") {
 		t.Fatalf("no series: %q", tt.Texts())
 	}
-	if err := tt.Click("合集：某合集"); err != nil {
-		t.Fatal(err)
+	chip := func(what string) {
+		t.Helper()
+		n := a.cur().list[a.cur().idx].v.Mix.Episode // the page's title is 合集：某合集 too
+		if err := tt.Click(fmt.Sprintf("合集 · 某合集 · 第%d集，更新至第9集", n)); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		tt.Frame()
 	}
-	if len(a.pages) != 2 || a.cur().title != "合集：某合集" || !a.cur().grid {
-		t.Fatalf("after a click: %d pages %q", len(a.pages), a.cur().title)
+	chip("open")
+	if len(a.pages) != 1 || a.sheet == nil || a.sheet.tab != sheetTabMix || a.paused {
+		t.Fatalf("after a click: %d pages, sheet %+v, paused %v", len(a.pages), a.sheet, a.paused)
+	}
+	chip("close")
+	if a.sheet != nil {
+		t.Fatalf("a click on 合集 open left the panel on tab %d", a.sheet.tab)
+	}
+	a.comments(p.list[0])
+	chip("from 评论")
+	if a.sheet == nil || a.sheet.tab != sheetTabMix {
+		t.Fatalf("from 评论: sheet %+v", a.sheet)
+	}
+
+	f := a.sheet.feed(sheetTabMix)
+	f.items, f.done = []dy.Video{ep(1), ep(2), ep(3)}, true
+	tt.Advance(400 * time.Millisecond) // 评论 fades out, then 合集 in
+	if err := tt.Click("第3集正片"); err != nil {
+		t.Fatalf("%v: %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if len(a.pages) != 2 || a.cur().title != "合集：某合集" || a.sheet == nil {
+		t.Fatalf("played from 合集: %d pages %q, sheet %v", len(a.pages), a.cur().title, a.sheet != nil)
+	}
+	chip("close in the 合集's page")
+	if a.sheet != nil {
+		t.Fatal("the chip in a 合集's page did not close it")
+	}
+	chip("open in the 合集's page")
+	if len(a.pages) != 2 || a.sheet == nil || a.sheet.tab != sheetTabMix || a.sheet.v.ID != "e3" {
+		t.Fatalf("the chip in a 合集's page: %d pages, sheet %+v", len(a.pages), a.sheet)
 	}
 }
 
@@ -3410,5 +3450,27 @@ func TestVolumeHoverSlider(t *testing.T) {
 	}
 	if err := tt.Click("静音"); err != nil || !a.muted {
 		t.Fatalf("pressing the speaker did not mute: %v", err)
+	}
+}
+
+// 小窗 takes the picture's shape (#252): a portrait live room or video gets a
+// portrait window, a landscape one a landscape window, its longer side kept
+// as the user left it and never under the least.
+func TestPipFit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		cw, ch, vw, vh int
+		w, h           int
+	}{
+		{"portrait live in the first 小窗", 480, 270, 1080, 1920, 270, 480},
+		{"landscape after portrait", 270, 480, 1920, 1080, 480, 270},
+		{"a 小窗 made bigger stays so", 800, 450, 720, 1280, 450, 800},
+		{"a very wide picture keeps the least height", 240, 135, 2560, 800, 240, 135},
+		{"a tiny 小窗 grows to the least", 100, 100, 1080, 1920, 135, 240},
+	} {
+		if w, h := pipFit(tc.cw, tc.ch, tc.vw, tc.vh); w != tc.w || h != tc.h {
+			t.Errorf("%s: %d×%d for %d×%d in %d×%d; want %d×%d", tc.name, w, h, tc.vw, tc.vh, tc.cw, tc.ch, tc.w, tc.h)
+		}
 	}
 }

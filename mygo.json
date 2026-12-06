@@ -3,6 +3,13 @@
   "identifier": "dev.margbug.mydouyin",
   "version": "0.2.88",
   "out": "build.noindex",
+  "macos": {
+    "minimumSystemVersion": "13.0"
+  },
+  "resourcesExclude": [
+    "*.svg",
+    "icon.png"
+  ],
   "updates": {
     "publicKey": "B7L0fiMl3NgA3GUVbRP8BQpLcQ2dQRgQYgwPjEd2164=",
     "url": "https://dl.imclawd.tech/mydouyin",

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -899,5 +901,40 @@ func TestProfileWithHandle(t *testing.T) {
 	}).toComment()
 	if cm.AuthorID != "MS4w_carol" || cm.AuthorHandle != "carol_tt" {
 		t.Fatalf("toComment = %+v", cm)
+	}
+}
+
+// A cancelled download closes its connection and leaves no .part behind
+// (#272).
+func TestDownloadContextCancelClosesConnection(t *testing.T) {
+	gone := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1048576")
+		_, _ = w.Write(make([]byte, 4096))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(gone)
+	}))
+	defer srv.Close()
+	c, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dst := filepath.Join(t.TempDir(), "v.mp4")
+	err = c.DownloadContext(ctx, srv.URL, dst, func(done, total int64) { cancel() })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("DownloadContext err = %v, want context.Canceled", err)
+	}
+	select {
+	case <-gone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server never saw the connection close")
+	}
+	for _, p := range []string{dst, dst + ".part"} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s left behind: %v", filepath.Base(p), err)
+		}
 	}
 }

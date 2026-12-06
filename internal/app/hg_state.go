@@ -267,6 +267,7 @@ type hgApp struct {
 	hot          hg.HotSearch
 	hotLoaded    bool
 	hotLoading   bool
+	hotFailed    bool // waits for hgRetryIfErrored, not the next frame
 	sugs         []string
 	sugFor       string
 	sugSeq       int
@@ -427,6 +428,7 @@ func (a *app) hgPop() {
 		return
 	}
 	last := a.hg.stack[len(a.hg.stack)-1]
+	leftFeed := last.kind == hgPagePlayer && a.hg.player != nil && a.hg.player.feed
 	if last.kind == hgPagePlayer {
 		a.hgStopPlayer()
 	}
@@ -441,7 +443,11 @@ func (a *app) hgPop() {
 	a.hg.stack[len(a.hg.stack)-1] = nil
 	a.hg.stack = a.hg.stack[:len(a.hg.stack)-1]
 	if a.hg.root == hgRootFeed && len(a.hg.stack) == 0 {
-		a.hg.root = a.hg.feedFrom
+		if leftFeed {
+			a.hg.root = a.hg.feedFrom
+		} else { // back from 看完整 (#251): 刷剧 again on the drama it left
+			a.hgFeedEnsure()
+		}
 	}
 }
 
@@ -558,6 +564,10 @@ func (a *app) hgRetryIfErrored() {
 		return
 	}
 	h := a.hg
+	if h.hotFailed {
+		h.hotFailed = false
+		a.hgLoadHotSearch()
+	}
 	if p := h.top(); p != nil {
 		switch p.kind {
 		case hgPageSearch:
@@ -697,7 +707,7 @@ func (a *app) hgLoadDiscover(channel string, reset bool) {
 
 func (a *app) hgLoadHotSearch() {
 	h := a.hg
-	if h == nil || h.svc == nil || h.hotLoaded || h.hotLoading {
+	if h == nil || h.svc == nil || h.hotLoaded || h.hotLoading || h.hotFailed {
 		return
 	}
 	h.hotLoading = true
@@ -711,6 +721,7 @@ func (a *app) hgLoadHotSearch() {
 				return
 			}
 			h.hotLoading = false
+			h.hotFailed = err != nil
 			if err == nil {
 				h.hot = hot
 				h.hotLoaded = true

@@ -22,13 +22,15 @@ object CoreRuntime {
     /**
      * A native crash while starting kills the process before any catch runs (#224). [start] notes the
      * step it is in in this file and deletes it once the start returns, so a file left behind means the
-     * last start crashed. cmd/tvcore writes Go's fatal error to [CRASH_LOG] beside it.
+     * last start crashed. cmd/tvcore writes Go's fatal error to [CRASH_LOG] beside it, and
+     * [NativeCrash] keeps the core's stderr there for a crash before Go takes over.
      */
     private const val STARTING = "starting"
     private const val CRASH_LOG = "crash.log"
     private const val PHASE_LOAD = "load"
     private const val PHASE_START = "start"
     private const val CRASH_LINES = 16
+    private const val STDERR_LINES = 12
 
     fun dataDir(context: Context): File = context.filesDir.resolve("core").apply { mkdirs() }
 
@@ -38,7 +40,7 @@ object CoreRuntime {
         dataDir.resolve(CRASH_LOG).delete()
         marker.writeText(PHASE_LOAD)
         try {
-            CoreBridge.loadError?.let { return@withContext CoreStart.LibraryMissing(it.message ?: it.toString()) }
+            CoreBridge.load(dataDir)?.let { return@withContext CoreStart.LibraryMissing(it.message ?: it.toString()) }
             marker.writeText(PHASE_START)
             val config = CoreStartConfig(
                 deviceId = deviceId(context),
@@ -59,24 +61,32 @@ object CoreRuntime {
         }
     }
 
-    /** What to show for a start the process did not survive, or null when the last start returned. */
-    fun previousCrash(dataDir: File, device: String): String? {
+    /**
+     * What to show for a start the process did not survive, or null when the last start returned.
+     * [nativeLines] is [NativeCrash.readCrashBuffer]'s, null while it is still being read.
+     */
+    fun previousCrash(dataDir: File, device: String, nativeLines: List<String>?): String? {
         val phase = dataDir.resolve(STARTING).takeIf { it.exists() }?.readText()?.trim() ?: return null
         val step = if (phase == PHASE_LOAD) "加载 libmydouyin_core.so" else "启动内核（startCore）"
         val log = dataDir.resolve(CRASH_LOG).takeIf { it.exists() }?.readLines()?.filter { it.isNotBlank() }.orEmpty()
-        return buildString {
-            appendLine("上次打开时，应用在「$step」这一步被系统关闭了。")
-            appendLine(device)
-            appendLine()
-            if (log.isEmpty()) {
-                appendLine("内核没有留下崩溃日志：崩溃不在 Go 代码里，或发生在内核接管之前。用 adb logcat 抓取 DEBUG 段可以看到原因。")
-            } else {
-                log.take(CRASH_LINES).forEach(::appendLine)
-                if (log.size > CRASH_LINES) appendLine("…（共 ${log.size} 行）")
-            }
-            appendLine()
-            append("把这一屏拍照发到 GitHub issue，可以帮助定位问题。")
-        }
+        // Go writes its fatal error to stderr too: the tail only adds something when crash.log is empty.
+        val stderr = if (log.isEmpty()) NativeCrash.tail(dataDir.resolve(NativeCrash.STDERR_LOG), STDERR_LINES) else emptyList()
+        val sections = listOfNotNull(
+            "上次打开时，应用在「$step」这一步被系统关闭了。\n$device",
+            when {
+                log.isNotEmpty() -> (log.take(CRASH_LINES) + listOfNotNull("…（共 ${log.size} 行）".takeIf { log.size > CRASH_LINES })).joinToString("\n")
+                stderr.isNotEmpty() -> "内核 stderr 最后 ${stderr.size} 行：\n" + stderr.joinToString("\n")
+                else -> null
+            },
+            when {
+                nativeLines == null -> "正在读取系统崩溃记录…"
+                nativeLines.isNotEmpty() -> "系统崩溃记录（logcat -b crash）：\n" + nativeLines.joinToString("\n")
+                log.isEmpty() && stderr.isEmpty() -> "内核和系统都没有留下崩溃日志：可能被系统直接强杀。用 adb logcat 抓取 DEBUG 段可以看到原因。"
+                else -> null
+            },
+            "把这一屏拍照发到 GitHub issue，可以帮助定位问题。",
+        )
+        return sections.joinToString("\n\n")
     }
 
     /** The device line of [previousCrash]: what an issue about a crash on start needs to name. */

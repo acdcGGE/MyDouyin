@@ -95,7 +95,13 @@ private fun CoreProblem(title: String, detail: String, retry: () -> Unit, log: B
     ) {
         Text(title, style = MaterialTheme.typography.headlineMedium, color = TvColors.text)
         if (log) {
-            Text(detail, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = TvColors.textDim, modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp))
+            // The report can outgrow a 540dp-tall TV screen: it scrolls, and 重试 stays on screen.
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = TvColors.textDim,
+                modifier = Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 20.dp),
+            )
         } else {
             Text(detail, style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim, textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 20.dp))
         }

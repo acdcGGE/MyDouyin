@@ -49,6 +49,7 @@ type settings struct {
 	AutoUpdate     bool          `json:"autoUpdate"`
 	Theme          string        `json:"theme,omitempty"` // "", "light", or "dark"
 	Mode           string        `json:"mode,omitempty"`
+	StartPage      string        `json:"startPage,omitempty"`   // 抖音's launch page: "" for 引力场, "picks" or "feed" (#257)
 	ModeOrder      []string      `json:"modeOrder,omitempty"`   // the modes' order in the lists, by appMode.String; nil for appMode's (#197)
 	HiddenModes    []string      `json:"hiddenModes,omitempty"` // the modes the lists leave out
 	EdgeDockOff    bool          `json:"edgeDockOff,omitempty"` // the window's left edge brings no mode dock out
@@ -147,6 +148,7 @@ func (s settings) equal(other settings) bool {
 		s.AutoUpdate == other.AutoUpdate &&
 		s.Theme == other.Theme &&
 		s.Mode == other.Mode &&
+		s.StartPage == other.StartPage &&
 		slices.Equal(s.ModeOrder, other.ModeOrder) &&
 		slices.Equal(s.HiddenModes, other.HiddenModes) &&
 		s.EdgeDockOff == other.EdgeDockOff &&
@@ -227,6 +229,9 @@ func (a *app) loadSettings(file string) {
 	a.setDanmakuBlock(s.DanmakuBlock)
 	a.orbit.theme = s.Theme
 	a.mode = parseAppMode(s.Mode)
+	if slices.ContainsFunc(launchPages, func(l struct{ value, label string }) bool { return l.value == s.StartPage }) {
+		a.launchPage = s.StartPage
+	}
 	a.modes, a.dockOff = parseModeLayout(s.ModeOrder, s.HiddenModes), s.EdgeDockOff
 	a.hgDirect = hgDirect
 	a.hgSignerURL = strings.TrimSpace(s.HGSignerURL)
@@ -347,6 +352,7 @@ func (a *app) current() settings {
 		AutoUpdate:     a.upd.auto,
 		Theme:          a.orbit.theme,
 		Mode:           a.mode.String(),
+		StartPage:      a.launchPage,
 		ModeOrder:      modeOrder,
 		HiddenModes:    hiddenModes,
 		EdgeDockOff:    a.dockOff,
@@ -715,6 +721,9 @@ func (a *app) settingsBody(c *ui.Context) {
 			})
 		})
 		a.extPlayerSettings(c, group, row)
+		if a.mode == modeDouyin {
+			a.localSettings(c, group, row)
+		}
 		group("窗口", func() {
 			row("界面大小", "文字和按钮一起放大缩小，也可按 "+zoomKeyName, func() {
 				labels := make([]string, len(uiScales))

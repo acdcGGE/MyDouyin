@@ -902,9 +902,9 @@ func photoName(n, i int, ext string) string {
 	return fmt.Sprintf("%0*d%s", width, i+1, ext)
 }
 
-// savePhotos downloads s's pictures to Downloads/抖音-<author>-<id>/: all of
-// them, or only the one shown.
-func (a *app) savePhotos(s *slot, all bool) {
+// saveShownPhoto downloads the picture of s shown to its post's folder in
+// Downloads, Downloads/抖音-<author>-<id>/, where save puts them all.
+func (a *app) saveShownPhoto(s *slot) {
 	if s.saved == "保存中…" || !s.v.IsAlbum() {
 		return
 	}
@@ -913,40 +913,15 @@ func (a *app) savePhotos(s *slot, all bool) {
 		s.saved = "下载失败：" + err.Error()
 		return
 	}
-	dir := filepath.Join(downloads, albumDir("抖音", s.v))
+	dir := filepath.Join(downloads, albumDir(onOff(a.isTikTok(), platformTikTok, platformDouyin), s.v))
 	ps := s.photos()
-	n, from := len(ps), 0
-	if !all {
-		_, from = s.photoAt()
-		ps = ps[from : from+1]
-	}
+	_, from := s.photoAt()
+	n := len(ps)
+	ps = ps[from : from+1]
 	fetch := a.fetchImage
 	s.saved = "保存中…"
 	go func() {
-		err := os.MkdirAll(dir, 0o755)
-		saved := 0
-		for i, ph := range ps {
-			if err != nil {
-				break
-			}
-			var data []byte
-			var used string
-			for _, candidate := range []string{photoSource(ph), ph.FallbackURL, ph.URL} {
-				if candidate == "" || candidate == used {
-					continue
-				}
-				used = candidate
-				if data, err = fetch(candidate); err == nil {
-					break
-				}
-			}
-			if err == nil {
-				err = os.WriteFile(filepath.Join(dir, photoName(n, from+i, guessImageExt(used, data))), data, 0o644)
-			}
-			if err == nil {
-				saved++
-			}
-		}
+		saved, err := savePhotoFiles(context.Background(), fetch, dir, ps, n, from, nil)
 		a.post(func() {
 			if err != nil {
 				log.Printf("douyin: saved %d of %d pictures of %s: %v", saved, len(ps), s.v.ID, err)
@@ -959,8 +934,44 @@ func (a *app) savePhotos(s *slot, all bool) {
 	}()
 }
 
+// savePhotoFiles writes ps, pictures from+0… of a post of n, to dir, each
+// from the first of its sources that answers, until ctx is done. done hears
+// each one written.
+func savePhotoFiles(ctx context.Context, fetch func(string) ([]byte, error), dir string, ps []dy.Photo, n, from int, done func(saved int)) (int, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return 0, err
+	}
+	for i, ph := range ps {
+		if err := ctx.Err(); err != nil {
+			return i, err
+		}
+		var data []byte
+		var used string
+		var err error
+		for _, candidate := range []string{photoSource(ph), ph.FallbackURL, ph.URL} {
+			if candidate == "" || candidate == used {
+				continue
+			}
+			used = candidate
+			if data, err = fetch(candidate); err == nil {
+				break
+			}
+		}
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, photoName(n, from+i, guessImageExt(used, data))), data, 0o644)
+		}
+		if err != nil {
+			return i, err
+		}
+		if done != nil {
+			done(i + 1)
+		}
+	}
+	return len(ps), nil
+}
+
 // saveLiveClip downloads the 实况 clip of s's picture shown to its post's
-// folder in Downloads, beside the picture as savePhotos names it: 02.mp4
+// folder in Downloads, beside the picture as save names it: 02.mp4
 // by 02.jpeg.
 func (a *app) saveLiveClip(s *slot) {
 	ph, i := s.photoAt()

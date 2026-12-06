@@ -27,6 +27,10 @@ type Settings struct {
 	SkipIntroOutro    bool     `json:"skipIntroOutro"`
 	TikTokRegion      string   `json:"tiktokRegion"`
 	DefaultMode       Mode     `json:"defaultMode"`
+	// PreferredQuality is the definition (a qualityRank name) a Douyin or
+	// TikTok video plays in unless picked in the player; empty is 智能.
+	// TVBox lines, 人人视频 and live rooms have qualities of their own.
+	PreferredQuality string `json:"preferredQuality"`
 }
 
 var defaultSettings = Settings{
@@ -75,6 +79,9 @@ func (st *settingsStore) Patch(patch []byte) (old, cur Settings, err error) {
 		if _, ok := parseMode(string(next.DefaultMode)); !ok {
 			return old, old, errBadRequest("未知模式：" + string(next.DefaultMode))
 		}
+	}
+	if _, ok := qualityRank[next.PreferredQuality]; next.PreferredQuality != "" && !ok {
+		return old, old, errBadRequest("未知分辨率：" + next.PreferredQuality)
 	}
 	if err := st.write(next); err != nil {
 		return old, old, err

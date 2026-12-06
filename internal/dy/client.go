@@ -1942,7 +1942,21 @@ func (c *Client) Replies(videoID, commentID string) Pager[Comment] {
 			h, err := c.guardHeaders(path, c.now())
 			if err == nil {
 				if b, err = c.call("GET", path, q, "", h); err != nil {
-					return nil, false, err
+					if !errors.Is(err, ErrVerify) || c.web == nil {
+						return nil, false, err
+					}
+					// Douyin holds back every reply the client asks once it wants
+					// its verification (2026-12-06: 6 of 6, verifyFp or not), and
+					// gives them to the page that passed it, in this run or one
+					// before: the page is asked, and only held back there too is
+					// it ErrVerify, the verification shown (#256). A captcha
+					// that comes up in the hidden page is no harm: pageGet tells
+					// it, and verify shows a page of its own.
+					c.KeepReplyPage()
+					if b, err = c.pageGet(path, q); err != nil {
+						return nil, false, err
+					}
+					break
 				}
 			} else if !errors.Is(err, errNoGuard) {
 				return nil, false, err
@@ -2608,7 +2622,12 @@ func (c *Client) Image(u string) ([]byte, error) {
 // of total (-1 unknown) it has. The CDN refuses a request without the
 // Referer.
 func (c *Client) Download(u, dst string, progress func(done, total int64)) error {
-	req, err := http.NewRequest("GET", u, nil)
+	return c.DownloadContext(context.Background(), u, dst, progress)
+}
+
+// DownloadContext is Download, stopped, its .part removed, once ctx is done.
+func (c *Client) DownloadContext(ctx context.Context, u, dst string, progress func(done, total int64)) error {
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
 	if err != nil {
 		return err
 	}

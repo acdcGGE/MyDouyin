@@ -160,6 +160,8 @@ func TestTVBoxSubscriptionToPlayback(t *testing.T) {
 		t.Fatalf("detail %+v", d)
 	}
 
+	// A route is a TVBox site's line, not a definition: the preferred one leaves it alone.
+	api.do("PUT", "/api/v1/settings", map[string]any{"preferredQuality": "720P"}, nil)
 	var s PlaySession
 	api.do("POST", "/api/v1/play", PlayRequest{Source: ModeTVBox, ID: "cms::42", RouteID: d.Routes[0].ID, EpisodeIndex: 1}, &s)
 	if s.StreamType != "hls" || !strings.HasPrefix(s.StreamURL, "http://127.0.0.1:") || s.CurrentEpisodeIndex != 1 {

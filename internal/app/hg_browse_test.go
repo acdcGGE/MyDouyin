@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -1203,5 +1204,43 @@ func TestHGFilterFold(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("全部题材") {
 		t.Fatalf("a pick clicked, still folded: %q", tt.Texts())
+	}
+}
+
+// A failed hot search waits for a reset or settings change instead of
+// restarting every frame (#203).
+func TestHGHotSearchFailureWaitsForRetry(t *testing.T) {
+	t.Parallel()
+	svc := &stubHGService{
+		hotSearchFn: func(context.Context) (hg.HotSearch, error) {
+			return hg.HotSearch{}, errors.New("DNS name not found")
+		},
+	}
+	hotCalls := func() int {
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		return svc.hotCalls
+	}
+	a, tt := newHGTestApp(t, svc)
+	a.switchMode(modeHongguo)
+	pump := func() {
+		for range 20 {
+			select {
+			case fn := <-a.posted:
+				fn()
+			case <-time.After(10 * time.Millisecond):
+			}
+			tt.Frame()
+		}
+	}
+
+	pump()
+	if got := hotCalls(); got != 1 {
+		t.Fatalf("hot search calls after a failure = %d, want 1", got)
+	}
+	a.hgRetryIfErrored()
+	pump()
+	if got := hotCalls(); got != 2 {
+		t.Fatalf("hot search calls after a retry = %d, want 2", got)
 	}
 }

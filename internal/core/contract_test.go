@@ -42,6 +42,7 @@ func contractFixtures() map[string]any {
 	}
 	settings := defaultSettings
 	settings.DanmakuBlock = []string{"剧透"}
+	settings.PreferredQuality = "1080P"
 	return map[string]any{
 		"startCoreConfig": Config{
 			DeviceID:        "android-tv-uuid",

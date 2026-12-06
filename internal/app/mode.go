@@ -970,15 +970,20 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 				a.brandMenuOpen = false
 				a.splitOpen()
 			}
-			return
+		} else {
+			if sideable(a.mode) && action("split-pin", iconPin, "固定到分屏", "把这里在播的挪到副栏") {
+				a.brandMenuOpen = false
+				a.splitPin()
+			}
+			if action("split-close", iconClose, "退出分屏", "副栏停止播放，只留主栏") {
+				a.brandMenuOpen = false
+				a.splitClose()
+			}
 		}
-		if sideable(a.mode) && action("split-pin", iconPin, "固定到分屏", "把这里在播的挪到副栏") {
+		// 退出 (#261): the frameless window has no close button of its own.
+		if action("quit", iconLogout, "退出 MyDouyin", "关闭窗口并退出程序") {
 			a.brandMenuOpen = false
-			a.splitPin()
-		}
-		if action("split-close", iconClose, "退出分屏", "副栏停止播放，只留主栏") {
-			a.brandMenuOpen = false
-			a.splitClose()
+			a.quit()
 		}
 	})
 }
@@ -1116,6 +1121,20 @@ func (a *app) modeSettings(c *ui.Context, group func(string, func()), row func(s
 			on := !a.dockOff
 			if ui.Switch(c.Key("edgeDock"), &on).Label(tl("左边缘模式浮窗开关")).Changed() {
 				a.dockOff = !on
+			}
+		})
+	})
+	group("启动", func() {
+		row("抖音启动页", "打开 MyDouyin 进入抖音时先显示哪一页，下次启动生效", func() {
+			labels, label := make([]string, len(launchPages)), ""
+			for i, l := range launchPages {
+				labels[i] = l.label
+				if l.value == a.launchPage {
+					label = l.label
+				}
+			}
+			if trSelect(c.Key("startPage"), &label, labels).Width(120).Label(tl("抖音启动页选择")).Changed() {
+				a.launchPage = launchPages[slices.Index(labels, label)].value
 			}
 		})
 	})

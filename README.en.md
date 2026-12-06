@@ -20,11 +20,11 @@
 
 **Open-source native 7-in-1 video desktop client (macOS / Windows)**
 
-**MyDouyin** is a lightweight native desktop application built with Go and [MyGo](https://github.com/egoist/mygo) for **macOS (Apple Silicon / Intel)** and **Windows 10/11 (x64)**. It combines **MyDouyin** (Douyin), **MyHongguo** (Hongguo Short Dramas), **MyTikTok** (TikTok), **MyBili** (bilibili), **MyYouTube** (YouTube), **MyRenren** (Renren Video), and **MyTV** (TVBox subscriptions, OpenList / WebDAV drives, and live TV that you add yourself) inside one window without Electron, Android emulators, FFmpeg binaries, or Node/Deno/yt-dlp. Domestic platforms connect directly, and overseas platforms go through a separate proxy.
+**MyDouyin** is a lightweight native desktop application built with Go and [MyGo](https://github.com/egoist/mygo) for **macOS 13 Ventura or later (Apple Silicon / Intel)** and **Windows 10/11 (x64)**. It combines **MyDouyin** (Douyin), **MyHongguo** (Hongguo Short Dramas), **MyTikTok** (TikTok), **MyBili** (bilibili), **MyYouTube** (YouTube), **MyRenren** (Renren Video), and **MyTV** (TVBox subscriptions, OpenList / WebDAV drives, and live TV that you add yourself) inside one window without Electron, Android emulators, FFmpeg binaries, or Node/Deno/yt-dlp. Domestic platforms connect directly, and overseas platforms go through a separate proxy.
 
 [简体中文](README.md) · **English**
 
-[![Latest Release](https://img.shields.io/github/v/release/margbug01/MyDouyin?style=flat-square&label=latest&color=fe2c55)](https://github.com/margbug01/MyDouyin/releases/latest) ![macOS Apple Silicon | Intel](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-111111?style=flat-square&logo=apple&logoColor=white) ![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?style=flat-square) ![Go + MyGo](https://img.shields.io/badge/Go-MyGo%20Native-00add8?style=flat-square&logo=go&logoColor=white) [![Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-2563eb?style=flat-square)](LICENSE)
+[![Latest Release](https://img.shields.io/github/v/release/margbug01/MyDouyin?style=flat-square&label=latest&color=fe2c55)](https://github.com/margbug01/MyDouyin/releases/latest) ![macOS 13+ Apple Silicon | Intel](https://img.shields.io/badge/macOS%2013%2B-Apple%20Silicon%20%7C%20Intel-111111?style=flat-square&logo=apple&logoColor=white) ![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?style=flat-square) ![Go + MyGo](https://img.shields.io/badge/Go-MyGo%20Native-00add8?style=flat-square&logo=go&logoColor=white) [![Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-2563eb?style=flat-square)](LICENSE)
 
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/mydouyin)
 
@@ -43,7 +43,7 @@
 
 ## What is MyDouyin?
 
-**MyDouyin** is an open-source native desktop client for **macOS (Apple Silicon / Intel)** and **Windows 10/11 (x64)** that integrates **Douyin**, **Hongguo Short Dramas** (红果短剧), **TikTok**, **bilibili**, **YouTube**, **Renren Video** (人人视频), and **TVBox** sources inside one lightweight window. Built with Go and [MyGo](https://github.com/egoist/mygo), it draws its UI natively and decodes video through OS hardware pipelines instead of wrapping Chromium/Electron, running Android emulators, or shelling out to external tools.
+**MyDouyin** is an open-source native desktop client for **macOS 13 Ventura or later (Apple Silicon / Intel)** and **Windows 10/11 (x64)** that integrates **Douyin**, **Hongguo Short Dramas** (红果短剧), **TikTok**, **bilibili**, **YouTube**, **Renren Video** (人人视频), and **TVBox** sources inside one lightweight window. Built with Go and [MyGo](https://github.com/egoist/mygo), it draws its UI natively and decodes video through OS hardware pipelines instead of wrapping Chromium/Electron, running Android emulators, or shelling out to external tools.
 
 | Property | Specification |
 | --- | --- |
@@ -213,7 +213,7 @@ All figures come from measurements recorded in this repository (see [PERFORMANCE
 
 ### macOS (Apple Silicon / Intel)
 
-1. Download the disk image for your chip: `mydouyin-<version>-arm64.dmg` for Apple Silicon (M series) or `mydouyin-<version>-amd64.dmg` for Intel (macOS 13 Ventura or later). If you are not sure, open the Apple menu › About This Mac: a "Chip" line starting with Apple M means Apple Silicon, a "Processor" line with Intel means Intel. Get it from [GitHub Releases](https://github.com/margbug01/MyDouyin/releases/latest).
+1. MyDouyin needs macOS 13 Ventura or later. macOS 12 Monterey and earlier are not supported yet. Download the disk image for your chip: `mydouyin-<version>-arm64.dmg` for Apple Silicon (M series) or `mydouyin-<version>-amd64.dmg` for Intel. If you are not sure, open the Apple menu › About This Mac: a "Chip" line starting with Apple M means Apple Silicon, a "Processor" line with Intel means Intel. Get it from [GitHub Releases](https://github.com/margbug01/MyDouyin/releases/latest).
 2. Open the `.dmg` and drag **MyDouyin.app** into **Applications**.
 3. Because the build is not Apple-notarized yet, allow it under **System Settings › Privacy & Security › Open Anyway**, or run:
 

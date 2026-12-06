@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // splitCDN serves testdata/ts/avc_aac.ts as each segment of a VOD playlist,
@@ -36,7 +37,9 @@ func splitCDN(t *testing.T, media string) *httptest.Server {
 	return srv
 }
 
-func splitProxy(t *testing.T, cdn *httptest.Server) (string, func()) {
+// splitProxy registers cdn's master playlist for a split, and returns its
+// URL and the route's split.
+func splitProxy(t *testing.T, cdn *httptest.Server) (string, *hlsSplit) {
 	t.Helper()
 	old := splitAudioSupported
 	splitAudioSupported = true
@@ -47,7 +50,11 @@ func splitProxy(t *testing.T, cdn *httptest.Server) (string, func()) {
 		t.Fatal(err)
 	}
 	t.Cleanup(release)
-	return u, release
+	var split *hlsSplit
+	for _, route := range proxy.routes {
+		split = route.split
+	}
+	return u, split
 }
 
 var playlistURL = regexp.MustCompile(`(?m)^http\S+`)
@@ -135,5 +142,42 @@ func TestSplitLeavesOtherStreams(t *testing.T) {
 				t.Fatalf("segment lost its sound: %v", s)
 			}
 		})
+	}
+}
+
+// Once the split sound fails, restoreNative has Media Foundation play the
+// same playlist with its sound: the route serves its segments whole again,
+// and an audio.ts waiting for the picture to move on ends, rather than hold
+// the stalled sound's read for good (#259).
+func TestSplitRestoreServesSoundAgain(t *testing.T) {
+	cdn := splitCDN(t, "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:15\n#EXTINF:15.0,\na.ts\n#EXTINF:15.0,\nb.ts\n#EXTINF:15.0,\nc.ts\n#EXT-X-ENDLIST\n")
+	u, split := splitProxy(t, cdn)
+	segs := playlistURL.FindAllString(string(get(t, playlistURL.FindString(string(get(t, u))))), -1)
+	if s, _ := tsStreams(get(t, segs[0]), isSplitSoundType); len(s) != 0 {
+		t.Fatalf("split segment keeps its sound %v", s)
+	}
+
+	// With the picture at 0, audio.ts gives a and b, then waits for c.
+	resp, err := http.Get(u[:strings.LastIndexByte(u, '/')+1] + "audio.ts?from=0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	ended := make(chan error, 1)
+	go func() { _, err := io.ReadAll(resp.Body); ended <- err }()
+	select {
+	case err := <-ended:
+		t.Fatalf("audio.ts ended before c was due: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	split.restore()
+	select {
+	case <-ended:
+	case <-time.After(2 * time.Second):
+		t.Fatal("audio.ts still waits after the split ended")
+	}
+	if s, _ := tsStreams(get(t, segs[1]), isSplitSoundType); len(s) != 1 {
+		t.Fatalf("restored segment's sound: %v", s)
 	}
 }

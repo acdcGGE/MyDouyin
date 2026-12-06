@@ -293,6 +293,9 @@ private fun <T> cycle(options: List<T>, current: T): T = options[(options.indexO
 
 private fun pct(v: Float) = "${(v * 100).toInt()}%"
 
+/** Settings.PreferredQuality's values (internal/core qualityRank), "" for 自动 (Douyin's 智能). */
+private val PREFERRED_QUALITIES = listOf("", "4K", "2K", "1080P", "720P", "540P")
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SettingsPane(vm: AppViewModel) {
@@ -305,6 +308,11 @@ fun SettingsPane(vm: AppViewModel) {
             item { SettingsHeader("播放") }
             item { SettingRow("自动连播下一集", onOff(s.autoplayNext)) { set { it.copy(autoplayNext = !it.autoplayNext) } } }
             item { SettingRow("跳过片头片尾", onOff(s.skipIntroOutro)) { set { it.copy(skipIntroOutro = !it.skipIntroOutro) } } }
+            item {
+                SettingRow("抖音/TikTok 偏好分辨率", s.preferredQuality.ifEmpty { "自动" }) {
+                    set { it.copy(preferredQuality = cycle(PREFERRED_QUALITIES, it.preferredQuality)) }
+                }
+            }
             item { SettingRow("刷视频时跳过直播", onOff(s.skipLive)) { set { it.copy(skipLive = !it.skipLive) } } }
             item { SettingRow("竖屏氛围光", if (s.oledPureBlack) "OLED 纯黑" else "柔光") { set { it.copy(oledPureBlack = !it.oledPureBlack) } } }
             item { SettingsHeader("弹幕") }

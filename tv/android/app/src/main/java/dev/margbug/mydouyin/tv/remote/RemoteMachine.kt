@@ -261,17 +261,24 @@ object RemoteMachine {
                     Transition(state)
                 }
             // ← moves through the episode grid first: the drawer reports LeftDrawerEdge when it cannot.
+            // 菜单 always reaches the menu, even over comments that have nothing to focus (#267).
             ShortPhase.SIDE_DRAWER -> onDown(state, input) {
-                if (key == RemoteKey.BACK) Transition(state.copy(phase = ShortPhase.FEED_PLAYING)) else pass(state)
+                when (key) {
+                    RemoteKey.BACK -> Transition(state.copy(phase = ShortPhase.FEED_PLAYING))
+                    RemoteKey.MENU -> Transition(state.copy(phase = ShortPhase.ACTION_DOCK))
+                    else -> pass(state)
+                }
             }
             ShortPhase.OPTIONS -> onDown(state, input) {
                 if (key == RemoteKey.BACK || key == RemoteKey.MENU) Transition(state.copy(phase = ShortPhase.FEED_PLAYING)) else pass(state)
             }
-            ShortPhase.ACTION_DOCK -> onDown(state, input) {
-                if (key == RemoteKey.RIGHT || key == RemoteKey.BACK || key == RemoteKey.MENU) {
-                    Transition(state.copy(phase = ShortPhase.FEED_PLAYING))
-                } else {
-                    pass(state)
+            // → closes the dock on release: closing on press handed the release to the feed, where a
+            // released → opens the side drawer (#267).
+            ShortPhase.ACTION_DOCK -> when {
+                key == RemoteKey.RIGHT ->
+                    if (input.phase == KeyPhase.UP) Transition(state.copy(phase = ShortPhase.FEED_PLAYING)) else Transition(state)
+                else -> onDown(state, input) {
+                    if (key == RemoteKey.BACK || key == RemoteKey.MENU) Transition(state.copy(phase = ShortPhase.FEED_PLAYING)) else pass(state)
                 }
             }
         }

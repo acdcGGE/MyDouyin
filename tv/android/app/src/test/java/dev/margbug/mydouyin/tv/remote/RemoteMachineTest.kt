@@ -188,11 +188,20 @@ class RemoteMachineTest {
         assertEquals(ShortPhase.FEED_PLAYING, (d.state as RemoteState.ShortFeed).phase)
         d.down(LEFT)
         assertEquals(ShortPhase.ACTION_DOCK, (d.state as RemoteState.ShortFeed).phase)
-        d.down(RIGHT)
+        // → closes the dock without its release opening the drawer (#267).
+        d.tap(RIGHT)
         assertEquals(ShortPhase.FEED_PLAYING, (d.state as RemoteState.ShortFeed).phase)
         d.down(BACK)
         assertEquals(RemoteState.BrowseContent, d.state)
         assertEquals(listOf(Effect.ClosePlayer), d.effects)
+    }
+
+    @Test
+    fun shortFeedMenuOpensDockOverTheSideDrawer() {
+        val d = Driver(RemoteState.ShortFeed(RemoteState.BrowseContent)).tap(RIGHT)
+        assertEquals(ShortPhase.SIDE_DRAWER, (d.state as RemoteState.ShortFeed).phase)
+        d.down(MENU).up(MENU)
+        assertEquals(ShortPhase.ACTION_DOCK, (d.state as RemoteState.ShortFeed).phase)
     }
 
     @Test

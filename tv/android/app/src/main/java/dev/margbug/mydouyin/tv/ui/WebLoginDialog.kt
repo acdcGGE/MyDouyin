@@ -38,6 +38,13 @@ import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.DESKTOP_CHROME_USER_AGENT
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 
+/**
+ * Shown when the page leaves the site. Google/Facebook/Apple/LINE sign-in opens a popup that answers through
+ * `window.opener`, which a single in-app WebView cannot host (and Google and Facebook refuse WebViews), so the
+ * popup stays blocked and the user is pointed at the entries that work in place (#249).
+ */
+private const val OFF_SITE_LOGIN = "这里打不开 Google、Facebook、Apple 等第三方账号登录，请改用手机号、邮箱、用户名或扫码登录。"
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WebLoginDialog(vm: AppViewModel) {
@@ -86,21 +93,21 @@ fun WebLoginDialog(vm: AppViewModel) {
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                     if (!request.isForMainFrame || site.allowsNavigation(request.url.toString())) return false
-                                    pageError = "请使用本站提供的登录方式。"
+                                    pageError = OFF_SITE_LOGIN
                                     return true
                                 }
 
                                 @Suppress("OVERRIDE_DEPRECATION")
                                 override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
                                     if (site.allowsNavigation(url)) return false
-                                    pageError = "请使用本站提供的登录方式。"
+                                    pageError = OFF_SITE_LOGIN
                                     return true
                                 }
 
                                 override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                                     if (!site.allowsNavigation(url)) {
                                         view.stopLoading()
-                                        pageError = "请使用本站提供的登录方式。"
+                                        pageError = OFF_SITE_LOGIN
                                     } else {
                                         pageError = ""
                                     }

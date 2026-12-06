@@ -261,6 +261,7 @@ type rrApp struct {
 	hotSearch     []rr.HotSearchItem
 	hotLoaded     bool
 	hotLoading    bool
+	hotFailed     bool // waits for a root re-click, not the next frame
 	searchBox     ui.Handle
 	searchFieldEl ui.Element
 	suggests      []string
@@ -464,9 +465,7 @@ func (a *app) rrEnsureActiveLoaded() {
 	if !r.authChecked {
 		a.rrCheckAuth()
 	}
-	if !r.hotLoaded && !r.hotLoading {
-		a.rrLoadHotSearch()
-	}
+	a.rrLoadHotSearch()
 	if top := r.top(); top != nil {
 		if top.kind == rrPagePlayer {
 			a.rrEnsurePlayerResumed()
@@ -513,6 +512,10 @@ func (a *app) rrSelectRoot(root rrRootKind) {
 		r.stack = nil
 	}
 	if r.root == root {
+		if r.hotFailed {
+			r.hotFailed = false
+			a.rrLoadHotSearch()
+		}
 		switch root {
 		case rrRootHome:
 			if !r.chanLoaded || len(r.channels) == 0 {
@@ -1003,7 +1006,7 @@ func (a *app) rrLoadRankList(topID int64, reset bool) {
 
 func (a *app) rrLoadHotSearch() {
 	r := a.rr
-	if r == nil || r.svc == nil || r.hotLoading {
+	if r == nil || r.svc == nil || r.hotLoaded || r.hotLoading || r.hotFailed {
 		return
 	}
 	r.hotLoading = true
@@ -1017,6 +1020,7 @@ func (a *app) rrLoadHotSearch() {
 				return
 			}
 			r.hotLoading = false
+			r.hotFailed = err != nil
 			if err == nil {
 				r.hotSearch = items
 				r.hotLoaded = true

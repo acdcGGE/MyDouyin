@@ -495,7 +495,8 @@
     "oledBlack": false,
     "skipIntroOutro": true,
     "tiktokRegion": "US",
-    "defaultMode": "tvbox"
+    "defaultMode": "tvbox",
+    "preferredQuality": "1080P"
   },
   "startCoreConfig": {
     "deviceId": "android-tv-uuid",

@@ -648,3 +648,32 @@ func TestModeSettingsPage(t *testing.T) {
 		t.Fatalf("after hiding 红果 and then 抖音, the last shown, the lists show %v; want 抖音 kept", got)
 	}
 }
+
+// The brand menu ends with 退出 MyDouyin (#261), under 分屏 or 退出分屏: the
+// frameless window has no close button, and it quits as the tray's 退出 does.
+func TestBrandMenuQuits(t *testing.T) {
+	t.Parallel()
+	for _, split := range []bool{false, true} {
+		a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+		a.split.on = split
+		quits := 0
+		a.quit = func() { quits++ }
+		tt := newTester(a)
+		if err := tt.Click("切换模式"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		above, _ := tt.Find(onOff(split, "退出分屏", "分屏"))
+		quit, ok := tt.Find("退出 MyDouyin")
+		if !ok || quit.Y <= above.Y {
+			t.Fatalf("split %v: 退出 MyDouyin at %+v, under %+v? texts %q", split, quit, above, tt.Texts())
+		}
+		if err := tt.Click("退出 MyDouyin"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if quits != 1 || a.brandMenuOpen {
+			t.Fatalf("split %v: quit %d times, menu open %v", split, quits, a.brandMenuOpen)
+		}
+	}
+}

@@ -187,7 +187,7 @@ func (m *ttMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 	if v.Live != nil {
 		err = playLive(ctx, scope, &s, v, req.Quality, media.StreamOptions{Headers: ttLiveHeaders, Client: m.c.MediaClient()})
 	} else {
-		err = playVOD(ctx, scope, &s, v, req.Quality, media.StreamOptions{Headers: m.c.MediaHeaders(v), Client: m.c.MediaClient()})
+		err = playVOD(ctx, scope, &s, v, req.Quality, m.e.settings.Get().PreferredQuality, media.StreamOptions{Headers: m.c.MediaHeaders(v), Client: m.c.MediaClient()})
 		s.Subtitles = m.subtitles(scope, v)
 	}
 	if err != nil {

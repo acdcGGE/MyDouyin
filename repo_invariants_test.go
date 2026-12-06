@@ -7,14 +7,20 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
 
 type mygoConfig struct {
-	Out     string `json:"out"`
+	Out              string   `json:"out"`
+	ResourcesExclude []string `json:"resourcesExclude"`
+	MacOS            struct {
+		MinimumSystemVersion string `json:"minimumSystemVersion"`
+	} `json:"macos"`
 	Updates struct {
 		URL    string `json:"url"`
 		Deltas int    `json:"deltas"`
@@ -38,6 +44,11 @@ func TestReleaseConfigInvariants(t *testing.T) {
 	}
 	if cfg.Out != "build.noindex" {
 		t.Errorf("mygo.json out = %q, want %q", cfg.Out, "build.noindex")
+	}
+	// Go 1.27 links darwin binaries with minos 13.0; mygo's Info.plist default
+	// is 12.0, which let macOS 12 install an app that cannot launch (#248).
+	if cfg.MacOS.MinimumSystemVersion != "13.0" {
+		t.Errorf("mygo.json macos.minimumSystemVersion = %q, want %q to match the binary's minos", cfg.MacOS.MinimumSystemVersion, "13.0")
 	}
 	if cfg.Updates.Deltas != 1 {
 		t.Errorf("mygo.json updates.deltas = %d, want 1 (avoid fetching many historical full archives)", cfg.Updates.Deltas)
@@ -315,5 +326,32 @@ func TestNoCommittedAgentSkillTooling(t *testing.T) {
 		if _, err := os.Stat(p); err == nil {
 			t.Errorf("forbidden local agent tooling artifact in repo: %s", p)
 		}
+	}
+}
+
+// The app embeds its icons (internal/app/logo.go) and mygo reads the app
+// icon straight from resources/icon.png, so none of resources/ ships: on
+// Windows and Linux it would land next to the executable (#264).
+func TestDesignIconsExcludedFromAppResources(t *testing.T) {
+	raw, err := os.ReadFile("mygo.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg mygoConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir("resources")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") || slices.ContainsFunc(cfg.ResourcesExclude, func(p string) bool {
+			ok, _ := path.Match(p, e.Name())
+			return ok
+		}) {
+			continue
+		}
+		t.Errorf("resources/%s would ship next to MyDouyin.exe: exclude it in mygo.json, or change this test if the app reads it at run time", e.Name())
 	}
 }

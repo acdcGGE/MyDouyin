@@ -484,6 +484,8 @@ data class TvSettings(
     val skipIntroOutro: Boolean = true,
     val tiktokRegion: String = "US",
     val defaultMode: Mode = Mode.TVBOX,
+    /** The definition Douyin and TikTok videos play in unless picked in the player; "" is 智能. */
+    val preferredQuality: String = "",
 )
 
 @Serializable

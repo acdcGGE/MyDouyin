@@ -117,6 +117,7 @@ type dashPlan struct {
 	videoOnlyM3U8 string
 	playheadMu    sync.Mutex
 	playhead      time.Duration // where the picture is: audio.ts fetches no further than splitAhead past it
+	splitOver     bool          // restoreNative took the stream's own sound: audio.ts ends
 }
 
 const (
@@ -1008,6 +1009,14 @@ func (p *dashPlan) setPlayhead(t time.Duration) {
 	p.playheadMu.Unlock()
 }
 
+// restore ends audio.ts: the stream's own sound plays from the muxed
+// stream, which the plan serves apart.
+func (p *dashPlan) restore() {
+	p.playheadMu.Lock()
+	p.splitOver = true
+	p.playheadMu.Unlock()
+}
+
 // serveSplitAudio serves audio.ts?from=i: the audio subsegments from i on,
 // decrypted, as MPEG-TS without picture, one stream of unknown length, no
 // further ahead of the picture than splitAhead.
@@ -1059,8 +1068,11 @@ func (p *dashPlan) waitForAudio(ctx context.Context, i int) error {
 	start := p.audioTime(p.audio.cumDur[i])
 	for {
 		p.playheadMu.Lock()
-		due := start <= p.playhead+splitAhead
+		due, over := start <= p.playhead+splitAhead, p.splitOver
 		p.playheadMu.Unlock()
+		if over {
+			return errSplitOver
+		}
 		if due {
 			return nil
 		}

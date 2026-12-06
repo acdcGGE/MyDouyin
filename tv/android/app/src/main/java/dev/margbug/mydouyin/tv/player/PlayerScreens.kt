@@ -44,7 +44,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -129,8 +128,15 @@ internal fun fittedVideoSize(maxWidth: Dp, maxHeight: Dp, videoAspect: Float): D
 @Composable
 fun PlayerSurface(pb: PlaybackController, modifier: Modifier = Modifier) {
     val player = pb.player
-    AndroidView(factory = { SurfaceView(it) }, modifier = modifier, update = { view -> player?.setVideoSurfaceView(view) })
-    DisposableEffect(player) { onDispose { runCatching { player?.clearVideoSurface() } } }
+    AndroidView(
+        factory = { SurfaceView(it) },
+        modifier = modifier,
+        // The short feed moves the stage when a video's orientation differs from the last one's, which makes a
+        // new SurfaceView and attaches it before this one is released: clearing whatever surface the player holds
+        // dropped the new one and left the video black with sound (#265). Clear only this view's.
+        onRelease = { view -> runCatching { player?.clearVideoSurfaceView(view) } },
+        update = { view -> player?.setVideoSurfaceView(view) },
+    )
 }
 
 /** Canvas danmaku in the top [TvSettings.danmakuArea] of the video; only draw invalidates per frame. */
@@ -799,16 +805,19 @@ private fun ShortInfo(s: PlaySession?, fallbackAuthor: String, fallbackTitle: St
 private fun SideDrawer(vm: AppViewModel, s: PlaySession) {
     val isTv = LocalIsTv.current
     val first = remember { FocusRequester() }
+    val panel = remember { FocusRequester() }
     val listModifier = if (isTv) Modifier.focusRestorer(first) else Modifier
     val focusManager = LocalFocusManager.current
     // ← walks left through the episode grid; only with nothing left of the focus does it close the drawer (#222).
     // A held ← stops at the edge instead of closing.
+    // While comments load, fail or are empty there is nothing to focus: the panel takes focus itself, else every
+    // key but Back went nowhere (#267).
     val leftEdgeCloses = if (isTv) {
         Modifier.onKeyEvent { e ->
             if (e.key != Key.DirectionLeft || e.type != KeyEventType.KeyDown) return@onKeyEvent false
             if (!focusManager.moveFocus(FocusDirection.Left) && e.nativeKeyEvent.repeatCount == 0) vm.intent(UiIntent.LeftDrawerEdge)
             true
-        }
+        }.focusRequester(panel).focusable()
     } else {
         Modifier
     }
@@ -859,7 +868,7 @@ private fun SideDrawer(vm: AppViewModel, s: PlaySession) {
     }
     if (isTv) LaunchedEffect(vm.comments is Load.Ready, s.sessionId) {
         withFrameNanos { }
-        runCatching { first.requestFocus() }
+        if (!first.requestFocus(FocusDirection.Enter)) panel.requestFocus()
     }
 }
 
