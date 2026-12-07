@@ -75,6 +75,7 @@ type acfunApp struct {
 	durCache   map[string]time.Duration
 	emo        map[string]string
 	emoLoading bool
+	scanCancel context.CancelFunc // cancels a running acfunScanLikes / acfunEnsureEmotions goroutine
 
 	cookiesLoaded  bool
 	signedIn       bool
@@ -721,6 +722,9 @@ func (a *app) acfunSuspend(d *acfunApp) {
 }
 
 func (a *app) acfunClose(d *acfunApp) {
+	if d != nil && d.scanCancel != nil {
+		d.scanCancel()
+	}
 	a.acfunCloseLogin(d)
 	a.acfunClosePlayer(d)
 	a.ac = nil
@@ -1468,7 +1472,8 @@ func (a *app) acfunLoadHistory(d *acfunApp, page int) {
 	}()
 }
 
-// acfunMergeHistory joins two newest-first lists, dropping duplicates.
+// acfunMergeHistory joins two newest-first lists, dropping duplicates, then
+// re-sorts by Browsed desc so the combined list stays newest-first.
 func (a *app) acfunMergeHistory(base, extra []acfun.HistoryItem) []acfun.HistoryItem {
 	out := make([]acfun.HistoryItem, 0, len(base)+len(extra))
 	seen := make(map[string]bool, len(base)+len(extra))
@@ -1482,6 +1487,7 @@ func (a *app) acfunMergeHistory(base, extra []acfun.HistoryItem) []acfun.History
 			out = append(out, it)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Browsed > out[j].Browsed })
 	return out
 }
 
@@ -1525,7 +1531,9 @@ func (a *app) acfunOpenHistoryItem(d *acfunApp, h acfun.HistoryItem) {
 	if d == nil {
 		return
 	}
-	d.historyOpen = false
+	a.acfunStopPlayer(d)
+	d.user, d.article = nil, nil
+	d.searching, d.feedOpen, d.historyOpen = false, false, false
 	switch h.Kind {
 	case 1: // 剧场: reopen the series and jump to the episode watched.
 		s := &acfunTheaterSeries{id: h.ID, title: h.Title, cover: h.Cover, pending: h.VideoID}
@@ -2619,13 +2627,21 @@ func (a *app) acfunOpenArticle(d *acfunApp, it acfun.UserDynamic) {
 	if d == nil {
 		return
 	}
-	ar := &acfunArticle{id: it.ID, title: it.Title, time: it.Time, channel: it.Channel}
+	// Save author info from the UP主主页 before clearing互斥字段.
+	var authorName, authorID, authorAvatar, authorFans string
 	if d.user != nil {
-		ar.author = d.user.name
-		ar.authorID = d.user.id
-		ar.authorAvatar = d.user.avatar
-		ar.authorFans = d.user.fans
+		authorName, authorID = d.user.name, d.user.id
+		authorAvatar = d.user.avatar
+		authorFans = d.user.fans
 	}
+	a.acfunStopPlayer(d)
+	d.user, d.series = nil, nil
+	d.searching, d.historyOpen, d.feedOpen = false, false, false
+	ar := &acfunArticle{id: it.ID, title: it.Title, time: it.Time, channel: it.Channel}
+	ar.author = authorName
+	ar.authorID = authorID
+	ar.authorAvatar = authorAvatar
+	ar.authorFans = authorFans
 	body := it.Body
 	if strings.TrimSpace(body) == "" {
 		body = it.Text
@@ -2694,6 +2710,9 @@ func (a *app) acfunOpenArticleItem(d *acfunApp, it acfun.Article) {
 	if d == nil || it.ID == "" {
 		return
 	}
+	a.acfunStopPlayer(d)
+	d.user, d.series = nil, nil
+	d.searching, d.historyOpen, d.feedOpen = false, false, false
 	ar := &acfunArticle{
 		id: it.ID, title: it.Title, author: it.Author, time: it.Time,
 		channel: it.Channel, views: it.Views, commentCount: it.Comments,
@@ -2833,10 +2852,19 @@ func (a *app) acfunEnsureEmotions(d *acfunApp) {
 		return
 	}
 	d.emoLoading = true
+	// Cancel any previously-running background task first, so exiting the
+	// AcFun mode cancels in-flight emoticon/scan goroutines immediately.
+	if d.scanCancel != nil {
+		d.scanCancel()
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		d.scanCancel = cancel
+		defer func() {
+			cancel()
+			d.scanCancel = nil
+		}()
 		m, err := d.svc.Emotions(ctx)
-		cancel()
 		a.post(func() {
 			if a.ac != d {
 				return
@@ -2953,9 +2981,16 @@ func (a *app) acfunScanLikes(d *acfunApp) {
 		article acfun.Article
 	}
 
+	if d.scanCancel != nil {
+		d.scanCancel()
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
+		d.scanCancel = cancel
+		defer func() {
+			cancel()
+			d.scanCancel = nil
+		}()
 
 		var cands []candidate
 		seen := map[string]bool{}
@@ -3689,10 +3724,15 @@ func (a *app) acfunStartLiveDanmaku(d *acfunApp, dp *acfunPlayer) {
 			if err != nil {
 				a.post(func() {
 					if d.player == dp {
-						dp.liveDmErr = "弹幕连接失败"
+						dp.liveDmErr = "弹幕连接失败，将自动重试"
 					}
 				})
-				return
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(5 * time.Second):
+				}
+				continue
 			}
 			a.post(func() {
 				if d.player == dp {

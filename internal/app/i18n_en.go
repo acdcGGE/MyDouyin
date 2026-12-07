@@ -39,6 +39,7 @@ var enText = map[string]string{
 	"请先登录后再关注":       "Sign in to follow",
 	"播放地址解析失败：%s":    "Couldn't resolve the playback URL: %s",
 	"弹幕连接失败":         "Danmaku connection failed",
+	"弹幕连接失败，将自动重试":    "Danmaku connection failed, will retry automatically",
 	"点赞了 ❤️":         "Liked ❤️",
 	"进入直播间":          "Entered the live room",
 	"送出 %s ×%d":      "Sent %s ×%d",
