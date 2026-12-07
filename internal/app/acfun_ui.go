@@ -4240,7 +4240,7 @@ func (a *app) acfunCommentRow(c *ui.Context, d *acfunApp, cm acfun.Comment, sour
 			}
 			ui.Box(c).Grow(1)
 			if cm.IPLocation != "" {
-				ui.Text(c, tl(fmt.Sprintf("IP属地：%s", cm.IPLocation))).FontSize(11).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl(cm.IPLocation)).FontSize(11).TextColor(pal.faint).SingleLine()
 				ui.Text(c, " · ").FontSize(11).TextColor(pal.faint).SingleLine()
 			}
 			ui.Text(c, tl(cm.Date)).FontSize(11).TextColor(pal.faint).SingleLine()
@@ -4329,7 +4329,7 @@ func (a *app) acfunCommentReplyRow(c *ui.Context, d *acfunApp, cm acfun.Comment,
 				}
 				ui.Box(c).Grow(1)
 				if cm.IPLocation != "" {
-					ui.Text(c, tl(fmt.Sprintf("IP属地：%s", cm.IPLocation))).FontSize(10.5).TextColor(pal.faint).SingleLine()
+					ui.Text(c, tl(cm.IPLocation)).FontSize(10.5).TextColor(pal.faint).SingleLine()
 					ui.Text(c, " · ").FontSize(10.5).TextColor(pal.faint).SingleLine()
 				}
 				ui.Text(c, tl(cm.Date)).FontSize(10.5).TextColor(pal.faint).SingleLine()
