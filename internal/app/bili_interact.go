@@ -541,15 +541,23 @@ var (
 	iconCoinFill  = fillIcon(`<path fill-rule="evenodd" d="M12 2.2a9.8 9.8 0 1 1 0 19.6 9.8 9.8 0 0 1 0-19.6ZM8.3 8.1a.9.9 0 0 0 0 1.8h2.8v1.8H9a.9.9 0 0 0 0 1.8h2.1v2.8a.9.9 0 0 0 1.8 0v-2.8H15a.9.9 0 0 0 0-1.8h-2.1V9.9h2.8a.9.9 0 0 0 0-1.8z"/>`)
 )
 
-// biliDrawerActionBar is what a viewer gives the video, as on bilibili.com:
+// biliWatchActionBar is what a viewer gives the video, as on bilibili.com:
 // like, coins and favorite as big icons with their counts, 一键三连 that does
-// all three in Bilibili's pink, and 稍后再看 quieter at the end.
-func (a *app) biliDrawerActionBar(c *ui.Context, bp *biliPlayer) {
-	ui.Row(c.Key("bili-action-bar")).Gap(4).AlignItems(ui.Center).Children(func() {
+// all three in Bilibili's pink, and 稍后再看 quieter at the end; compact is
+// the immersive side panel's smaller, wrapping version.
+func (a *app) biliWatchActionBar(c *ui.Context, bp *biliPlayer, compact bool) {
+	row := ui.Row(c.Key("bili-action-bar")).Gap(onOff(compact, float32(6), 4)).AlignItems(ui.Center)
+	if compact {
+		row.Wrap().FillWidth()
+	}
+	row.Children(func() {
 		stat := func(key string, icon *ui.SVG, word string, n int64, active, busy bool) ui.Element {
 			count := word
 			if n > 0 {
 				count = biliCount(n)
+			}
+			if compact {
+				return watchStatCompact(c, key, icon, word, count, active, busy)
 			}
 			return watchStat(c, key, icon, word, count, active, busy)
 		}
@@ -587,11 +595,15 @@ func (a *app) biliDrawerActionBar(c *ui.Context, bp *biliPlayer) {
 			a.biliOpenFavDialog(bp)
 		}
 
-		ui.Box(c).Width(1).Height(22).Margin(0, 8).Background(pal.hairline)
+		if !compact {
+			ui.Box(c).Width(1).Height(22).Margin(0, 8).Background(pal.hairline)
+		}
 
 		allDone := bp.rel.Liked && bp.rel.Coins >= 2 && bp.rel.Favorited
 		label := onOff(allDone, "已三连", "一键三连")
-		triple := ui.ButtonBase(c.Key("bili-act-triple")).Height(34).PaddingX(16).Gap(6).Radius(17).
+		tripleH := onOff(compact, float32(28), 34)
+		triplePad := onOff(compact, float32(10), 16)
+		triple := ui.ButtonBase(c.Key("bili-act-triple")).Height(tripleH).PaddingX(triplePad).Gap(onOff(compact, float32(4), 6)).Radius(tripleH / 2).
 			AlignItems(ui.Center).FocusRing(false).Disabled(bp.tripleBusy).Label(tl(label))
 		if allDone {
 			triple.Background(pal.accent.Alpha(0.14))
@@ -603,8 +615,8 @@ func (a *app) biliDrawerActionBar(c *ui.Context, bp *biliPlayer) {
 			triple.Gradient(from, to, 90).Shadow(0, 6, 16, -6, biliAccent.Alpha(0.6))
 		}
 		triple.Children(func() {
-			ui.Icon(c, onOff(allDone, iconCheck, iconSpark)).Size(15, 15).TextColor(onOff(allDone, pal.accent, white))
-			ui.Text(c, tl(label)).FontSize(13).FontWeight(700).TextColor(onOff(allDone, pal.accent, white)).SingleLine()
+			ui.Icon(c, onOff(allDone, iconCheck, iconSpark)).Size(onOff(compact, float32(13), 15), onOff(compact, float32(13), 15)).TextColor(onOff(allDone, pal.accent, white))
+			ui.Text(c, tl(label)).FontSize(onOff(compact, float32(12), 13)).FontWeight(700).TextColor(onOff(allDone, pal.accent, white)).SingleLine()
 		})
 		if triple.Clicked() && !allDone {
 			a.biliTripleVideo(bp)
@@ -613,10 +625,40 @@ func (a *app) biliDrawerActionBar(c *ui.Context, bp *biliPlayer) {
 		if watchQuiet(c, "bili-act-download", iconDownload, "下载").Clicked() {
 			a.biliDownload(bp)
 		}
-		if watchQuiet(c, "bili-act-later", iconLater, "稍后再看").Clicked() {
+		if compact {
+			laterBtn := ui.ButtonBase(c.Key("bili-act-later")).Height(28).PaddingX(8).Gap(4).Radius(14).
+				AlignItems(ui.Center).FocusRing(false).Label(tl("稍后再看")).Tooltip(tl("添加到稍后再看"))
+			if laterBtn.Hovered() {
+				laterBtn.Background(pal.hover)
+			} else {
+				laterBtn.Background(pal.pillBg)
+			}
+			laterBtn.Children(func() {
+				col := onOff(laterBtn.Hovered(), pal.accent, pal.muted)
+				ui.Icon(c, iconLater).Size(14, 14).TextColor(col)
+			})
+			if laterBtn.Clicked() {
+				a.biliAddWatchLater(bp.video.BVID)
+			}
+		} else if watchQuiet(c, "bili-act-later", iconLater, "稍后再看").Clicked() {
 			a.biliAddWatchLater(bp.video.BVID)
 		}
 	})
+}
+
+func watchStatCompact(c *ui.Context, key string, icon *ui.SVG, word, count string, active, busy bool) ui.Element {
+	btn := ui.ButtonBase(c.Key(key)).Height(28).PaddingX(7).Gap(5).Radius(8).
+		AlignItems(ui.Center).FocusRing(false).Disabled(busy).Label(tl(word + " " + count)).Tooltip(tl(word))
+	if btn.Hovered() {
+		btn.Background(pal.hover)
+	}
+	hot := active || btn.Hovered()
+	btn.Children(func() {
+		ui.Icon(c, icon).Size(16, 16).TextColor(onOff(hot, pal.accent, pal.muted))
+		ui.Text(c, tl(count)).FontSize(12.5).FontWeight(onOff(active, 700, 600)).
+			TextColor(onOff(hot, pal.accent, pal.text)).SingleLine()
+	})
+	return btn
 }
 
 // watchQuiet is a quieter button under a video, as 稍后再看: a small icon

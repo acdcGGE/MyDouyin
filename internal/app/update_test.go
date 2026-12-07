@@ -103,6 +103,28 @@ func TestUpdatePillAndDialog(t *testing.T) {
 	}
 }
 
+// A download on a slow network is never cut off by a deadline over the whole
+// install, which ended a 12 MB update as context deadline exceeded (#286).
+func TestUpdateInstallHasNoTotalDeadline(t *testing.T) {
+	t.Parallel()
+	a := &app{posted: make(chan func(), 8)}
+	deadline := make(chan bool, 1)
+	a.upd.found = &release{Version: "9.9.9", install: func(ctx context.Context, _ func(done, total int64)) error {
+		_, ok := ctx.Deadline()
+		deadline <- ok
+		return nil
+	}}
+	a.installUpdate()
+	select {
+	case ok := <-deadline:
+		if ok {
+			t.Fatal("installing has a deadline: a slow download that keeps arriving gets cut off")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("install never ran")
+	}
+}
+
 // 后台下载 puts the dialog away while the download goes on in the pill; once
 // installed the app waits to be relaunched instead of cutting the video off
 // (#131).

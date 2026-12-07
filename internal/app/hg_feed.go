@@ -148,16 +148,16 @@ func (a *app) hgFeedLoading() bool {
 // itself on each drama, as a drama opened from a list does (#62).
 func (a *app) hgFeedOpen(s hg.Series) {
 	h := a.hg
-	drawer, tab, commentTab := false, hgDrawerTabEpisodes, 0
+	drawer, tab, commentTab, full := false, hgDrawerTabEpisodes, 0, theaterDrawer{}
 	if old := h.player; old != nil && old.feed {
-		drawer, tab, commentTab = old.drawerOpen, old.drawerTab, old.commentTab
+		drawer, tab, commentTab, full = old.drawerOpen, old.drawerTab, old.commentTab, old.drawerFull
 	}
 	a.hgReleasePlayer()
 	h.discardStack()
 	a.hgOpenPlayer(s, nil, 0)
 	hp := h.player
 	hp.feed = true
-	hp.drawerOpen, hp.drawerInit, hp.drawerTab, hp.commentTab = drawer, true, tab, commentTab
+	hp.drawerOpen, hp.drawerInit, hp.drawerTab, hp.commentTab, hp.drawerFull = drawer, true, tab, commentTab, full
 }
 
 // hgFeedStep moves 刷剧 to the drama after (delta 1) or before (-1).

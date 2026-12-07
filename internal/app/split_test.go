@@ -143,23 +143,6 @@ func TestSplitKeepsHongguoPlayingBesideDouyin(t *testing.T) {
 	}
 }
 
-// From 抖音, 分屏 opens the side with nothing in it yet, offering the
-// long-video modes to put there.
-func TestSplitFromDouyinOffersTheSide(t *testing.T) {
-	t.Parallel()
-	a, tt, _, _ := newHGPlayerTestEnv(t, &playerStubHGService{}, time.Minute)
-	tt.Frame()
-	a.splitOpen()
-	tt.Frame()
-	if !a.split.on || a.split.side != modeHongguo || a.mode != modeDouyin {
-		t.Fatalf("分屏 from 抖音: on %v, side %v, main %v", a.split.on, a.split.side, a.mode)
-	}
-	if !tt.HasText("MyHongguo 现在没有在播") || !tt.HasText("副栏看 MyBili") {
-		t.Fatalf("the empty side shows %q", tt.Texts())
-	}
-	shot(t, tt, "split-empty.png")
-}
-
 // #217: in 红果 with nothing playing, the menu's 分屏 and 固定到分屏 leave
 // 红果 in the main pane, where a drama can be opened; moving it beside left
 // the side saying 红果 plays nothing and the main pane back on 抖音.
@@ -201,7 +184,7 @@ func TestSplitSideBarClearsWindowButtons(t *testing.T) {
 	const winW = 1100
 	tt.Frame()
 	a.splitOpen()
-	labels := []string{"MyHongguo", "副栏搜索", "副栏静音", "交换主副栏", "副栏全屏", "退出副栏全屏", "改为上下分屏", "关闭分屏"}
+	labels := []string{"MyHongguo", "副栏搜索", "副栏静音", "交换主副栏", "副栏全屏", "退出副栏全屏", "改为上下分屏", "关闭分屏", "切换浅色主题", "切换深色主题", "窗口置顶", "设置"}
 	clearOf := func(name string, bar ui.TitleBar) {
 		t.Helper()
 		tt.SetTitleBar(bar)
@@ -222,7 +205,7 @@ func TestSplitSideBarClearsWindowButtons(t *testing.T) {
 	macOS := ui.TitleBar{Height: 50, Left: 78, Bottom: 32}
 
 	clearOf("左右, Windows", windows)
-	a.split.percent = float32(100*(winW-240)) / winW // the side as narrow as the divider goes
+	a.split.percent = float32(100*(winW-280)) / winW // the side as narrow as the divider goes
 	clearOf("左右 at its narrowest, Windows", windows)
 	a.split.percent = 50
 	clearOf("左右, macOS", macOS)
@@ -369,5 +352,114 @@ func TestSplitYouTubeWebViewIdleTimeout(t *testing.T) {
 	}
 	if got := a.ytWeb.idleTimeout(); got != ytWebIdleAway {
 		t.Fatalf("after splitSetSide idleTimeout = %v, want %v", got, ytWebIdleAway)
+	}
+}
+
+// #288: with 红果 beside and a B 站 video playing in the main pane, as the
+// report's screenshot has it, the player page has no mode menu at its top
+// left. The empty side pane offers to take the video and names 分屏's key,
+// which moves it beside, and closes 分屏 once the main pane plays nothing.
+func TestSplitTakesTheMainPanesBiliVideo(t *testing.T) {
+	t.Parallel()
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	a.switchMode(modeDouyin)
+	a.splitOpen()
+	a.splitSetSide(modeHongguo)
+	a.switchMode(modeBili)
+	tt.Frame()
+	if !a.split.on || a.split.side != modeHongguo || a.mode != modeBili || !a.biliPlaying() {
+		t.Fatalf("setup: on %v, side %v, main %v, B 站 playing %v", a.split.on, a.split.side, a.mode, a.biliPlaying())
+	}
+	shot(t, tt, "split-bili-main.png")
+	if !tt.HasText("分屏快捷键：T") {
+		t.Fatalf("the empty side names no key: %q", tt.Texts())
+	}
+	if err := tt.Click("把主栏的 MyBili 放到副栏"); err != nil {
+		t.Fatalf("no way to move the B 站 video beside: %v; texts %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.split.side != modeBili || a.mode == modeBili {
+		t.Fatalf("after the button: side %v, main %v", a.split.side, a.mode)
+	}
+
+	a.splitClose()
+	a.switchMode(modeBili)
+	tt.Frame()
+	tt.Key(0, ui.KeyT)
+	tt.Frame()
+	if !a.split.on || a.split.side != modeBili || a.mode == modeBili {
+		t.Fatalf("T with B 站 playing: on %v, side %v, main %v", a.split.on, a.split.side, a.mode)
+	}
+	tt.Key(0, ui.KeyT)
+	tt.Frame()
+	if a.split.on {
+		t.Fatalf("T with nothing to move should close 分屏: side %v, main %v", a.split.side, a.mode)
+	}
+}
+
+func TestSplitTopBarLayoutAndOpaqueTheme(t *testing.T) {
+	t.Parallel()
+	a, tt, _, _ := newHGPlayerTestEnv(t, &playerStubHGService{}, time.Minute)
+	const winW = 1100
+	windows := ui.TitleBar{Height: 56, Right: 138, Bottom: 56}
+	tt.SetTitleBar(windows)
+	a.splitOpen()
+	tt.Frame()
+	tt.Frame() // let measured() settle topLeftEnd/topRightX
+
+	// Horizontal split puts window-scoped controls in the side pane's top bar
+	// (right beside Windows caption buttons), freeing the main pane from the
+	// bogus 138px gap.
+	settingsRect, ok := tt.Find("设置")
+	if !ok {
+		t.Fatalf("missing 设置 in horizontal split: %q", tt.Texts())
+	}
+	if settingsRect.X < winW/2 || settingsRect.X+settingsRect.W > winW-windows.Right {
+		t.Fatalf("设置 at %+v, want inside side top bar [%v, %v]", settingsRect, float32(winW/2), float32(winW)-windows.Right)
+	}
+	bellRect, ok := tt.Find("通知")
+	if !ok {
+		t.Fatalf("missing 通知 in main pane: %q", tt.Texts())
+	}
+	if gap := float32(winW/2) - (bellRect.X + bellRect.W); gap > 100 {
+		t.Fatalf("main pane top-right still reserves Windows caption width: 通知=%+v gap-to-divider=%v", bellRect, gap)
+	}
+	if refreshRect, ok := tt.Find("刷新推荐"); ok {
+		if searchRect, ok := tt.Find("搜索"); ok && searchRect.X < refreshRect.X+refreshRect.W {
+			t.Fatalf("search box overlaps 刷新推荐 in horizontal split: refresh=%+v search=%+v", refreshRect, searchRect)
+		}
+	}
+
+	// Verify both light and dark themes paint the side pane's top bar opaquely
+	// with matching polarity so Windows caption buttons stay legible and old
+	// frames never ghost through.
+	if a.orbitIsDark() {
+		a.toggleOrbitTheme()
+		tt.Frame()
+	}
+	lightPx := tt.Image().RGBAAt(winW-40, 20)
+	if lightPx.A != 255 || lightPx.R < 200 || lightPx.G < 200 || lightPx.B < 200 {
+		t.Fatalf("side top bar in light theme = %+v, want opaque light bg", lightPx)
+	}
+	shot(t, tt, "split-topbar-light.png")
+
+	a.toggleOrbitTheme()
+	tt.Frame()
+	darkPx := tt.Image().RGBAAt(winW-40, 20)
+	if darkPx.A != 255 || darkPx.R > 60 || darkPx.G > 60 || darkPx.B > 60 {
+		t.Fatalf("side top bar in dark theme = %+v, want opaque dark bg", darkPx)
+	}
+	shot(t, tt, "split-topbar-dark.png")
+}
+
+func TestSplitOpenFromIdleHongguoPicksAnotherMode(t *testing.T) {
+	t.Parallel()
+	a, tt, _, _ := newHGPlayerTestEnv(t, &playerStubHGService{}, time.Minute)
+	a.switchMode(modeHongguo) // prev is modeDouyin (not sideable)
+	tt.Frame()
+	a.splitOpen()
+	tt.Frame()
+	if !a.split.on || a.mode != modeHongguo || !sideable(a.split.side) || a.split.side == modeHongguo {
+		t.Fatalf("splitOpen from idle 红果: on=%v main=%v side=%v", a.split.on, a.mode, a.split.side)
 	}
 }

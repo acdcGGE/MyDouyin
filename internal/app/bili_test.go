@@ -2266,3 +2266,462 @@ func TestBiliHotSearchFailureWaitsForRetry(t *testing.T) {
 		t.Fatalf("hot search calls after a root re-click = %d, want 2", got)
 	}
 }
+
+// A Bilibili UGC season (BV 合集) with single-P episodes must auto-advance when
+// a video finishes, respond to prev/next episode stepping (W/S/↑/↓ and control
+// bar buttons), cross multi-P boundaries cleanly, and align non-P1 / same-BVID
+// episode CIDs without looping (#283).
+func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
+	t.Parallel()
+
+	seasonEps := []bili.SeasonEpisode{
+		{AID: 1001, BVID: "BV1pS4y1H7e9", CID: 754041705, Title: "合集第一集", Duration: 2 * time.Minute},
+		{AID: 1002, BVID: "BV1mo4y1y7x4", CID: 352123834, Title: "合集第二集", Duration: 3 * time.Minute},
+	}
+	season := &bili.Season{ID: 2353995, Title: "BV测试合集", Episodes: seasonEps}
+	details := map[string]bili.VideoDetail{
+		"BV1pS4y1H7e9": {
+			Video:  bili.Video{AID: 1001, BVID: "BV1pS4y1H7e9", CID: 754041705, Title: "合集第一集", Duration: 2 * time.Minute},
+			Pages:  []bili.Page{{CID: 754041705, Index: 1, Part: "P1", Duration: 2 * time.Minute}},
+			Season: season,
+		},
+		"BV1mo4y1y7x4": {
+			Video:  bili.Video{AID: 1002, BVID: "BV1mo4y1y7x4", CID: 352123834, Title: "合集第二集", Duration: 3 * time.Minute},
+			Pages:  []bili.Page{{CID: 352123834, Index: 1, Part: "P1", Duration: 3 * time.Minute}},
+			Season: season,
+		},
+	}
+
+	newSeasonApp := func(t *testing.T, dm map[string]bili.VideoDetail) (*app, *ui.Tester) {
+		t.Helper()
+		svc := &stubBiliService{
+			detailFn: func(_ context.Context, bvid string) (bili.VideoDetail, error) {
+				if d, ok := dm[bvid]; ok {
+					return d, nil
+				}
+				return bili.VideoDetail{Video: bili.Video{BVID: bvid}}, nil
+			},
+		}
+		a, tt, _ := newBiliTestApp(t, svc)
+		a.switchMode(modeBili)
+		return a, tt
+	}
+
+	t.Run("auto-next on end and stop at last episode", func(t *testing.T) {
+		a, tt := newSeasonApp(t, details)
+		a.biliOpenVideo(details["BV1pS4y1H7e9"].Video)
+		waitUntil(t, a, tt, "ep1 detail loaded", func() bool {
+			return a.bili.player != nil && a.bili.player.detailLoaded && a.bili.player.video.BVID == "BV1pS4y1H7e9" && a.bili.player.pl.vp != nil && !a.bili.player.loading
+		})
+
+		bp1 := a.bili.player
+		dur := 2 * time.Minute
+		bp1.pl = players{vp: &fakeHGVideoPlayer{playing: true, pos: dur - 100*time.Millisecond, dur: dur}}
+		a.biliTick(bp1, dur-100*time.Millisecond, dur)
+		waitUntil(t, a, tt, "auto-advanced to ep2", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1mo4y1y7x4" && a.bili.player.detailLoaded && a.bili.player.pl.vp != nil && !a.bili.player.loading
+		})
+		if got := a.bili.player.currentCID(); got != 352123834 {
+			t.Fatalf("after auto-next CID = %d, want 352123834", got)
+		}
+
+		// Last episode in the season stops/pauses instead of looping.
+		bp2 := a.bili.player
+		dur2 := 3 * time.Minute
+		bp2.pl = players{vp: &fakeHGVideoPlayer{playing: true, pos: dur2 - 100*time.Millisecond, dur: dur2}}
+		a.biliTick(bp2, dur2-100*time.Millisecond, dur2)
+		for len(a.posted) > 0 {
+			(<-a.posted)()
+		}
+		if a.bili.player != bp2 || !bp2.paused || bp2.video.BVID != "BV1mo4y1y7x4" {
+			t.Fatalf("last season episode should pause on BV1mo4y1y7x4, got bvid=%s paused=%v", a.bili.player.video.BVID, a.bili.player.paused)
+		}
+	})
+
+	t.Run("step shortcuts and control bar nav buttons", func(t *testing.T) {
+		a, tt := newSeasonApp(t, details)
+		a.biliOpenVideo(details["BV1pS4y1H7e9"].Video)
+		waitUntil(t, a, tt, "ep1 detail loaded", func() bool {
+			return a.bili.player != nil && a.bili.player.detailLoaded
+		})
+		a.bili.player.paused = true
+		tt.Frame()
+
+		// Control bar exposes 上一集 / 下一集 for single-P UGC season videos.
+		if _, ok := tt.Access("上一集"); !ok {
+			t.Fatal("control bar missing 上一集 button for UGC season")
+		}
+		if _, ok := tt.Access("下一集"); !ok {
+			t.Fatal("control bar missing 下一集 button for UGC season")
+		}
+
+		// First episode: stepping backward is a safe no-op.
+		a.biliStepPart(-1)
+		if a.bili.player.video.BVID != "BV1pS4y1H7e9" {
+			t.Fatalf("step -1 at first episode switched to %s", a.bili.player.video.BVID)
+		}
+
+		// Clicking 下一集 advances to episode 2.
+		if err := tt.Click("下一集"); err != nil {
+			t.Fatalf("click 下一集: %v", err)
+		}
+		waitUntil(t, a, tt, "ep2 detail loaded", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1mo4y1y7x4" && a.bili.player.detailLoaded
+		})
+
+		// Last episode: stepping forward is a safe no-op.
+		a.biliStepPart(1)
+		if a.bili.player.video.BVID != "BV1mo4y1y7x4" {
+			t.Fatalf("step +1 at last episode switched to %s", a.bili.player.video.BVID)
+		}
+
+		// Stepping backward via ↑ shortcut returns to episode 1 (verifies W/S/↑/↓ wiring).
+		tt.Key(0, ui.KeyUp)
+		waitUntil(t, a, tt, "returned to ep1 via KeyUp", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1pS4y1H7e9" && a.bili.player.detailLoaded
+		})
+
+		// Stepping forward via ↓ shortcut advances to episode 2.
+		tt.Key(0, ui.KeyDown)
+		waitUntil(t, a, tt, "advanced to ep2 via KeyDown", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1mo4y1y7x4" && a.bili.player.detailLoaded
+		})
+
+		// Stepping backward via biliStepPart returns to episode 1.
+		a.biliStepPart(-1)
+		waitUntil(t, a, tt, "returned to ep1", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1pS4y1H7e9" && a.bili.player.detailLoaded
+		})
+
+		// Single-episode season must not show prev/next nav buttons.
+		a.bili.player.detail.Season = &bili.Season{ID: 1, Title: "单集", Episodes: seasonEps[:1]}
+		a.bili.player.paused = true
+		tt.Frame()
+		if _, ok := tt.Access("下一集"); ok {
+			t.Fatal("single-episode season unexpectedly rendered 下一集 button")
+		}
+	})
+
+	t.Run("multi-P pages inside UGC season and non-P1 episode CID", func(t *testing.T) {
+		multiSeason := &bili.Season{
+			ID:    99,
+			Title: "多分P合集",
+			Episodes: []bili.SeasonEpisode{
+				{AID: 2001, BVID: "BV1multi0001", CID: 101, Title: "第一BV"},
+				{AID: 2002, BVID: "BV1multi0002", CID: 202, Title: "第二BV(指向P2)"},
+			},
+		}
+		multiDetails := map[string]bili.VideoDetail{
+			"BV1multi0001": {
+				Video: bili.Video{AID: 2001, BVID: "BV1multi0001", CID: 101, Title: "第一BV", Duration: time.Minute},
+				Pages: []bili.Page{
+					{CID: 101, Index: 1, Part: "P1", Duration: time.Minute},
+					{CID: 102, Index: 2, Part: "P2", Duration: time.Minute},
+				},
+				Season: multiSeason,
+			},
+			"BV1multi0002": {
+				Video: bili.Video{AID: 2002, BVID: "BV1multi0002", CID: 201, Title: "第二BV", Duration: time.Minute},
+				Pages: []bili.Page{
+					{CID: 201, Index: 1, Part: "P1", Duration: time.Minute},
+					{CID: 202, Index: 2, Part: "P2", Duration: time.Minute},
+				},
+				Season: multiSeason,
+			},
+		}
+		a, tt := newSeasonApp(t, multiDetails)
+		a.biliOpenVideo(multiDetails["BV1multi0001"].Video)
+		waitUntil(t, a, tt, "multi BV1 loaded", func() bool {
+			return a.bili.player != nil && a.bili.player.detailLoaded
+		})
+
+		// Steps pages first (P1 -> P2 within BV1).
+		a.biliStepPart(1)
+		if a.bili.player.video.BVID != "BV1multi0001" || a.bili.player.partIdx != 1 {
+			t.Fatalf("after P1 step +1: bvid=%s partIdx=%d, want BV1multi0001/1", a.bili.player.video.BVID, a.bili.player.partIdx)
+		}
+
+		// Crossing past last page of BV1 advances to BV2 and aligns partIdx to ep.CID (202 -> P2).
+		a.biliStepPart(1)
+		waitUntil(t, a, tt, "multi BV2 loaded", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1multi0002" && a.bili.player.detailLoaded
+		})
+		if a.bili.player.partIdx != 1 || a.bili.player.currentCID() != 202 {
+			t.Fatalf("BV2 non-P1 episode CID alignment: partIdx=%d cid=%d, want 1/202", a.bili.player.partIdx, a.bili.player.currentCID())
+		}
+
+		// Stepping backward from BV2 P2 goes to BV2 P1 first, then crosses back to BV1.
+		a.biliStepPart(-1)
+		if a.bili.player.video.BVID != "BV1multi0002" || a.bili.player.partIdx != 0 {
+			t.Fatalf("after BV2 P2 step -1: bvid=%s partIdx=%d, want BV1multi0002/0", a.bili.player.video.BVID, a.bili.player.partIdx)
+		}
+		a.biliStepPart(-1)
+		waitUntil(t, a, tt, "back to BV1", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1multi0001" && a.bili.player.detailLoaded
+		})
+
+		// Auto-next from the last page (P2) of BV1 crosses into BV2.
+		a.biliPlayPart(1)
+		waitUntil(t, a, tt, "BV1 P2 stream opened", func() bool {
+			return a.bili.player.partIdx == 1 && a.bili.player.pl.vp != nil && !a.bili.player.loading
+		})
+		bpMulti := a.bili.player
+		bpMulti.pl = players{vp: &fakeHGVideoPlayer{playing: true, pos: time.Minute - 100*time.Millisecond, dur: time.Minute}}
+		a.biliTick(bpMulti, time.Minute-100*time.Millisecond, time.Minute)
+		waitUntil(t, a, tt, "auto-next from BV1 P2 to BV2", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1multi0002" && a.bili.player.detailLoaded
+		})
+		if a.bili.player.partIdx != 1 || a.bili.player.currentCID() != 202 {
+			t.Fatalf("auto-next BV2 CID alignment: partIdx=%d cid=%d, want 1/202", a.bili.player.partIdx, a.bili.player.currentCID())
+		}
+	})
+
+	t.Run("same-BVID multi-CID season switches part without looping", func(t *testing.T) {
+		sameSeason := &bili.Season{
+			ID:    100,
+			Title: "同BV合集",
+			Episodes: []bili.SeasonEpisode{
+				{AID: 3001, BVID: "BV1same00001", CID: 301, Title: "同BV-1"},
+				{AID: 3001, BVID: "BV1same00001", CID: 302, Title: "同BV-2"},
+			},
+		}
+		sameDetails := map[string]bili.VideoDetail{
+			"BV1same00001": {
+				Video: bili.Video{AID: 3001, BVID: "BV1same00001", CID: 301, Title: "同BV", Duration: time.Minute},
+				Pages: []bili.Page{
+					{CID: 301, Index: 1, Part: "P1", Duration: time.Minute},
+					{CID: 302, Index: 2, Part: "P2", Duration: time.Minute},
+				},
+				Season: sameSeason,
+			},
+		}
+		a, tt := newSeasonApp(t, sameDetails)
+		a.biliOpenVideo(sameDetails["BV1same00001"].Video)
+		waitUntil(t, a, tt, "same-BV loaded", func() bool {
+			return a.bili.player != nil && a.bili.player.detailLoaded
+		})
+		bp := a.bili.player
+
+		a.biliStepPart(1)
+		if a.bili.player != bp || bp.partIdx != 1 || bp.currentCID() != 302 {
+			t.Fatalf("same-BVID step +1: samePlayer=%v partIdx=%d cid=%d, want true/1/302", a.bili.player == bp, bp.partIdx, bp.currentCID())
+		}
+		// Sidebar highlights only the active season CID (not both) and clicking
+		// another same-BVID season row switches part in-place without reloading.
+		tt.Frame()
+		playingCount := 0
+		for _, txt := range tt.Texts() {
+			if txt == "正在播放" {
+				playingCount++
+			}
+		}
+		// One for P2 in 视频选集 + one for 同BV-2 in 合集 = 2 (never 3).
+		if playingCount != 2 {
+			t.Fatalf("same-BVID multi-CID active markers = %d, want 2 (1 page + 1 season row); texts=%q", playingCount, tt.Texts())
+		}
+		if err := tt.Click("同BV-1"); err != nil {
+			t.Fatalf("click sidebar 同BV-1: %v", err)
+		}
+		if a.bili.player != bp || bp.partIdx != 0 || bp.currentCID() != 301 {
+			t.Fatalf("clicking same-BVID sidebar row: samePlayer=%v partIdx=%d cid=%d, want true/0/301", a.bili.player == bp, bp.partIdx, bp.currentCID())
+		}
+		a.biliStepPart(1)
+		// At the last entry, stepping forward must not loop back to P1 or reopen.
+		a.biliStepPart(1)
+		if a.bili.player != bp || bp.partIdx != 1 || bp.currentCID() != 302 {
+			t.Fatalf("same-BVID step +1 at end looped: samePlayer=%v partIdx=%d cid=%d", a.bili.player == bp, bp.partIdx, bp.currentCID())
+		}
+	})
+}
+
+// Entering OS window full screen (without player theater) in MyBili must stay
+// full screen when opening videos/PGC/live or navigating away, while player
+// theater stays intact across video switches and still exits when leaving the
+// player (#281).
+func TestBiliFullScreenPreservedAcrossNavigation(t *testing.T) {
+	t.Parallel()
+	svc := &stubBiliService{}
+
+	t.Run("os fullscreen stays on open and navigation", func(t *testing.T) {
+		a, tt, _ := newBiliTestApp(t, svc)
+		a.switchMode(modeBili)
+		a.winFS = true
+		a.theater = false
+
+		// Opening a UGC video in OS fullscreen keeps window fullscreen and stays
+		// in the normal two-column shell (dock visible, not theater row).
+		a.biliOpenVideo(bili.Video{AID: 1, BVID: "BV1fs000001", Title: "全屏测试视频"})
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliOpenVideo: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+		tt.Frame()
+		if _, ok := tt.Access("bili-theater-row"); ok {
+			t.Fatal("OS fullscreen without theater unexpectedly rendered bili-theater-row")
+		}
+		if _, ok := tt.Find("首页"); !ok {
+			t.Fatal("OS fullscreen without theater should keep normal MyBili dock visible")
+		}
+
+		// Opening a PGC season keeps OS fullscreen.
+		a.biliOpenPGC(100, 200, "全屏测试番剧", "")
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliOpenPGC: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+
+		// Opening a live room keeps OS fullscreen.
+		a.biliOpenLive(bili.LiveRoom{RoomID: 777, Title: "全屏测试直播"})
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliOpenLive: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+
+		// Leaving the live room via pop keeps OS fullscreen.
+		a.biliPop()
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliPop from live: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+
+		// Opening UP space hides the player (keeping it for resume) without leaving OS fullscreen.
+		a.biliOpenVideo(bili.Video{AID: 2, BVID: "BV1fs000002", Title: "视频二"})
+		a.biliOpenSpace(42, "测试UP", "")
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliOpenSpace: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+		if a.bili.player == nil {
+			t.Fatal("biliOpenSpace dropped hidden player; expected keep-for-resume")
+		}
+
+		// Search word hides player without leaving OS fullscreen.
+		a.biliSearchWord("Go")
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliSearchWord: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+
+		// Popping back and leaving via root/mine/submitSearch keeps OS fullscreen.
+		a.biliOpenVideo(bili.Video{AID: 3, BVID: "BV1fs000003", Title: "视频三"})
+		a.biliPop()
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliPop from video: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+
+		a.biliOpenVideo(bili.Video{AID: 4, BVID: "BV1fs000004", Title: "视频四"})
+		a.biliSelectRoot(biliRootPopular)
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliSelectRoot: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+
+		a.biliOpenVideo(bili.Video{AID: 5, BVID: "BV1fs000005", Title: "视频五"})
+		a.biliOpenMineTab(biliMineTabHistory)
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliOpenMineTab: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+
+		a.biliOpenVideo(bili.Video{AID: 6, BVID: "BV1fs000006", Title: "视频六"})
+		a.biliSearch("测试")
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliSearch: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+	})
+
+	t.Run("player theater stays across switches and exits on leave", func(t *testing.T) {
+		a, _, _ := newBiliTestApp(t, svc)
+		a.switchMode(modeBili)
+
+		// Opening a related video while in player fullscreen/theater keeps theater
+		// and releases the previous player (bumping its generations).
+		a.biliOpenVideo(bili.Video{AID: 10, BVID: "BV1th000001", Title: "原视频"})
+		oldBP := a.bili.player
+		oldDetailGen := oldBP.detailGen
+		a.setFullScreen(true)
+
+		a.biliOpenVideo(bili.Video{AID: 11, BVID: "BV1th000002", Title: "相关视频"})
+		if !a.theater || !a.fullScreen() {
+			t.Fatalf("after switching video in theater: theater=%v fullScreen=%v, want true/true", a.theater, a.fullScreen())
+		}
+		if a.bili.player == nil || a.bili.player == oldBP {
+			t.Fatal("switching video did not replace previous player")
+		}
+		if oldBP.detailGen <= oldDetailGen {
+			t.Fatalf("previous player detailGen=%d, want > %d", oldBP.detailGen, oldDetailGen)
+		}
+
+		// Switching from video to live and back to PGC in theater keeps theater and clears old state.
+		a.biliOpenLive(bili.LiveRoom{RoomID: 888, Title: "剧场直播"})
+		if !a.theater || !a.fullScreen() {
+			t.Fatalf("after biliOpenLive in theater: theater=%v fullScreen=%v, want true/true", a.theater, a.fullScreen())
+		}
+		if a.bili.player != nil {
+			t.Fatal("biliOpenLive did not clear previous video player")
+		}
+		a.biliOpenPGC(101, 201, "剧场番剧", "")
+		if !a.theater || !a.fullScreen() {
+			t.Fatalf("after biliOpenPGC in theater: theater=%v fullScreen=%v, want true/true", a.theater, a.fullScreen())
+		}
+		if a.bili.live != nil {
+			t.Fatal("biliOpenPGC did not clear previous live player")
+		}
+
+		// Leaving the player via pop, space, root, mine, or search exits theater and fullscreen.
+		for _, tc := range []struct {
+			name  string
+			leave func()
+		}{
+			{"pop", func() { a.biliPop() }},
+			{"space", func() { a.biliOpenSpace(99, "UP", "") }},
+			{"root", func() { a.biliSelectRoot(biliRootHome) }},
+			{"mine", func() { a.biliOpenMineTab(biliMineTabHistory) }},
+			{"searchWord", func() { a.biliSearchWord("关键字") }},
+			{"search", func() { a.biliSearch("提交搜索") }},
+		} {
+			a.biliOpenVideo(bili.Video{AID: 12, BVID: "BV1th000003", Title: "待离开"})
+			a.setFullScreen(true)
+			tc.leave()
+			if a.theater || a.fullScreen() {
+				t.Fatalf("after %s in theater: theater=%v fullScreen=%v, want false/false", tc.name, a.theater, a.fullScreen())
+			}
+		}
+	})
+}
+
+// #285: 全屏 puts the B 站 player's side panel away, as it hides the dock,
+// and leaving it brings the panel back as it was: open again when it was
+// open, still closed when the user had closed it.
+func TestBiliFullScreenHidesTheSidePanel(t *testing.T) {
+	t.Parallel()
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	bp := a.bili.player
+	tt.Frame()
+	if !bp.drawerOpen {
+		t.Fatal("the side panel should start open at 1100 px")
+	}
+	full := func(on bool, what string) {
+		t.Helper()
+		if on {
+			a.toggleFullScreen() // the bar's 全屏
+		} else {
+			a.setFullScreen(false) // Escape; the test has no window to toggle back
+		}
+		tt.Frame()
+		if a.theater != on {
+			t.Fatalf("%s: 全屏 %v", what, a.theater)
+		}
+	}
+	full(true, "into 全屏")
+	if bp.drawerOpen {
+		t.Fatal("全屏 left the side panel open")
+	}
+	if _, ok := tt.Find("历史"); ok {
+		t.Fatal("全屏 left the dock showing")
+	}
+	full(false, "out of 全屏")
+	if !bp.drawerOpen {
+		t.Fatal("leaving 全屏 left the side panel closed")
+	}
+
+	bp.drawerOpen = false // 收起栏
+	tt.Frame()
+	full(true, "into 全屏 again")
+	full(false, "out again")
+	if bp.drawerOpen {
+		t.Fatal("leaving 全屏 opened the side panel the user had closed")
+	}
+}

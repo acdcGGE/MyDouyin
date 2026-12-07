@@ -231,7 +231,7 @@ func (a *app) biliDynamicView(c *ui.Context, b *biliApp) {
 		b.dynamic = d
 	}
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	ui.Row(c.Key("bili-dyn-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl("关注动态")).FontSize(17).FontWeight(700).TextColor(pal.strong)
 		ui.Text(c, tl("你关注的 UP 主最新视频投稿")).FontSize(12.5).TextColor(pal.faint).Grow(1).SingleLine()
@@ -527,7 +527,7 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 	a.biliEnsureMineLoaded()
 
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	ui.Column(c.Key("bili-mine-header")).Padding(8, inset+barGutter, 0, inset).Children(func() {
 		ui.Row(c.Key("bili-mine-bar")).Height(42).Gap(24).AlignItems(ui.Center).Children(func() {
 			if a.biliUnderlineTab(c, "bmine-hist", "历史记录", m.tab == biliMineTabHistory) {
@@ -581,7 +581,7 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 
 func (a *app) biliMineHistoryBody(c *ui.Context, b *biliApp, h *biliHistoryState) {
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	nItems := len(h.items)
 	cols := biliWideCols(winW, inset)
 	nRows := (nItems + cols - 1) / cols
@@ -674,7 +674,7 @@ func (a *app) biliHistoryCard(c *ui.Context, b *biliApp, i int, it bili.HistoryI
 
 func (a *app) biliMineFavoritesBody(c *ui.Context, b *biliApp, m *biliMineState) {
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	if m.foldersErr != "" && len(m.folders) == 0 {
 		ui.Column(c).Padding(16, inset).Children(func() {
 			a.biliErrorBanner(c, "mine-fav-folders", m.foldersErr, a.biliLoadMineFolders)
@@ -718,7 +718,7 @@ func (a *app) biliMineFavoritesBody(c *ui.Context, b *biliApp, m *biliMineState)
 
 func (a *app) biliMineWatchLaterBody(c *ui.Context, b *biliApp, m *biliMineState) {
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	if m.watchLaterErr != "" && len(m.watchLater) == 0 {
 		ui.Column(c).Padding(16, inset).Children(func() {
 			a.biliErrorBanner(c, "watchlater", m.watchLaterErr, a.biliLoadWatchLater)
@@ -923,7 +923,7 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 	prof := sp.profile
 
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 
 	// Authentic space.bilibili.com UP profile header card + underline sort tabs
 	ui.Column(c.Key(fmt.Sprintf("bili-space-head:%d", sp.mid))).Padding(12, inset+barGutter, 0, inset).Gap(10).Children(func() {

@@ -123,6 +123,9 @@ type dashPlan struct {
 const (
 	dashSplitVideo     = "video-only.m3u8"
 	dashSplitVideoInit = "video-only-init.mp4"
+	// Each track whole, as a file, which macOS plays at any rate (#284).
+	dashVideoFile = "video.mp4"
+	dashAudioFile = "audio.mp4"
 )
 
 func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, headers map[string]string) (*dashPlan, error) {
@@ -573,6 +576,10 @@ func (p *dashPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 			p.serveM4S(ctx, w, r, p.video, "video/iso.segment")
 		case leaf == "audio.m4s" && p.audio != nil:
 			p.serveM4S(ctx, w, r, p.audio, "audio/mp4")
+		case leaf == dashVideoFile:
+			p.serveTrackFile(ctx, w, r, p.video, "video/mp4")
+		case leaf == dashAudioFile && p.audio != nil:
+			p.serveTrackFile(ctx, w, r, p.audio, "audio/mp4")
 		default:
 			http.NotFound(w, r)
 		}
@@ -608,6 +615,25 @@ func (p *dashPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 		http.NotFound(w, r)
 	}
 }
+
+// serveTrackFile serves ts whole, as a file (dashVideoFile, dashAudioFile).
+// AVFoundation plays HEVC from a file only as hvc1, where HLS took hev1 too.
+func (p *dashPlan) serveTrackFile(ctx context.Context, w http.ResponseWriter, r *http.Request, ts *dashTrackState, contentType string) {
+	if rewriteHEV1 {
+		hw := &hev1ResponseWriter{ResponseWriter: w, pw: hev1PatchWriter{dst: w}}
+		defer hw.pw.Flush()
+		w = hw
+	}
+	p.serveM4S(ctx, w, r, ts, contentType)
+}
+
+// hev1ResponseWriter writes a response through hev1PatchWriter.
+type hev1ResponseWriter struct {
+	http.ResponseWriter
+	pw hev1PatchWriter
+}
+
+func (w *hev1ResponseWriter) Write(b []byte) (int, error) { return w.pw.Write(b) }
 
 func (p *dashPlan) parseSegIndex(name, suffix string) (int, bool) {
 	idx, err := strconv.Atoi(strings.TrimSuffix(name, suffix))

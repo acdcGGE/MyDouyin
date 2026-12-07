@@ -59,8 +59,8 @@ type StreamOptions struct {
 	// picture, where splitAudioSupported, so that a change of speed does not
 	// stall the picture (#26) and keeps the sound's pitch (#223).
 	SplitAudio bool
-	// SplitMP4Audio opts Windows Douyin VOD into separate audio playback
-	// for small, recognized progressive AAC MP4s (#33).
+	// SplitMP4Audio opts a Windows VOD into separate audio playback for
+	// recognized progressive AAC MP4s (#33), encrypted (CENC) ones too (#223).
 	SplitMP4Audio bool
 	// SourceReader uses the Windows file decoder for a VOD that Media Engine rejects.
 	SourceReader bool
@@ -676,6 +676,19 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		if ext == ".m3u8" || ext == "" {
 			ext = ".mp4"
 		}
+		if opts.SplitMP4Audio && splitAudioSupported && vod && !opts.SourceReader && !plan.fragmented {
+			// The head newCENCPlan read holds the moov: decrypting it takes
+			// no request.
+			if n := int64(len(plan.lookupCachedPrefix(0, mp4SplitMaxHead))); n > 0 {
+				if body, err := plan.openRange(probeCtx, 0, n-1); err == nil {
+					head, err := io.ReadAll(body)
+					body.Close()
+					if err == nil && int64(len(head)) == n {
+						route.mp4 = newMP4Split(route, head, plan.totalSize, plan.openRange)
+					}
+				}
+			}
+		}
 	} else {
 		// Preflight check: verify the stream is reachable before starting the native
 		// player, and cache the initial HLS playlist so the player's first GET is free.
@@ -828,10 +841,15 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				ext = ".mp3"
 			}
 			noHeadCache := opts.SourceReader || os.Getenv("MYDOUYIN_NO_HEAD_CACHE") == "1"
+			tryMP4Split := opts.SplitMP4Audio && splitAudioSupported && ext == ".mp4" && !route.passthrough && !noHeadCache &&
+				resp.StatusCode == http.StatusPartialContent && wholeResponse(resp) && resp.Header.Get("Content-Encoding") == ""
 			if resp.StatusCode == http.StatusPartialContent {
 				total, hasTotal := parseContentRangeTotal(resp.Header.Get("Content-Range"))
 				head, rerr := io.ReadAll(io.LimitReader(resp.Body, vodHeadCacheSize))
 				if rerr == nil && len(head) > 0 && hasTotal && total > 0 {
+					if tryMP4Split {
+						_, head = mp4ProgressiveMoov(head, uint64(total), resp.Body)
+					}
 					route.headData = head
 					route.headTotal = total
 					route.headType = ct
@@ -896,9 +914,8 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				route.dropHeadRest()
 				route.headData, route.headTotal = nil, 0
 			}
-			if opts.SplitMP4Audio && splitAudioSupported && ext == ".mp4" && !route.passthrough && route.mkvPlan == nil &&
-				resp.StatusCode == http.StatusPartialContent && wholeResponse(resp) && resp.Header.Get("Content-Encoding") == "" {
-				route.mp4 = newMP4Split(route)
+			if tryMP4Split && route.mkvPlan == nil && route.headRanges {
+				route.mp4 = newMP4Split(route, route.headData, route.headTotal, route.openMP4Range)
 			}
 			VideoDiagf("proxy preflight HTTP %d head=%d total=%d headRest=%v", resp.StatusCode, len(route.headData), route.headTotal, route.headRest != nil)
 		} else {

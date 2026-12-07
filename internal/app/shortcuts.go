@@ -75,6 +75,7 @@ const (
 	actDownload
 	actLocalCategory
 	actLocalTrash
+	actSplit
 	actCount
 	actNone keyActionID = -1
 )
@@ -106,7 +107,7 @@ var keyActions = [actCount]keyAction{
 	actSpeedReset:  {"speedReset", scopePlayer, "恢复 1 倍速", key1(ui.KeyBackslash), func(a *app, _ *slot) { a.resetSpeed() }},
 
 	actLike: {"like", scopeDouyin, "点赞", key1(ui.KeyZ), func(a *app, s *slot) {
-		if s.v.Live == nil && !s.liking {
+		if s.v.Live == nil {
 			a.like(s)
 		}
 	}},
@@ -177,6 +178,7 @@ var keyActions = [actCount]keyAction{
 	actHGSeason:   {"hgSeason", scopeHG, "选季：换到下一季", []keyCombo{{ui.Shift, ui.KeyE}}, func(a *app, _ *slot) { a.hgNextSeason(a.hg.player) }},
 
 	actCycleMode: {"cycleMode", scopeWindow, "循环切换模式", key1(ui.KeyM), nil},
+	actSplit:     {"split", scopeWindow, "分屏：打开；主栏在播长视频时固定到分屏，否则退出分屏", key1(ui.KeyT), nil},
 
 	// None by default: a key taken system wide is taken from every app.
 	actBoss: {"boss", scopeGlobal, "老板键", nil, nil},
@@ -244,7 +246,7 @@ var keyGroups = []struct {
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
 		{zoomKeyName, "放大 / 缩小 / 还原界面"},
-	}, []keyActionID{actCycleMode, actBoss}},
+	}, []keyActionID{actCycleMode, actSplit, actBoss}},
 }
 
 // globalKeyOK reports whether k can be taken system wide: with Ctrl, Alt
@@ -412,7 +414,7 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		b[id] = bind(combos)
 	}
 	// Existing custom bindings take precedence over defaults added later.
-	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actCycleMode, actDownload, actLocalCategory, actLocalTrash} {
+	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actCycleMode, actDownload, actLocalCategory, actLocalTrash, actSplit} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured && len(keyOwners(&b, id, actNone, act.keys[0])) > 0 {
 			b[id] = bind([]keyCombo{})

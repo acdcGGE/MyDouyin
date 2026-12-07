@@ -89,6 +89,7 @@ type hgPlayer struct {
 	epGroup    int
 	drawerOpen bool
 	drawerInit bool
+	drawerFull theaterDrawer
 	drawerTab  int // 0 = 选集, 1 = 评论, 2 = 弹幕
 	commentTab int // 0 = 本集评论, 1 = 剧评
 
@@ -280,7 +281,7 @@ func hgStartPrewarm(pb hg.Playback, quality string, client *http.Client) (string
 	if strings.TrimSpace(pb.AudioURL) != "" {
 		return "", nil
 	}
-	opts := media.StreamOptions{Client: client, LoudnessNorm: loudnessNormNow.Load(), SplitMP4Audio: !pb.Protected}
+	opts := media.StreamOptions{Client: client, LoudnessNorm: loudnessNormNow.Load(), SplitMP4Audio: true}
 	if pb.Protected {
 		key, err := hg.DecodeKeyHex(pb.KeyHex)
 		if err != nil {
@@ -1026,12 +1027,13 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				cand := candidates[i]
 				u := cand.url
 				// SplitAudio, SplitMP4Audio: Windows plays the sound apart, which
-				// keeps its pitch at any speed (#223); a stream it cannot split
-				// plays with its sound as before.
+				// keeps its pitch at any speed (#223), encrypted single MP4s
+				// too, which most episodes are; a stream it cannot split plays
+				// with its sound as before.
 				opts := media.StreamOptions{Client: svc.MediaClient(), DASH: cand.dash, SplitAudio: cand.dash != nil}
 				if cand.dash == nil {
 					opts.DecryptKey = key
-					opts.SplitMP4Audio = len(key) == 0
+					opts.SplitMP4Audio = true
 				}
 				if err := ctx.Err(); err != nil {
 					return players{}, err
@@ -1748,9 +1750,10 @@ func (a *app) hgPlayerView(c *ui.Context, h *hgApp, p *hgPage) {
 	}
 	if !hp.drawerInit {
 		winW, _ := a.roomSize(c)
-		hp.drawerOpen = winW >= hgDrawerDefaultMinW
+		hp.drawerOpen = hp.drawerFull.start(a.theater, winW >= hgDrawerDefaultMinW)
 		hp.drawerInit = true
 	}
+	hp.drawerFull.follow(a.theater, &hp.drawerOpen)
 
 	row := ui.Row(c.Key("hg-player-row")).Grow(1).AlignItems(ui.Stretch)
 	if !a.theater {
@@ -1777,8 +1780,8 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 	if nativePlayer(hp.pl.vp) && !a.pipOn {
 		box.Background(ui.Color{})
 	}
-	box.HandleInput(func(ev ui.InputEvent) bool { // 刷剧's: elsewhere the wheel turns the sound (videoInput)
-		if !hp.feed || ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 {
+	box.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 {
 			return false
 		}
 		if ev.Precise {
@@ -1801,7 +1804,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		if !a.pipOn {
 			input := a.videoInput(a.hgTogglePlay)
 			picture.HandleInput(func(ev ui.InputEvent) bool {
-				return !(hp.feed && ev.Kind == ui.InputScroll) && input(ev)
+				return ev.Kind != ui.InputScroll && input(ev)
 			})
 		}
 
@@ -1851,18 +1854,10 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 
 		if !a.clear && !a.pipOn { // 小窗 flies them meanwhile
 			a.danmakuLayer(c, "hg-danmaku-layer", !hp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-				if hp.seeking && hp.isSeeking() {
-					return nil, seekPollEvery
-				}
 				if overBar || hp.hud.overlayHovered { // the bar and the controls over the comments take the pointer
 					pt = dmPointer{}
 				}
-				at := hp.at() - time.Duration(float64(late)*a.rateOf(modeHongguo))
-				flying, next := flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, at, w, h, pt)
-				if next > 0 {
-					next = time.Duration(float64(next) / a.rateOf(modeHongguo))
-				}
-				return flying, next
+				return a.hgFly(hp, w, h, late, pt)
 			})
 		}
 		if hp.pl.vp != nil && !hp.paused {
@@ -2075,11 +2070,7 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 
 			if show[hgBarDanmaku] && chip(c.Key("hg-danmaku"), "弹", !a.dmOff).Label(tl(onOff(a.dmOff, "开启弹幕", "关闭弹幕"))).Clicked() {
 				a.dmOff = !a.dmOff
-				if !a.dmOff && !hp.dmLoaded && !hp.dmLoading {
-					if ep, ok := hp.currentEpisode(); ok {
-						a.hgLoadDanmaku(hp, ep, at.Milliseconds(), "")
-					}
-				}
+				a.hgEnsureDanmaku(hp)
 			}
 			if show[hgBarDanmakuSet] {
 				a.danmakuSettingsButton(c, "hg-dm-set", &hp.dmSettingsOpen, func() {
@@ -2313,26 +2304,48 @@ func (a *app) hgSubtitleMenu(c *ui.Context, hp *hgPlayer) {
 	})
 }
 
+// hgFly is the bullet comments flying over hp's picture, w×h, for a frame
+// late as danmakuLayer gives it.
+func (a *app) hgFly(hp *hgPlayer, w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+	if hp.seeking && hp.isSeeking() {
+		return nil, seekPollEvery
+	}
+	at := hp.at() - time.Duration(float64(late)*a.rateOf(modeHongguo))
+	flying, next := flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, at, w, h, pt)
+	if next > 0 {
+		next = time.Duration(float64(next) / a.rateOf(modeHongguo))
+	}
+	return flying, next
+}
+
+// hgEnsureDanmaku loads hp's bullet comments from where it plays, once they
+// are on and not loaded yet.
+func (a *app) hgEnsureDanmaku(hp *hgPlayer) {
+	if a.dmOff || hp.dmLoaded || hp.dmLoading {
+		return
+	}
+	if ep, ok := hp.currentEpisode(); ok {
+		a.hgLoadDanmaku(hp, ep, hp.at().Milliseconds(), "")
+	}
+}
+
+// qualityShown is the definition hp's menu marks: the one chosen, or 智能
+// where this episode has none of that name.
+func (hp *hgPlayer) qualityShown() string {
+	if hp.quality == "" || hp.quality == "智能" {
+		return "智能"
+	}
+	for _, opt := range hp.qualityOptions() {
+		if strings.EqualFold(opt, hp.quality) {
+			return opt
+		}
+	}
+	return "智能"
+}
+
 func (a *app) hgQualityMenu(c *ui.Context, hp *hgPlayer) {
-	cur := hp.quality
-	if cur == "" {
-		cur = "智能"
-	}
 	opts := hp.qualityOptions()
-	shown := cur
-	if cur != "智能" {
-		found := false
-		for _, opt := range opts {
-			if strings.EqualFold(opt, cur) {
-				shown = opt
-				found = true
-				break
-			}
-		}
-		if !found {
-			shown = "智能"
-		}
-	}
+	shown := hp.qualityShown()
 	b := chip(c.Key("hg-quality"), shown, shown != "智能")
 	b.Label(tl("清晰度：" + shown))
 	if b.Clicked() {
@@ -2380,14 +2393,14 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 	if a.muted || a.volume == 0 {
 		icon = iconMuted
 	}
-	b := iconButton(c.Key("hg-volume"), icon, 17, white, "音量")
-	b.HandleInput(func(ev ui.InputEvent) bool {
+	wheel := func(ev ui.InputEvent) bool {
 		d, ok := wheelVolume(ev)
 		if ok {
 			a.nudgeVolume(d)
 		}
 		return ok
-	})
+	}
+	b := iconButton(c.Key("hg-volume"), icon, 17, white, "音量").HandleInput(wheel)
 	if b.Clicked() {
 		hp.volumeOpen = !hp.volumeOpen
 		if hp.volumeOpen {
@@ -2422,7 +2435,7 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 			}
 			a.setVolume(a.volume, !a.muted)
 		}
-	})
+	}).HandleInput(wheel)
 }
 
 func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {

@@ -3,7 +3,6 @@ package app
 import (
 	"fmt"
 	"math/rand/v2"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -879,29 +878,60 @@ func (a *app) accountRow(c *ui.Context, tab, label string, icon *ui.SVG, value s
 	}
 }
 
+// windowTopControls renders the window-scoped controls (update pill, theme,
+// always-on-top, settings). In a horizontal split they stay at the window's
+// true top-right (inside the side pane's top bar, next to the OS caption
+// buttons) instead of crowding the main pane.
+func (a *app) windowTopControls(c *ui.Context, compact bool) {
+	if !compact {
+		a.updatePill(c)
+	}
+	themeIcon := onOff(pal.dark, iconSun, iconMoon)
+	themeLabel := onOff(pal.dark, "切换浅色主题", "切换深色主题")
+	if iconButton(c.Key("theme"), themeIcon, 16, pal.muted, themeLabel).Clicked() {
+		a.toggleOrbitTheme()
+	}
+	if a.pinButton(c).Clicked() {
+		a.toggleAlwaysOnTop()
+	}
+	ui.Box(c.Key("settings-wrap")).Children(func() {
+		if iconButton(c.Key("settings"), iconSettings, 16, onOff(a.settingsOpen, pal.strong, pal.muted), "设置").Clicked() {
+			a.settingsOpen = true
+		}
+		if a.upd.found != nil && (a.upd.dismissed || compact) && !a.upd.busy {
+			ui.Box(c).Absolute().Top(5).Right(5).Size(7, 7).Radius(4).Background(pal.accent).
+				HitTest(func(float32, float32, ui.Rect) bool { return false })
+		}
+	})
+}
+
 func (a *app) topRight(c *ui.Context) {
+	horizSplit := a.splitHorizontal()
 	right := float32(18)
-	switch runtime.GOOS {
-	case "windows":
-		right += 138 // three native caption buttons, 46 DIPs each
-	case "linux":
-		right += float32(c.TitleBar().Right) // GTK CSD button bar on Wayland/X11
+	if !horizSplit {
+		right += windowTitleBarRight(c)
+	} else {
+		right = 14
 	}
 	row := ui.Row(c.Key("top-right")).Absolute().Top(11).Right(right).Gap(6).AlignItems(ui.Center).ZIndex(30)
+	w, _ := a.roomSize(c)
 	if b := row.Bounds(); b.W > 0 {
 		measured(c, &a.topRightX, b.X)
+	} else {
+		measured(c, &a.topRightX, w-right)
 	}
-	w, _ := a.roomSize(c)
 	nameW := onOff(w < 1100, float32(56), 100) // the search field's, in a narrow window
 	row.Children(func() {
-		a.updatePill(c)
-		themeIcon := onOff(pal.dark, iconSun, iconMoon)
-		themeLabel := onOff(pal.dark, "切换浅色主题", "切换深色主题")
-		if iconButton(c.Key("theme"), themeIcon, 16, pal.muted, themeLabel).Clicked() {
-			a.toggleOrbitTheme()
-		}
-		if a.pinButton(c).Clicked() {
-			a.toggleAlwaysOnTop()
+		if !horizSplit {
+			a.updatePill(c)
+			themeIcon := onOff(pal.dark, iconSun, iconMoon)
+			themeLabel := onOff(pal.dark, "切换浅色主题", "切换深色主题")
+			if iconButton(c.Key("theme"), themeIcon, 16, pal.muted, themeLabel).Clicked() {
+				a.toggleOrbitTheme()
+			}
+			if a.pinButton(c).Clicked() {
+				a.toggleAlwaysOnTop()
+			}
 		}
 		if a.mode == modeHongguo && a.hg != nil && a.hg.showsGrid() {
 			// Smaller cards, about twice the dramas to a screen (#199).
@@ -1058,15 +1088,17 @@ func (a *app) topRight(c *ui.Context) {
 				a.tvOpenSubDialog()
 			}
 		}
-		ui.Box(c.Key("settings-wrap")).Children(func() {
-			if iconButton(c.Key("settings"), iconSettings, 16, onOff(a.settingsOpen, pal.strong, pal.muted), "设置").Clicked() {
-				a.settingsOpen = true
-			}
-			if a.upd.found != nil && a.upd.dismissed && !a.upd.busy {
-				ui.Box(c).Absolute().Top(5).Right(5).Size(7, 7).Radius(4).Background(pal.accent).
-					HitTest(func(float32, float32, ui.Rect) bool { return false })
-			}
-		})
+		if !horizSplit {
+			ui.Box(c.Key("settings-wrap")).Children(func() {
+				if iconButton(c.Key("settings"), iconSettings, 16, onOff(a.settingsOpen, pal.strong, pal.muted), "设置").Clicked() {
+					a.settingsOpen = true
+				}
+				if a.upd.found != nil && a.upd.dismissed && !a.upd.busy {
+					ui.Box(c).Absolute().Top(5).Right(5).Size(7, 7).Radius(4).Background(pal.accent).
+						HitTest(func(float32, float32, ui.Rect) bool { return false })
+				}
+			})
+		}
 	})
 }
 

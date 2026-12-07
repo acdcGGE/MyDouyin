@@ -46,8 +46,11 @@ func (a *app) recordItem(it hub.Item) {
 }
 
 // currentHubSource is the hub source the active mode stands for.
-func (a *app) currentHubSource() hub.Source {
-	switch a.mode {
+func (a *app) currentHubSource() hub.Source { return modeHubSource(a.mode) }
+
+// modeHubSource is the hub source m stands for.
+func modeHubSource(m appMode) hub.Source {
+	switch m {
 	case modeHongguo:
 		return hub.Hongguo
 	case modeTikTok:
@@ -460,33 +463,47 @@ func (a *app) hubOpenItem(it hub.Item) {
 		}
 	case hub.Hongguo:
 		a.switchMode(modeHongguo)
-		a.hgOpenPlayer(hg.Series{ID: it.ID, Title: it.Title, CoverURL: it.Cover}, nil, 0)
 	case hub.Bili:
 		a.switchMode(modeBili)
-		if season := biliSeasonOf(it.ID); season > 0 {
-			a.biliOpenPGCAt(season, it.Ref, it.Title, it.Cover, it.Progress)
-			return
-		}
-		a.biliOpenVideoAt(bili.Video{BVID: it.ID, Title: it.Title, Cover: it.Cover, Duration: it.Duration}, it.Progress)
 	case hub.YouTube:
 		a.switchMode(modeYouTube)
-		a.ytOpenVideoAt(yt.Video{ID: it.ID, Title: it.Title, Author: it.Author, Cover: it.Cover}, it.Progress)
 	case hub.Renren:
 		a.switchMode(modeRenren)
-		epSID := ""
-		if it.Ref > 0 {
-			epSID = strconv.FormatInt(it.Ref, 10)
-		}
-		a.rrOpenDramaAt(rr.Drama{ID: it.ID, Title: it.Title, CoverURL: it.Cover}, epSID, it.Episode, it.Progress)
 	case hub.TVBox:
 		a.switchMode(modeTVBox)
-		a.tvHubOpen(it)
 	default:
 		a.switchMode(modeDouyin)
 		if it.Live || a.c == nil {
 			return
 		}
 		a.openVideoByID(it.ID, a.c.Video)
+	}
+	a.hubResume(it)
+}
+
+// hubResume opens a long-video entry in its own mode's player, at the position
+// it stopped, wherever that mode shows: the main pane, or the side of 分屏.
+// It switches no mode; other sources it leaves alone.
+func (a *app) hubResume(it hub.Item) {
+	switch it.Source {
+	case hub.Hongguo:
+		a.hgOpenPlayer(hg.Series{ID: it.ID, Title: it.Title, CoverURL: it.Cover}, nil, 0)
+	case hub.Bili:
+		if season := biliSeasonOf(it.ID); season > 0 {
+			a.biliOpenPGCAt(season, it.Ref, it.Title, it.Cover, it.Progress)
+			return
+		}
+		a.biliOpenVideoAt(bili.Video{BVID: it.ID, Title: it.Title, Cover: it.Cover, Duration: it.Duration}, it.Progress)
+	case hub.YouTube:
+		a.ytOpenVideoAt(yt.Video{ID: it.ID, Title: it.Title, Author: it.Author, Cover: it.Cover}, it.Progress)
+	case hub.Renren:
+		epSID := ""
+		if it.Ref > 0 {
+			epSID = strconv.FormatInt(it.Ref, 10)
+		}
+		a.rrOpenDramaAt(rr.Drama{ID: it.ID, Title: it.Title, CoverURL: it.Cover}, epSID, it.Episode, it.Progress)
+	case hub.TVBox:
+		a.tvHubOpen(it)
 	}
 }
 

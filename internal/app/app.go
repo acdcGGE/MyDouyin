@@ -304,6 +304,8 @@ type app struct {
 	slides              int       // steps so far, each slide's own
 	swipeAt             time.Time // the last trackpad scroll of the swipe on the stage
 	picturePress        picturePress
+	pictureTap          pictureTap
+	likeHeart           likeHeart
 	sheet               *sheet // the comments open beside the video, or nil
 	group               groupPreview
 	picViewer           picViewer
@@ -414,6 +416,7 @@ type app struct {
 	dockLabels  bool    // 侧栏显示文字: the dock's names stay under its icons (#151)
 	theater     bool    // 网页全屏: the video fills the window, the dock and bars away
 	theaterPrev bool    // theater as it was when full screen came on, which leaving it by toggle restores (#24)
+	winFS       bool    // window full-screen state when win is nil (tests)
 	topLeftEnd  float32 // the top bar's left group's right edge, as laid out last (searchField)
 	topRightX   float32 // the top-right buttons' left edge, as laid out last
 	accountRect ui.Rect // the account card's box as laid out last, which the pointer may cross into from the picture (orbit.go)
@@ -549,9 +552,10 @@ type app struct {
 
 	mode          appMode
 	brandMenuOpen bool
-	modes         modeLayout // their order and the ones hidden from the lists (#197)
-	edge          modeDock   // the mode switcher out of the window's left edge
-	dockOff       bool       // 边缘浮窗 off: the left edge brings no dock out
+	modes         modeLayout    // their order and the ones hidden from the lists (#197)
+	edge          modeDock      // the mode switcher out of the window's left edge
+	dockOff       bool          // 边缘浮窗 off: the left edge brings no dock out
+	dragTrack     modeDragTrack // a mode dragged out of the menu or the dock, to go beside (split_drag.go)
 	hg            *hgApp
 	bili          *biliApp
 	yt            *ytApp
@@ -617,6 +621,8 @@ type app struct {
 	openHGStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
 	newBiliService       func(bili.Config) bili.Service // test hook for lazy Bilibili service creation
 	openBiliStream       func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
+	biliGridDensity      string                     // "", "medium", or "compact" (MyBili wide feed grid density)
+	biliWatchLayout      string                     // "" (classic wide) or "immersive" (full-height player + integrated sidebar)
 	newYTService         func(yt.Config) yt.Service // test hook for lazy YouTube service creation
 	openYTStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
 	prepareYTSABR        func(ctx context.Context, svc yt.Service, ws *yt.WatchSession) (string, []byte, error)
@@ -873,6 +879,14 @@ func (a *app) like(s *slot) {
 	a.write(s, &s.liking, &s.v.Liked, &s.v.Likes, a.setLiked, "点赞")
 }
 
+// likeOn likes s's video as a double click on it does, as Douyin's: one
+// liked already stays liked.
+func (a *app) likeOn(s *slot) {
+	if !s.v.Liked {
+		a.like(s)
+	}
+}
+
 // collect saves s's video (收藏), or takes it out, as like does; save is
 // keeping its file in Downloads.
 func (a *app) collect(s *slot) {
@@ -1056,38 +1070,56 @@ func (a *app) adjustProfileFollowers(secUID string, delta int) {
 	}
 }
 
+// write turns s's on (its like or save) the other way, n (its count) with
+// it, at once on screen, and has send tell Douyin. Pressed again while a
+// write is on its way, the screen turns at once too, and once that write is
+// back what the screen shows goes next, so Douyin keeps the last press.
+// A write Douyin did not take puts the screen back as Douyin has it.
 func (a *app) write(s *slot, busy, on *bool, n *int, send func(string, bool) error, what string) {
-	if *busy || send == nil || s.v.Live != nil {
+	if send == nil || s.v.Live != nil {
 		return
 	}
-	want, step := !*on, 1
-	if !want {
-		step = -1
+	turn(on, n, !*on)
+	if !*busy {
+		a.sendWrite(s, busy, on, n, send, what, !*on)
 	}
-	*on, *n, *busy = want, *n+step, true
-	id := s.v.ID
+}
+
+// turn sets on to want, n counting it.
+func turn(on *bool, n *int, want bool) {
+	if *on != want {
+		*on, *n = want, *n+onOff(want, 1, -1)
+	}
+}
+
+// sendWrite sends what on shows; had is what Douyin has till it takes it.
+func (a *app) sendWrite(s *slot, busy, on *bool, n *int, send func(string, bool) error, what string, had bool) {
+	want, id := *on, s.v.ID
+	*busy = true
 	go func() {
 		err := send(id, want)
 		a.post(func() {
 			*busy = false
-			if err != nil {
-				*on, *n = !want, *n-step
-				a.toast = onOff(want, "", "取消") + what + "没成功：" + err.Error()
-				switch {
-				case errors.Is(err, tiktok.ErrNeedLogin):
-					a.signedIn = false
-					a.openTikTokLogin()
-				case errors.Is(err, tiktok.ErrVerify):
-					a.verifyTikTok(id, nil)
-				case errors.Is(err, dy.ErrNeedLogin):
-					a.recheckLogin(onOff(want, "", "取消") + what)
-				case a.verifyPassport(err, func([]byte) {
-					if *on != want {
-						*on, *n = want, *n+step
-					}
-					a.toast = "验证通过，已" + onOff(want, "", "取消") + what
-				}):
+			if err == nil {
+				if *on != want { // pressed again meanwhile
+					a.sendWrite(s, busy, on, n, send, what, want)
 				}
+				return
+			}
+			turn(on, n, had)
+			a.toast = onOff(want, "", "取消") + what + "没成功：" + err.Error()
+			switch {
+			case errors.Is(err, tiktok.ErrNeedLogin):
+				a.signedIn = false
+				a.openTikTokLogin()
+			case errors.Is(err, tiktok.ErrVerify):
+				a.verifyTikTok(id, nil)
+			case errors.Is(err, dy.ErrNeedLogin):
+				a.recheckLogin(onOff(want, "", "取消") + what)
+			case a.verifyPassport(err, func([]byte) {
+				turn(on, n, want)
+				a.toast = "验证通过，已" + onOff(want, "", "取消") + what
+			}):
 			}
 		})
 	}()
@@ -2341,6 +2373,10 @@ func (a *app) escape() {
 	}
 	if a.edge.open {
 		a.edge = modeDock{}
+		return
+	}
+	if a.split.on && a.split.menu != sideMenuNone { // the side bar's menu, before the side's full screen
+		a.split.menu = sideMenuNone
 		return
 	}
 	if a.split.zoomed {
@@ -3922,6 +3958,7 @@ func (a *app) watch(s *slot, at time.Duration) bool {
 }
 
 func (a *app) toggle() {
+	a.pictureTap.pending = false // a click's pause waiting for a second press: this one is it
 	a.paused = !a.paused
 	a.sync()
 	a.preloadNextVideo(a.cur())

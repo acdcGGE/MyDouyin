@@ -329,8 +329,9 @@ func TestHGPlayerEncryptedStreamDecryptKeyAndStart(t *testing.T) {
 	if !bytes.Equal(rec.opts.DecryptKey, wantKey) {
 		t.Fatalf("DecryptKey = %x, want %x", rec.opts.DecryptKey, wantKey)
 	}
-	if rec.opts.SplitMP4Audio || rec.opts.SplitAudio {
-		t.Fatalf("encrypted single file asks for split sound: %+v", rec.opts)
+	// Most episodes are encrypted single MP4s: they split too (#223).
+	if !rec.opts.SplitMP4Audio || rec.opts.SplitAudio {
+		t.Fatalf("encrypted single file SplitMP4Audio = %v, SplitAudio = %v; want the MP4 split (#223)", rec.opts.SplitMP4Audio, rec.opts.SplitAudio)
 	}
 	if !rec.player.Playing() {
 		t.Fatal("expected encrypted episode player to be playing")
@@ -1152,8 +1153,24 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 	}
 	tt.ClickAt(x, y)
 	tt.Advance(250 * time.Millisecond)
-	if !tt.HasText("音量大小") {
+	slider, ok := tt.Find("音量大小")
+	if !ok {
 		t.Fatal("clicking the volume button did not open the slider")
+	}
+	sx, sy := slider.X+slider.W/2, slider.Y+slider.H/2
+	tt.Wheel(sx, sy, 0, -40)
+	vp.mu.Lock()
+	gotVol = vp.volume
+	vp.mu.Unlock()
+	if math.Abs(gotVol-0.47) > 1e-9 || a.hg.player.epIdx != 0 || !tt.HasText("音量大小") {
+		t.Fatalf("wheel over the open volume slider: volume %v, episode index %d, popup open %v", gotVol, a.hg.player.epIdx, tt.HasText("音量大小"))
+	}
+	tt.ClickAt(sx, slider.Y+slider.H*0.7)
+	vp.mu.Lock()
+	gotVol = vp.volume
+	vp.mu.Unlock()
+	if gotVol >= 0.47 {
+		t.Fatalf("clicking the lower part of the volume slider left volume at %v", gotVol)
 	}
 	tt.ClickAt(x, y)
 
@@ -2196,7 +2213,9 @@ func TestHGTheaterFitWindow(t *testing.T) {
 			tt.Frame()
 			waitUntil(t, a, tt, "player ready", func() bool { return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading })
 			hp := a.hg.player
-			hp.drawerOpen, hp.drawerInit, hp.paused, a.theater = tc.drawer, true, true, true
+			hp.paused, a.theater = true, true
+			tt.Frame() // 网页全屏 puts the episodes away (#285): opened again, as 选集 does
+			hp.drawerOpen, hp.drawerInit = tc.drawer, true
 			a.uiScale = tc.zoom // 界面大小, which the view zooms by
 			tt.SetSize(tc.w, tc.h)
 			tt.Frame()
@@ -2507,12 +2526,19 @@ func TestHGNextDramaKeyInFeed(t *testing.T) {
 	}
 }
 
-// Over a drama's picture (#194) the wheel turns the sound and leaves the
-// episode, but goes to the next drama in 刷剧; a double click goes full
-// screen with the first click's pause undone.
 func TestHGPictureWheelAndDoubleClick(t *testing.T) {
 	t.Parallel()
+	drama := hg.Series{ID: "ser-w", Title: "滚轮短剧"}
 	svc := &playerStubHGService{
+		stubHGService: stubHGService{
+			discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
+				return hg.Page[hg.Series]{Items: []hg.Series{drama}}, nil
+			},
+			getSeriesFn: func(context.Context, string) (hg.Series, error) { return drama, nil },
+			episodesFn: func(context.Context, string) ([]hg.Episode, error) {
+				return []hg.Episode{{ID: "ep-1", Index: 1}, {ID: "ep-2", Index: 2}}, nil
+			},
+		},
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 			return hg.Playback{
 				EpisodeID: epID, Duration: 90 * time.Second, ExpiresAt: time.Now().Add(10 * time.Minute),
@@ -2522,18 +2548,30 @@ func TestHGPictureWheelAndDoubleClick(t *testing.T) {
 	}
 	a, tt, _, _ := newHGPlayerTestEnv(t, svc, 90*time.Second)
 	a.switchMode(modeHongguo)
+	a.hgSelectRoot(hgRootDiscover)
 	tt.Frame()
-	a.hgOpenPlayer(hg.Series{ID: "ser-w", Title: "滚轮短剧"}, []hg.Episode{{ID: "ep-1", Index: 1}, {ID: "ep-2", Index: 2}}, 0)
-	waitUntil(t, a, tt, "episode 1 playing", func() bool { return a.hg.player.pl.vp != nil && !a.hg.player.loading })
+	waitUntil(t, a, tt, "recommendation card visible", func() bool { return tt.HasText(drama.Title) })
+	if err := tt.Click(drama.Title); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "detail episode visible", func() bool { return tt.HasText("第1集") })
+	if err := tt.Click("第1集"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "episode 1 playing", func() bool {
+		hp := a.hg.player
+		return hp != nil && hp.pl.vp != nil && !hp.loading
+	})
 	hp := a.hg.player
 	a.setVolume(0.5, false)
 	const x, y = 300, 300
 
-	tt.Wheel(x, y, 0, -40)
+	tt.Wheel(x, y, 0, 40)
 	tt.Frame()
-	if hp.epIdx != 0 || math.Abs(a.volume-0.6) > 1e-9 {
-		t.Fatalf("wheel up over the picture: episode index %d, volume %v; want episode 1 at 0.6", hp.epIdx, a.volume)
+	if hp.epIdx != 1 || a.volume != 0.5 {
+		t.Fatalf("wheel down over the recommended drama: episode index %d, volume %v; want episode 2 at 0.5", hp.epIdx, a.volume)
 	}
+	waitUntil(t, a, tt, "episode 2 playing", func() bool { return hp.pl.vp != nil && !hp.loading })
 
 	tt.ClickAt(x, y)
 	tt.ClickAt(x, y)
@@ -2546,7 +2584,7 @@ func TestHGPictureWheelAndDoubleClick(t *testing.T) {
 	a.hg.feed = []hg.Series{hp.series, {ID: "ser-next"}}
 	tt.Wheel(x, y, 0, 40)
 	tt.Frame()
-	if math.Abs(a.volume-0.6) > 1e-9 || a.hg.player.series.ID != "ser-next" {
+	if a.volume != 0.5 || a.hg.player.series.ID != "ser-next" {
 		t.Fatalf("wheel in 刷剧: volume %v, playing %q; want the volume kept and the next drama", a.volume, a.hg.player.series.ID)
 	}
 }

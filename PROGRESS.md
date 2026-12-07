@@ -1,5 +1,13 @@
 # PROGRESS
 
+## macOS MyBili 2.5× / 3× 的已知局限（2026-12-07，#284）
+
+- **根因**：macOS 上 B 站 DASH 原本经代理转成 HLS（fMP4 分轨，无 I 帧列表）交给 AVPlayer。AVPlayer 对这种 HLS 的 `canPlayFastForward` 为 false，倍速超过 2× 就停（rate 回 0），`poll` 的「停了就重启」每次只往前推一点，画面约每秒 1 张。ffmpeg 自己切的普通 HLS 同样如此，和代理无关。实测：同一片子渐进 MP4、单个分片 MP4 文件在 3× 都是每秒约 90 张不同画面。
+- **改法**：DASH 点播在 macOS 改由 `AVMutableComposition` 拼两条轨，代理把每条轨整个当文件给（`video.mp4` / `audio.mp4`，就是原来的 `serveM4S`，加密轨照旧边读边解）；文件里的 hev1/dvhe 改名成 hvc1/dvh1，否则 AVFoundation 当文件播不出画面（HLS 时接受 hev1）。拼不起来（拿不到轨道）时退回原来的 HLS。
+- **验证到哪一步**：本机（Apple Silicon，macOS 27.2）用 ffmpeg 造的 H.264、HEVC hvc1、HEVC hev1、AV1、E-AC-3、FLAC、10 分钟长片，3× 都是每秒约 90 张不同画面、时钟 3.00×；原生 AVPlayerLayer 路径（不取像素）rate=3、时钟 3.00×。真实 B 站访客 DASH（480P，只给到 avc1）3 个视频：修复前 3× 每秒 0–1.3 张、有一个直接 20 秒无画面；修复后 75–90 张。没用登录账号的 1080P/4K/HDR、杜比视界和真 HEVC/AV1 线上流测过；没在 App 界面里点着看，也没听声音是否跟画面对齐。
+- **同样的限制还在**：YouTube（SABR 转 HLS）、人人、MyTV 等走 AVPlayer HLS 的点播，在 macOS 选 2.5× / 3× 应该也会这样（推断：普通 HLS 对照组同样失败），这次没改。它们不是整文件，要另想办法。
+- **合成要做的**：开播时用已弃用但仍可用的同步 `tracksWithMediaType:` 读轨道，文件头来自代理已缓存的 init+sidx，本机 7–80 ms。响度均衡沿用 HLS 时的做法（不挂 tap）。
+
 ## 4K 超分与插帧的已知局限（2026-12-05，#185）
 
 - **做的是交给外部播放器**：红果播放栏的「外部播放」把这一集经本机代理解密后交给 mpv / PotPlayer / IINA / VLC，从内置播放器停下的地方接着播（`internal/app/ext_player.go`）。设置 → 红果短剧里选播放器、填启动参数，mpv 有三个预设：RTX 超分（`--vf=d3d11vpp=scale=2:scaling-mode=nvidia`，只有 Windows）、Anime4K 着色器、SVP 插帧（`--input-ipc-server`）。Windows 上 SVP 自带的 mpv（`SVP 4\mpv64\mpv.exe`）会单独列出来。
@@ -144,7 +152,7 @@
 
 - **红果 DASH（独立音轨，主力路径）已拆**：MF 播 `video-only.m3u8`（只有画面的 fMP4），声音走 `audio.ts?from=i`（音轨解密后按 sidx 子段封成只含 AAC 的 MPEG-TS），由和 MyTV 同一个 `splitDecoder` 解码、mygo/audio 保调变速。原合轨 `stream.m3u8` 不变：开播时画面或首帧声音任一打不开就直接播合轨；播放中声音解码失败、输出设备出错或画面报错，`restoreNative` 从当前位置换回合轨，只试一次。
 - **未加密的红果单文件 MP4** 打开了 `SplitMP4Audio`，复用抖音的 MP4 拆轨：只有 URL 扩展名是 `.mp4`、`moov` 在前、一条视频一条 AAC 的才会拆，其余照旧合轨。真实红果单文件的 URL 形态没核对过。
-- **加密的单文件 CENC fMP4（无独立音轨）没拆**：音画在同一个分片里，要拆得先按 `moof` 分轨重封，代价和风险都大，仍由 MF 合轨播放，倍速会变调。走 Source Reader 兜底播放的流本来就是独立音轨保调。
+- **加密单文件 CENC MP4 也拆了（2026-12-07，v0.2.88 后的复测）**：上面「主力是 DASH」的判断是错的。2026-12-07 用 App 自己的 `ResolvePlayback` 抽了 23 部剧、46 集（每部第 1 集和中间一集），全部是加密单文件 MP4（`cenc-aes-ctr`，没有 `dynamic_audio_list`），没有一集走到 DASH，所以 v0.2.88 上所有剧倍速仍然变调。抽 8 部看解密后的结构，全都是 `moov` 在前的渐进式 MP4（不是 fMP4），一条 hvc1 视频加一条 AAC-LC 立体声，单段 elst，现有 MP4 拆轨能直接接受。现在 CENC 路由的 `mp4Split` 从 `cencPlan.serve` 读解密后的字节（`cencPlan.openRange`），文件头在 `newCENCPlan` 已缓存的前缀里，不多发请求；HEVC Level 降级和 `stream.mp4` 走的是同一段代码。真实 3 集在 Mac 上核对过：代理给的 `audio-source.mp4` 解出的 PCM 和 `ffmpeg -decryption_key` 解原文件的 md5 一致，`video-only.mp4` 只剩 hevc 一条流、逐帧 md5 一致。分片的 CENC fMP4 和 Source Reader 兜底仍不走这条拆轨（后者本来就是 mygo/audio 保调）。**没在 Windows 上听过**，复跑步骤同下。
 - **音画对齐靠时间线推算，没在 Windows 实测**：`audio.ts` 的起点按音轨 sidx 的最早呈现时间减去 elst 偏移算（和合轨时两条轨用的时间线相同），假定 MF 报出的画面位置就是这条时间线。MSI 本次离线（SSH 超时），没在 Windows 上听过声音、测过音画差，也没测切速停顿。只验证了代理输出（单测）、Windows amd64/arm64 测试程序交叉编译和 `go vet`。
 - **复跑步骤**：MSI 上设 `MYDOUYIN_VIDEO_DIAG=1` 打开红果任意一集，日志不应出现 `DASH split video open` / `DASH split audio`；切 2× 听音调，拖进度、暂停、静音、调音量、切集各试一次；让输出设备出错（比如拔掉正在用的 USB 耳机，未验证这样能触发 `audio.Err`）时，应出现 `split sound failed, restoring native playback` 并继续出声。
 

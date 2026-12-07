@@ -238,6 +238,32 @@ func playLocal(t *testing.T, a *app, tt *ui.Tester, n int) *page {
 	return p
 }
 
+// A double click on a local video likes it, kept on disk, and tells
+// Douyin nothing; on one liked already it keeps the like (#282).
+func TestLocalDoubleClickLikes(t *testing.T) {
+	a, home := localApp(t)
+	dir := filepath.Join(home, "v")
+	writeVideos(t, dir, "one.mp4")
+	a.addLocalFolders([]string{dir})
+	a.setLiked = func(string, bool) error { t.Error("a local like went to Douyin"); return nil }
+	tt := newTester(a)
+	tt.Frame()
+	p := playLocal(t, a, tt, 1)
+	s := p.list[0]
+	path := localVideoPath(s.v)
+	for _, how := range []string{"a double click", "another"} {
+		tt.ClickAt(600, 400)
+		tt.ClickAt(600, 400)
+		tt.Advance(time.Second)
+		if !a.lv.store.Videos[path].Liked || !s.v.Liked || a.paused {
+			t.Fatalf("%s: kept %+v, liked %v, paused %v", how, a.lv.store.Videos[path], s.v.Liked, a.paused)
+		}
+	}
+	if !reloaded(a).lv.store.Videos[path].Liked {
+		t.Fatal("the like was not kept")
+	}
+}
+
 func categoriesOf(a *app, s *slot) []string { return a.lv.store.Videos[localVideoPath(s.v)].Categories }
 
 // While a video plays, E opens 分类 beside the rail: a name typed there

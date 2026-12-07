@@ -118,6 +118,7 @@ type tvPlayer struct {
 
 	drawerOpen   bool
 	drawerInit   bool
+	drawerFull   theaterDrawer
 	drawerTab    int
 	epList       ui.ListState
 	detailScroll ui.ScrollState
@@ -1702,9 +1703,10 @@ func (a *app) tvPlayerView(c *ui.Context, t *tvApp) {
 	}
 	winW, _ := a.roomSize(c)
 	if !tp.drawerInit {
-		tp.drawerOpen = winW >= rrPlayerDrawerDefaultMinW
+		tp.drawerOpen = tp.drawerFull.start(a.theater, winW >= rrPlayerDrawerDefaultMinW)
 		tp.drawerInit = true
 	}
+	tp.drawerFull.follow(a.theater, &tp.drawerOpen)
 	if a.theater {
 		ui.Row(c.Key("tv-player-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {
 			a.tvStage(c, t, tp)
@@ -2508,23 +2510,43 @@ func (a *app) tvCastMenu(c *ui.Context, tp *tvPlayer) {
 	})
 }
 
-// tvStreamMenu picks a quality of the episode, or a live line.
-func (a *app) tvStreamMenu(c *ui.Context, tp *tvPlayer) {
-	var labels []string
-	cur := 0
-	if tp.live {
+// streamLabels is tp's lines while live, else its definitions, and which
+// plays; none where it has one or fewer.
+func (tp *tvPlayer) streamLabels() (labels []string, cur int) {
+	switch {
+	case tp.live && len(tp.channel.URLs) > 1:
 		for i := range tp.channel.URLs {
 			labels = append(labels, fmt.Sprintf("线路 %d", i+1))
 		}
 		cur = tp.lineIdx
-	} else {
+	case !tp.live && tp.res != nil && len(tp.res.Streams) > 1:
 		for i, s := range tp.res.Streams {
 			labels = append(labels, tvFirst(s.Label, fmt.Sprintf("画质 %d", i+1)))
 		}
 		cur = tp.streamIdx
+	default:
+		return nil, 0
 	}
 	if cur < 0 || cur >= len(labels) {
 		cur = 0
+	}
+	return labels, cur
+}
+
+// tvPickStream plays line or definition i of tp, as streamLabels lists them.
+func (a *app) tvPickStream(tp *tvPlayer, i int) {
+	if tp.live {
+		a.tvSelectLine(tp, i)
+	} else {
+		a.tvSelectStream(tp, i)
+	}
+}
+
+// tvStreamMenu picks a quality of the episode, or a live line.
+func (a *app) tvStreamMenu(c *ui.Context, tp *tvPlayer) {
+	labels, cur := tp.streamLabels()
+	if len(labels) == 0 {
+		return
 	}
 	btn := chip(c.Key("tv-stream"), labels[cur], true)
 	btn.Label(tl(onOff(tp.live, "线路：", "画质：") + labels[cur]))
@@ -2537,11 +2559,7 @@ func (a *app) tvStreamMenu(c *ui.Context, tp *tvPlayer) {
 		for i, l := range labels {
 			if choice(c, l, i == cur).Clicked() {
 				tp.streamOpen = false
-				if tp.live {
-					a.tvSelectLine(tp, i)
-				} else {
-					a.tvSelectStream(tp, i)
-				}
+				a.tvPickStream(tp, i)
 			}
 		}
 	})

@@ -131,8 +131,8 @@ func (a *app) biliOpenPGCAt(seasonID, epID int64, title, cover string, resume ti
 		return
 	}
 	b := a.ensureBili()
-	a.biliStopPlayer()
-	a.biliStopLive()
+	a.biliReleasePlayer()
+	a.biliReleaseLive()
 
 	v := bili.Video{
 		BVID:  fmt.Sprintf("ss%d", seasonID),
@@ -303,7 +303,7 @@ func (a *app) biliPGCView(c *ui.Context, b *biliApp) {
 		b.pgcType = 1
 	}
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	ui.Column(c.Key("bili-pgc-header")).Padding(8, inset+barGutter, 0, inset).Children(func() {
 		ui.Row(c.Key("bili-pgc-cats")).Height(42).Gap(22).AlignItems(ui.Center).Children(func() {
 			for _, pc := range bili.PGCCategories {
@@ -332,7 +332,7 @@ func (a *app) biliPGCGrid(c *ui.Context, b *biliApp, key string, l *biliPGCList,
 		return
 	}
 	w, _ := a.roomSize(c)
-	inset := biliPageInset(w)
+	inset := biliFeedInset(w)
 	inner := max(480, w-contentLeft-inset*2-barGutter)
 	cols := max(4, min(6, int((inner+18)/(178+18))))
 	nRows := 0
