@@ -356,6 +356,7 @@ type acfunUserPage struct {
 	followingCount string
 	bio            string
 	following      bool
+	ipLocation     string
 	list           acfunList
 	// search is the keyword typed on this page; when set, the 视频 tab shows
 	// only the UP's videos whose titles contain it (searchList keeps its
@@ -1555,21 +1556,26 @@ func (a *app) acfunOpenMine(d *acfunApp, tab int) {
 		d.history.loaded, d.history.loading, d.history.err = false, false, ""
 		a.acfunLoadHistory(d, 1)
 	case 2:
-		if !d.favorites.loaded && !d.favorites.loading {
-			a.acfunLoadFavorites(d)
-		}
+		// 我的收藏每次进入都刷新
+		d.favorites.loaded, d.favorites.loading = false, false
+		d.favorites.items, d.favorites.articles = nil, nil
+		d.favorites.err = ""
+		a.acfunLoadFavorites(d)
 	case 3:
-		if d.signedIn && !d.shows.loaded && !d.shows.loading {
+		// 我的追剧每次进入都刷新（需登录）
+		if d.signedIn {
+			d.shows.loaded, d.shows.loading = false, false
+			d.shows.items, d.shows.err = nil, ""
 			a.acfunLoadShows(d)
 		}
 	case 4:
-		// 我的点赞 is kept on this machine; a stale list also looks for likes
-		// made outside the app through 观看历史/收藏.
-		if time.Since(time.UnixMilli(a.acfunLikeScanAt)) > 12*time.Hour {
-			a.acfunScanLikes(d)
-		}
+		// 我的点赞每次进入都重新扫描（12h 间隔只限制定时扫描, 手动进 tab 强制刷新）
+		a.acfunScanLikes(d)
 	case 5:
-		if d.signedIn && !d.notices.loaded && !d.notices.loading {
+		// 我的消息每次进入都刷新（需登录）
+		if d.signedIn {
+			d.notices.loaded, d.notices.loading = false, false
+			d.notices.items, d.notices.err = nil, ""
 			a.acfunLoadNotices(d)
 		}
 	}
@@ -3295,6 +3301,7 @@ func (a *app) acfunLoadUserInfo(d *acfunApp) {
 			}
 			u.followingCount = p.Following
 			u.bio = p.Bio
+			u.ipLocation = strings.TrimSpace(p.IPLocation)
 		})
 	}()
 }

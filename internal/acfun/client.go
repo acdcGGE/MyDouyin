@@ -533,6 +533,7 @@ type Comment struct {
 	ReplyCount int    // replies under this root comment
 	ReplyTo    string // the user a reply answers, empty on root comments
 	ReplyToID  int64  // the reply a reply answers, 0 for the floor owner
+	IPLocation string // 匿名化的省份, 如 "浙江", 未返回时为空
 }
 
 // CommentPage is one page of a video's comments.
@@ -543,12 +544,13 @@ type CommentPage struct {
 
 // Profile is a user's space header: name, avatar, counts and signature.
 type Profile struct {
-	ID        string
-	Name      string
-	Avatar    string
-	Fans      string
-	Following string
-	Bio       string
+	ID         string
+	Name       string
+	Avatar     string
+	Fans       string
+	Following  string
+	Bio        string
+	IPLocation string
 }
 
 // LiveRoom is one room on AcFun's live homepage.
@@ -1891,6 +1893,7 @@ type commentJSON struct {
 	SubCommentCount int        `json:"subCommentCount"`
 	ReplyTo         int64      `json:"replyTo"`
 	ReplyToUserName string     `json:"replyToUserName"`
+	IPLocation      string     `json:"ipLocation"`
 	UserHeadImgs    struct {
 		ThumbnailImageCdnURL string `json:"thumbnailImageCdnUrl"`
 	} `json:"userHeadImgInfo"`
@@ -1915,6 +1918,7 @@ func commentsFromJSON(items []commentJSON) []Comment {
 			ReplyCount: it.SubCommentCount,
 			ReplyTo:    plainText(it.ReplyToUserName),
 			ReplyToID:  it.ReplyTo,
+			IPLocation: strings.TrimSpace(it.IPLocation),
 		})
 	}
 	return out
@@ -2044,6 +2048,7 @@ func (c *Client) UserInfo(ctx context.Context, userID string) (Profile, error) {
 			Followed  string     `json:"followed"`
 			Following string     `json:"following"`
 			Signature string     `json:"signature"`
+			IPLocation string    `json:"ipLocation"`
 		} `json:"profile"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -2053,12 +2058,13 @@ func (c *Client) UserInfo(ctx context.Context, userID string) (Profile, error) {
 		return Profile{}, errors.New("acfun: user info failed")
 	}
 	return Profile{
-		ID:        strings.TrimSpace(env.Profile.UserID.String()),
-		Name:      plainText(env.Profile.Name),
-		Avatar:    cleanCover(env.Profile.HeadURL),
-		Fans:      strings.TrimSpace(env.Profile.Followed),
-		Following: strings.TrimSpace(env.Profile.Following),
-		Bio:       strings.TrimSpace(env.Profile.Signature),
+		ID:         strings.TrimSpace(env.Profile.UserID.String()),
+		Name:       plainText(env.Profile.Name),
+		Avatar:     cleanCover(env.Profile.HeadURL),
+		Fans:       strings.TrimSpace(env.Profile.Followed),
+		Following:  strings.TrimSpace(env.Profile.Following),
+		Bio:        strings.TrimSpace(env.Profile.Signature),
+		IPLocation: strings.TrimSpace(env.Profile.IPLocation),
 	}, nil
 }
 

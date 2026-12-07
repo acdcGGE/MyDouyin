@@ -2028,6 +2028,9 @@ func (a *app) acfunUserView(c *ui.Context, d *acfunApp) {
 					stats = "视频主"
 				}
 				ui.Text(c, tl(stats)).FontSize(12).TextColor(pal.faint).SingleLine()
+				if u.ipLocation != "" {
+					ui.Text(c, tl(fmt.Sprintf("IP属地：%s", u.ipLocation))).FontSize(11).TextColor(pal.faint).SingleLine()
+				}
 				if u.bio != "" {
 					ui.Text(c, tl(u.bio)).FontSize(12).TextColor(pal.muted).MaxLines(3)
 				}
@@ -4236,6 +4239,10 @@ func (a *app) acfunCommentRow(c *ui.Context, d *acfunApp, cm acfun.Comment, sour
 				a.acfunOpenUser(d, acfunAuthor{ID: cm.UserID, Name: cm.User})
 			}
 			ui.Box(c).Grow(1)
+			if cm.IPLocation != "" {
+				ui.Text(c, tl(fmt.Sprintf("IP属地：%s", cm.IPLocation))).FontSize(11).TextColor(pal.faint).SingleLine()
+				ui.Text(c, " · ").FontSize(11).TextColor(pal.faint).SingleLine()
+			}
 			ui.Text(c, tl(cm.Date)).FontSize(11).TextColor(pal.faint).SingleLine()
 		})
 		a.acfunRichText(c, d, cm.Text, 12.5, 4)
@@ -4321,6 +4328,10 @@ func (a *app) acfunCommentReplyRow(c *ui.Context, d *acfunApp, cm acfun.Comment,
 						Padding(2, 4).Radius(4).Background(pal.accent.Alpha(0.12))
 				}
 				ui.Box(c).Grow(1)
+				if cm.IPLocation != "" {
+					ui.Text(c, tl(fmt.Sprintf("IP属地：%s", cm.IPLocation))).FontSize(10.5).TextColor(pal.faint).SingleLine()
+					ui.Text(c, " · ").FontSize(10.5).TextColor(pal.faint).SingleLine()
+				}
 				ui.Text(c, tl(cm.Date)).FontSize(10.5).TextColor(pal.faint).SingleLine()
 			})
 			a.acfunRichText(c, d, cm.Text, 12, 3)
