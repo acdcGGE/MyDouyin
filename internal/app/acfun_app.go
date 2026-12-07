@@ -2730,6 +2730,8 @@ func (a *app) acfunLoadArticle(d *acfunApp, ar *acfunArticle) {
 	}
 	a.acfunEnsureEmotions(d)
 	id := ar.id
+	// remember whether we already had content (e.g. from a feed/rich-text jump)
+	had := len(ar.blocks) > 0
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		full, err := d.svc.Article(ctx, id)
@@ -2740,7 +2742,14 @@ func (a *app) acfunLoadArticle(d *acfunApp, ar *acfunArticle) {
 			}
 			ar.loading = false
 			if err != nil {
-				ar.err = "加载失败：" + err.Error()
+				// AcFun's article/info endpoint has been unreliable since the
+				//快手 migration; if the caller already supplied article body
+				// (from a feed jump) we keep what we have and stay silent so
+				// the reader page doesn't show a scary red bubble.
+				if had {
+					return
+				}
+				ar.err = "加载失败：AcFun 文章接口暂时不可用"
 				return
 			}
 			a.acfunApplyArticle(d, ar, full)
