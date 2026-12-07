@@ -2821,53 +2821,94 @@ func (c *Client) Article(ctx context.Context, articleID string) (Article, error)
 		return Article{}, errors.New("acfun: invalid article id")
 	}
 	raw, err := c.getJSON(ctx, "/rest/pc-direct/article/info", url.Values{"articleId": {articleID}})
-	if err != nil {
-		return Article{}, err
+	if err == nil {
+		var env struct {
+			Result      int        `json:"result"`
+			ArticleID   string     `json:"articleId"`
+			Title       string     `json:"title"`
+			Description string     `json:"description"`
+			CreateTime  string     `json:"createTime"`
+			CoverURL    string     `json:"coverUrl"`
+			Views       string     `json:"formatViewCount"`
+			Comments    string     `json:"formatCommentCount"`
+			LikeCount   flexString `json:"likeCount"`
+			StowCount   flexString `json:"stowCount"`
+			BananaCount flexString `json:"bananaCount"`
+			IsLike      bool       `json:"isLike"`
+			IsFavorite  bool       `json:"isFavorite"`
+			IsBananaed  bool       `json:"isThrowBanana"`
+			Channel     struct {
+				Name string `json:"name"`
+			} `json:"channel"`
+			Realm struct {
+				Name string `json:"realmName"`
+			} `json:"realm"`
+			User struct {
+				ID          string     `json:"id"`
+				Name        string     `json:"name"`
+				Head        string     `json:"headUrl"`
+				Avatar      string     `json:"avatarImage"`
+				IsFollowing bool       `json:"isFollowing"`
+				FanCount    flexString `json:"fanCountValue"`
+				Follows     flexString `json:"followingCountValue"`
+				Posts       flexString `json:"contributeCountValue"`
+			} `json:"user"`
+			TagList []struct {
+				Name string `json:"name"`
+			} `json:"tagList"`
+			Parts []struct {
+				Content string `json:"content"`
+			} `json:"parts"`
+		}
+		if err := json.Unmarshal(raw, &env); err == nil && env.Result == 0 {
+			return articleFromJSON(env, articleID), nil
+		}
 	}
-	var env struct {
-		Result      int        `json:"result"`
-		ArticleID   string     `json:"articleId"`
-		Title       string     `json:"title"`
-		Description string     `json:"description"`
-		CreateTime  string     `json:"createTime"`
-		CoverURL    string     `json:"coverUrl"`
-		Views       string     `json:"formatViewCount"`
-		Comments    string     `json:"formatCommentCount"`
-		LikeCount   flexString `json:"likeCount"`
-		StowCount   flexString `json:"stowCount"`
-		BananaCount flexString `json:"bananaCount"`
-		IsLike      bool       `json:"isLike"`
-		IsFavorite  bool       `json:"isFavorite"`
-		IsBananaed  bool       `json:"isThrowBanana"`
-		Channel     struct {
-			Name string `json:"name"`
-		} `json:"channel"`
-		Realm struct {
-			Name string `json:"realmName"`
-		} `json:"realm"`
-		User struct {
-			ID          string     `json:"id"`
-			Name        string     `json:"name"`
-			Head        string     `json:"headUrl"`
-			Avatar      string     `json:"avatarImage"`
-			IsFollowing bool       `json:"isFollowing"`
-			FanCount    flexString `json:"fanCountValue"`
-			Follows     flexString `json:"followingCountValue"`
-			Posts       flexString `json:"contributeCountValue"`
-		} `json:"user"`
-		TagList []struct {
-			Name string `json:"name"`
-		} `json:"tagList"`
-		Parts []struct {
-			Content string `json:"content"`
-		} `json:"parts"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return Article{}, err
-	}
-	if env.Result != 0 {
-		return Article{}, errors.New("acfun: article failed")
-	}
+	// Fallback: scrape the SSR /a/ac{id} page. AcFun's article/info JSON
+	// endpoint has been flaky since the 快手 migration.
+	return c.articleFromSSR(ctx, articleID)
+}
+
+// articleFromJSON converts the /rest/pc-direct/article/info response into an
+// Article. Split out so the SSR fallback (see below) can reuse the shaping.
+func articleFromJSON(env struct {
+	Result      int        `json:"result"`
+	ArticleID   string     `json:"articleId"`
+	Title       string     `json:"title"`
+	Description string     `json:"description"`
+	CreateTime  string     `json:"createTime"`
+	CoverURL    string     `json:"coverUrl"`
+	Views       string     `json:"formatViewCount"`
+	Comments    string     `json:"formatCommentCount"`
+	LikeCount   flexString `json:"likeCount"`
+	StowCount   flexString `json:"stowCount"`
+	BananaCount flexString `json:"bananaCount"`
+	IsLike      bool       `json:"isLike"`
+	IsFavorite  bool       `json:"isFavorite"`
+	IsBananaed  bool       `json:"isThrowBanana"`
+	Channel     struct {
+		Name string `json:"name"`
+	} `json:"channel"`
+	Realm struct {
+		Name string `json:"realmName"`
+	} `json:"realm"`
+	User struct {
+		ID          string     `json:"id"`
+		Name        string     `json:"name"`
+		Head        string     `json:"headUrl"`
+		Avatar      string     `json:"avatarImage"`
+		IsFollowing bool       `json:"isFollowing"`
+		FanCount    flexString `json:"fanCountValue"`
+		Follows     flexString `json:"followingCountValue"`
+		Posts       flexString `json:"contributeCountValue"`
+	} `json:"user"`
+	TagList []struct {
+		Name string `json:"name"`
+	} `json:"tagList"`
+	Parts []struct {
+		Content string `json:"content"`
+	} `json:"parts"`
+}, articleID string) Article {
 	a := Article{
 		ID:       firstNonEmpty(env.ArticleID, articleID),
 		Title:    plainText(env.Title),
@@ -2899,6 +2940,130 @@ func (c *Client) Article(ctx context.Context, articleID string) (Article, error)
 	}
 	var body strings.Builder
 	for _, p := range env.Parts {
+		if s := strings.TrimSpace(p.Content); s != "" {
+			if body.Len() > 0 {
+				body.WriteString("\n")
+			}
+			body.WriteString(s)
+		}
+	}
+	a.Body = body.String()
+	return a
+}
+
+// articleFromSSR scrapes /a/ac{id} and extracts the embedded
+// articleInfo = {...} JSON block when the JSON API is down.
+func (c *Client) articleFromSSR(ctx context.Context, articleID string) (Article, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, BaseURL+"/a/ac"+articleID, nil)
+	if err != nil {
+		return Article{}, err
+	}
+	c.headers(req)
+	resp, err := c.client().Do(req)
+	if err != nil {
+		return Article{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Article{}, fmt.Errorf("acfun: HTTP %d for /a/ac%s", resp.StatusCode, articleID)
+	}
+	html, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return Article{}, err
+	}
+	prefix := []byte("articleInfo = ")
+	start := bytes.Index(html, prefix)
+	if start < 0 {
+		return Article{}, errors.New("acfun: no article data on page")
+	}
+	start += len(prefix)
+	// Walk braces to find the closing }.
+	depth := 0
+	inString, escaped := false, false
+	end := -1
+	for j := start; j < len(html); j++ {
+		ch := html[j]
+		if inString {
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				end = j + 1
+			}
+		}
+		if end > 0 {
+			break
+		}
+	}
+	if end < 0 {
+		return Article{}, errors.New("acfun: truncated article data")
+	}
+	var info struct {
+		Result    int    `json:"result"`
+		ArticleID int64  `json:"articleId"`
+		Title     string `json:"title"`
+		Desc      string `json:"description"`
+		Create    string `json:"createTime"`
+		CoverURL  string `json:"coverUrl"`
+		Views     string `json:"formatViewCount"`
+		Comments  string `json:"formatCommentCount"`
+		Likes     int64  `json:"likeCount"`
+		Stows     int64  `json:"stowCount"`
+		Bananas   int64  `json:"bananaCount"`
+		Channels  []struct {
+			Name string `json:"name"`
+		} `json:"channel"` // SSR has channel as an object in an array sometimes
+		Channel struct {
+			Name string `json:"parentName"`
+		} `json:"channel"` // sometimes a single object
+		User struct {
+			Href   string `json:"href"`
+			Name   string `json:"name"`
+			Avatar string `json:"avatarImage"`
+			Head   string `json:"headUrl"`
+		} `json:"user"`
+		Parts []struct {
+			Content string `json:"content"`
+		} `json:"parts"`
+	}
+	if err := json.Unmarshal(html[start:end], &info); err != nil {
+		return Article{}, err
+	}
+	chName := info.Channel.Name
+	if chName == "" && len(info.Channels) > 0 {
+		chName = info.Channels[0].Name
+	}
+	a := Article{
+		ID:       strconv.FormatInt(info.ArticleID, 10),
+		Title:    plainText(info.Title),
+		Cover:    cleanCover(info.CoverURL),
+		Author:   plainText(info.User.Name),
+		AuthorID: strings.TrimLeft(info.User.Href, "/u/"),
+		Avatar:   cleanCover(firstNonEmpty(info.User.Head, info.User.Avatar)),
+		Time:     strings.TrimSpace(info.Create),
+		Channel:  plainText(chName),
+		Desc:     plainText(info.Desc),
+		Views:    strings.TrimSpace(info.Views),
+		Comments: strings.TrimSpace(info.Comments),
+		LikeCount: info.Likes,
+		StowCount: info.Stows,
+		BananaCount: info.Bananas,
+	}
+	var body strings.Builder
+	for _, p := range info.Parts {
 		if s := strings.TrimSpace(p.Content); s != "" {
 			if body.Len() > 0 {
 				body.WriteString("\n")
