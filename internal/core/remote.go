@@ -27,6 +27,8 @@ func (c *Core) remoteRoutes() http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(remoteHTML)
+		// The TV shows that the scan reached it (#306).
+		c.env.events.Emit(EvToast, map[string]string{"message": "手机已连接扫码助手", "level": "info"})
 	})
 	h := func(pattern string, fn func(r *http.Request) (any, error)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +45,10 @@ func (c *Core) remoteRoutes() http.Handler {
 	h("POST /remote/api/proxy", c.usingModes(c.remoteProxy))
 	h("POST /remote/api/cookie", c.usingModes(c.remoteCookie))
 	h("POST /remote/api/key", c.remotePressKey)
+	// The page checks the TV is still there, for its connection line.
+	h("POST /remote/api/ping", func(*http.Request) (any, error) {
+		return map[string]any{"ok": true, "name": c.cfg.DeviceName}, nil
+	})
 	return mux
 }
 

@@ -108,6 +108,8 @@ func (a *app) view(c *ui.Context) {
 		a.mainVideo.off = !(a.tvPlaying() || a.tvLivePlaying()) || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.tvModalOpen() || a.picViewer.open
 	case modeAcfun:
 		a.mainVideo.off = !a.acfunPlaying(a.ac) || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.acfunModalOpen() || a.picViewer.open
+	case modeFanqie:
+		a.mainVideo.off = true
 	default:
 		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.dialogOpen || a.loginOpen && a.login.verify && a.web.v != nil
 	}
@@ -122,6 +124,7 @@ func (a *app) view(c *ui.Context) {
 	t.Font = appFont
 	c.SetTheme(&t)
 	defer a.sweepModeImages(a.hubUI.open)
+	defer a.fqSweepImages()
 	defer a.img.sweep()
 	defer a.photos.sweep()
 	defer a.saveSettings()
@@ -138,10 +141,11 @@ func (a *app) view(c *ui.Context) {
 	rrInputFocused := a.mode == modeRenren && a.rr != nil &&
 		(c.Focused(a.rr.searchBox) || c.Focused(a.rr.mobileBox) || c.Focused(a.rr.smsCodeBox))
 	tvInputFocused := a.mode == modeTVBox && a.tv != nil && a.tv.inputFocused(c)
-	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
+	fqInputFocused := a.mode == modeFanqie && a.fq != nil && a.fq.inputFocused(c)
 	acfunInputFocused := a.mode == modeAcfun && a.ac != nil && c.Focused(a.ac.searchBox)
-	modalOpen := a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.acfunModalOpen() || a.hubUI.open || (a.dl.open || a.lv.modalOpen()) && a.isShortVideo()
-	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || ytSearchFocused || rrInputFocused || tvInputFocused || acfunInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput || c.Focused(a.lv.catBox) || c.Focused(a.split.picker.searchBox)
+	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
+	modalOpen := a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.acfunModalOpen() || a.fqModalOpen() || a.hubUI.open || a.dl.open || a.lv.modalOpen() && a.isShortVideo()
+	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || ytSearchFocused || rrInputFocused || tvInputFocused || fqInputFocused || acfunInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput || c.Focused(a.lv.catBox) || c.Focused(a.split.picker.searchBox)
 	if !modalOpen && !textFocused {
 		c.OnShortcut(ui.Cmd, ui.Key1, func() { a.switchMode(modeDouyin) })
 		c.OnShortcut(ui.Cmd, ui.Key2, func() { a.switchMode(modeHongguo) })
@@ -150,6 +154,8 @@ func (a *app) view(c *ui.Context) {
 		c.OnShortcut(ui.Cmd, ui.Key5, func() { a.switchMode(modeYouTube) })
 		c.OnShortcut(ui.Cmd, ui.Key6, func() { a.switchMode(modeRenren) })
 		c.OnShortcut(ui.Cmd, ui.Key7, func() { a.switchMode(modeTVBox) })
+		c.OnShortcut(ui.Cmd, ui.Key8, func() { a.switchMode(modeFanqie) })
+		c.OnShortcut(ui.Cmd, ui.Key9, func() { a.switchMode(modeAcfun) })
 		c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyA, func() { a.switchMode(modeAcfun) })
 		for _, k := range a.bound(actCycleMode).combos {
 			c.OnShortcut(k.mods, k.key, func() {
@@ -245,6 +251,10 @@ func (a *app) view(c *ui.Context) {
 			a.acfunView(c, a.ac)
 			return
 		}
+		if a.mode == modeFanqie {
+			a.fqView(c)
+			return
+		}
 		if chat := a.liveChat; chat != nil && chat.view != nil {
 			ui.WebView(c.Key("live-web"), chat.view).Absolute().Top(0).Left(0).Size(4, 4).ZIndex(-3)
 		}
@@ -322,10 +332,12 @@ func (a *app) view(c *ui.Context) {
 		}
 		a.mainVideo.background(c, pal.bg)
 		if a.theater && p.plays() { // 网页全屏: the video filling the window, its comments beside it once opened
-			if a.sheet != nil && a.commentsBelow {
+			// sh, not a.sheet, goes under the video: the rail laid out
+			// before it may close a.sheet this frame (#299).
+			if sh := a.sheet; sh != nil && a.commentsBelow {
 				w, _ := a.roomSize(c)
 				a.belowSplit(c, "theater-comments", theaterMinH, func() { a.stage(c, p) }, func() {
-					ui.Row(c).Fill().Padding(0, 16, 16, 16).AlignItems(ui.Stretch).Children(func() { a.commentPanel(c, a.sheet, w-32) })
+					ui.Row(c).Fill().Padding(0, 16, 16, 16).AlignItems(ui.Stretch).Children(func() { a.commentPanel(c, sh, w-32) })
 				})
 				return
 			}
@@ -368,9 +380,9 @@ func (a *app) view(c *ui.Context) {
 						}
 					}
 					ui.Row(c).Grow(1).Padding(0, 16, 16, 0).Gap(16).AlignItems(ui.Stretch).Children(func() {
-						if p.plays() && a.sheet != nil && a.commentsBelow && a.notes == nil && a.dms == nil {
+						if sh := a.sheet; p.plays() && sh != nil && a.commentsBelow && a.notes == nil && a.dms == nil {
 							w, _ := a.roomSize(c)
-							a.belowSplit(c, "comments-below", 240, func() { a.stage(c, p) }, func() { a.commentPanel(c, a.sheet, w-contentLeft-16) })
+							a.belowSplit(c, "comments-below", 240, func() { a.stage(c, p) }, func() { a.commentPanel(c, sh, w-contentLeft-16) })
 							return
 						}
 						switch {
@@ -423,6 +435,9 @@ func (a *app) view(c *ui.Context) {
 	if a.mode == modeRenren && a.rr != nil && c.Focused(a.rr.searchBox) {
 		a.rrSearchList(c)
 	}
+	if a.mode == modeFanqie && a.fq != nil && c.Focused(a.fq.searchBox) {
+		a.fqSearchList(c)
+	}
 	a.brandMenu(c, a.brandMenuLeft())
 	px, _, over := root.PointerPosition()
 	a.edgeDock(c, px, over, a.showsPlayer() && !modalOpen && !a.brandMenuOpen)
@@ -433,10 +448,10 @@ func (a *app) view(c *ui.Context) {
 	a.settingsDialog(c)
 	a.updateDialog(c)
 	a.picViewerDialog(c) // comment pictures, of whichever mode
+	a.downloadsDialog(c) // 抖音, TikTok and 红果's (#315)
 	if a.isShortVideo() {
 		a.commentGroupDialog(c)
 		a.relationsDialog(c)
-		a.downloadsDialog(c)
 		a.localDialogs(c)
 		if a.liveChat != nil && a.liveChat.gifts.open && p.idx < len(p.list) {
 			a.liveGiftDialog(c, a.liveChat, p.list[p.idx].v.Author)
@@ -469,6 +484,9 @@ func (a *app) view(c *ui.Context) {
 	if a.mode == modeTVBox {
 		a.tvSiteMenu(c)
 		a.tvSubDialog(c)
+	}
+	if a.mode == modeFanqie {
+		a.fqDialogs(c)
 	}
 	a.hubOverlay(c) // 历史 / 全部来源搜索, over whichever mode shows
 	a.indicatorElsewhere(c)
@@ -2190,7 +2208,8 @@ func (a *app) inPip(c *ui.Context, cover *ui.Bitmap) {
 	})
 }
 
-// pipView is 小窗: the current video alone, or 红果's episode (#150), which
+// pipView is 小窗: the current video alone, 红果's episode (#150) or B 站's
+// video, 番剧 or live room (#297), which
 // drags the window, with its bullet comments as the main window would show
 // them. Under the pointer the progress, the previous and next video or
 // episode, a play button, 回到主窗口 and a close one, which pauses as it
@@ -2201,9 +2220,25 @@ func (a *app) pipView(c *ui.Context) {
 	if a.mode == modeHongguo && a.hg != nil && a.hg.player != nil && a.hg.player.pl.vp != nil {
 		hp = a.hg.player
 	}
+	// B 站's video, 番剧 or live room (#297), as the player page shows it.
+	var (
+		bp *biliPlayer
+		lp *biliLivePlayer
+	)
+	switch {
+	case a.biliPlaying() && a.bili.player != nil:
+		bp = a.bili.player
+	case a.biliLivePlaying() && a.bili.live != nil:
+		lp = a.bili.live
+	}
 	toggle := a.toggle
-	if a.mode == modeHongguo {
+	switch {
+	case a.mode == modeHongguo:
 		toggle = a.hgTogglePlay
+	case bp != nil:
+		toggle = a.biliTogglePlay
+	case lp != nil:
+		toggle = a.biliToggleLivePlay
 	}
 	c.OnShortcut(0, ui.KeyEscape, func() { a.leavePip(); a.redraw() })
 	for _, k := range a.bound(actPlayPause).combos {
@@ -2263,6 +2298,37 @@ func (a *app) pipView(c *ui.Context) {
 				}
 				at := hp.at() - time.Duration(float64(late)*a.rate())
 				return rated(flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, at, w, h, dmPointer{}))
+			}
+		case bp != nil:
+			paused, title = bp.paused, biliPipTitle(bp)
+			if bp.pl.vp != nil {
+				a.pipVideo.video(c, bp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+				a.fitPip(bp.pl.vp.Size())
+			}
+			if !videoPictureReady(bp.pl.vp) { // the next part or episode loading, not nothing to play
+				a.biliPipWaiting(c, bp.video.Cover, "正在解析 B 站播放流…")
+			}
+			at, dur := bp.at(), bp.duration()
+			progress = func() { a.biliProgress(c, bp, at, dur) }
+			if hasPrev, hasNext, hasMulti := bp.episodeNav(); hasMulti {
+				step = a.biliStepPart
+				canPrev, canNext = hasPrev, hasNext
+				prevLabel, nextLabel = "上一集", "下一集"
+			}
+			fly = func(w, h float32, late time.Duration) ([]dmFlying, time.Duration) {
+				return a.biliFly(bp, w, h, late, dmPointer{})
+			}
+		case lp != nil:
+			paused, title = lp.paused, lp.room.Title
+			if lp.pl.vp != nil {
+				a.pipVideo.video(c, lp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+				a.fitPip(lp.pl.vp.Size())
+			}
+			if !videoPictureReady(lp.pl.vp) {
+				a.biliPipWaiting(c, lp.room.Cover, "正在连接 B 站直播流…")
+			}
+			fly = func(w, h float32, late time.Duration) ([]dmFlying, time.Duration) {
+				return a.biliLiveFly(lp, w, h, late, dmPointer{})
 			}
 		case s == nil || !s.opened():
 			box.Center().Children(func() {
@@ -2547,6 +2613,8 @@ func (a *app) showsPlayer() bool {
 		return a.tvPlaying() || a.tvLivePlaying()
 	case modeYouTube:
 		return a.ytPlaying()
+	case modeFanqie:
+		return false
 	}
 	return len(a.pages) > 0 && a.cur().plays()
 }
@@ -4134,12 +4202,18 @@ func (a *app) worksTab(c *ui.Context, sh *sheet, panelW float32) {
 			a.moreFeed(sh, sheetTabAuthor)
 		}
 	}
+	a.locatePlaying(sh, f, vs, busy, done, msg)
 	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
 		listFoot(c)
 		ui.List(c.Key(sheetTabAuthor), &f.list, end+1, func(row int) {
 			switch row {
 			case 0:
-				a.worksHead(c, sh, f.profile)
+				ui.Column(c).Children(func() {
+					a.worksHead(c, sh, f.profile)
+					if f.startCursor > 0 {
+						a.worksNewerBar(c, sh, f)
+					}
+				})
 			case end:
 				ui.Column(c).Padding(0, 0, listFade, 0).Children(func() {
 					a.feedFoot(c, sh, sheetTabAuthor, len(vs), busy, done, msg)
@@ -4153,7 +4227,144 @@ func (a *app) worksTab(c *ui.Context, sh *sheet, panelW float32) {
 				})
 			}
 		}).Grow(1)
+		a.worksPlayingPill(c, sh, f, vs)
 	})
+}
+
+// worksPlayingPill floats 正在播放 over TA的作品, newest first as Douyin's
+// app lists an author's videos, while the video playing is not in sight:
+// scrolled away, or further down than the pages loaded. A press brings the
+// grid to it (locatePlaying), loading the pages before it first.
+func (a *app) worksPlayingPill(c *ui.Context, sh *sheet, f *sheetFeed, vs []dy.Video) {
+	if sh.v.ID == "" || sh.v.Live != nil || f.recenter > 0 || len(vs) == 0 {
+		return
+	}
+	first, last := f.list.Visible()
+	if last < first {
+		return // not laid out yet
+	}
+	if at := workIndex(vs, sh.v.ID); at >= 0 {
+		if row := 1 + at/3; row >= first && row <= last {
+			return
+		}
+	}
+	label := "正在播放"
+	ui.Row(c).Absolute().Left(0).Right(0).Bottom(18).ZIndex(2).Justify(ui.Center).PassThrough().Children(func() {
+		b := ui.ButtonBase(c.Key("works-playing")).Height(30).PaddingX(16).Radius(15).AlignItems(ui.Center).
+			Background(white).Shadow(0, 6, 18, -6, ui.RGBA(0, 0, 0, 0.5)).
+			FocusRing(false).Cursor(ui.CursorPointer).Label(tl(label))
+		b.Children(func() {
+			ui.Text(c, tl(label)).FontSize(13).FontWeight(600).TextColor(ui.Hex("#161823")).SingleLine()
+		})
+		if b.Clicked() && !f.seeking {
+			f.seeking, f.seekPages = true, 0
+		}
+	})
+}
+
+// jumpWorks makes TA的作品 begin at the video playing, on Douyin, where one
+// page asked from its publish time reaches it (PostsFrom): paging down to
+// it from the newest took 15 s for one 324 videos back (17 pages). The grid
+// then goes on to older videos as it scrolls; worksNewerBar, atop it, goes
+// back to the newest. Not found, the grid stays as it was, and a page
+// playing it keeps it.
+func (a *app) jumpWorks(sh *sheet, f *sheetFeed) {
+	id := sh.v.ID
+	start := sh.v.Created.UnixMilli() + 1000 // the cursor is exclusive: the video itself comes first
+	next := a.feedPager(sh, sheetTabAuthor, start)
+	f.busy = true
+	go func() {
+		vs, err := next()
+		a.post(func() {
+			f.busy, f.seeking, f.seekPages = false, false, 0
+			switch {
+			case err != nil:
+				a.toast = err.Error()
+				return
+			case workIndex(vs, id) < 0:
+				a.toast = "TA的作品里没找到正在播放的视频"
+				return
+			}
+			// A page playing the old list keeps it and its own pager.
+			f.page, f.items, f.next, f.done, f.msg = nil, vs, next, false, ""
+			f.startCursor, f.recenter = start, 0
+			f.list.ScrollTo(0, ui.Start)
+		})
+	}()
+}
+
+// worksNewerBar, atop TA的作品 begun at the video playing (jumpWorks), goes
+// back to the author's newest videos.
+func (a *app) worksNewerBar(c *ui.Context, sh *sheet, f *sheetFeed) {
+	ui.Row(c).Padding(0, 12, 8, 12).Children(func() {
+		b := ui.ButtonBase(c.Key("works-newer")).Grow(1).Height(30).Radius(8).AlignItems(ui.Center).Justify(ui.Center).
+			Background(pal.press).FocusRing(false).Cursor(ui.CursorPointer).Label(tl("↑ 回到最新作品"))
+		b.Children(func() {
+			ui.Text(c, tl("↑ 回到最新作品")).FontSize(12.5).FontWeight(600).TextColor(pal.faint).SingleLine()
+		})
+		if b.Clicked() && !f.busy {
+			f.page, f.items, f.next, f.done, f.msg, f.startCursor = nil, nil, nil, false, "", 0
+			f.list.ScrollTo(0, ui.Start)
+			a.moreFeed(sh, sheetTabAuthor)
+		}
+	})
+}
+
+// workIndex is where the video id is in vs, or -1.
+func workIndex(vs []dy.Video, id string) int {
+	for i, v := range vs {
+		if v.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// worksSeekPages caps how many pages 正在播放 fetches looking for the video
+// playing: a page is about 18, so some 500 videos back.
+const worksSeekPages = 30
+
+// locatePlaying, once 正在播放 is pressed, brings TA的作品 to the video
+// playing, centred. Loaded already, it scrolls to it; on Douyin it is
+// otherwise reached in one page (jumpWorks), newer than where a jump began
+// as well, as the next episode of a series is; on TikTok, whose cursor is
+// not a time, the pages before it are fetched one after another until it
+// shows up. Found on the page just loaded, its row is near the grid's end, which
+// a list cannot centre, so it is centred again with the next page. It gives
+// up at the end of the author's videos, on an error, or after
+// worksSeekPages, and says so.
+func (a *app) locatePlaying(sh *sheet, f *sheetFeed, vs []dy.Video, busy, done bool, msg string) {
+	if f.recenter > 0 && !busy && (3*f.recenter+3 < len(vs) || done) {
+		f.list.ScrollTo(f.recenter, ui.Center)
+		f.recenter = 0
+	}
+	if !f.seeking {
+		return
+	}
+	if at := workIndex(vs, sh.v.ID); at >= 0 {
+		row := 1 + at/3 // row 0 is the author (worksHead)
+		f.list.ScrollTo(row, ui.Center)
+		if at+6 >= len(vs) && !done {
+			f.recenter = row
+			a.moreFeed(sh, sheetTabAuthor)
+		}
+		f.seeking, f.seekPages = false, 0
+		return
+	}
+	if busy || f.busy { // f.busy: a jump on its way, while a page plays the grid
+		return
+	}
+	if !a.isTikTok() && a.c != nil && !sh.v.Created.IsZero() {
+		a.jumpWorks(sh, f)
+		return
+	}
+	if done || msg != "" || f.seekPages >= worksSeekPages {
+		f.seeking, f.seekPages = false, 0
+		a.toast = "TA的作品里没找到正在播放的视频"
+		return
+	}
+	f.seekPages++
+	a.moreFeed(sh, sheetTabAuthor)
 }
 
 // worksHead is the author atop TA的作品: their picture and name, a press

@@ -2,12 +2,14 @@ package media
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"math/bits"
 	"net/http"
@@ -183,6 +185,8 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 	if vErr != nil {
 		return nil, fmt.Errorf("media: load DASH video index: %w", vErr)
 	}
+	// An unmarked (no colr) track plays as SDR, so it is logged as one.
+	log.Printf("dash: video %s %dx%d transfer=%s", vState.track.Codecs, vState.track.Width, vState.track.Height, cmp.Or(vState.videoRange, "SDR"))
 	if aErr != nil {
 		// Degrade gracefully if optional audio fails to probe? No: missing audio
 		// on a video is broken UX; surface error so caller can try fallback.
@@ -343,6 +347,7 @@ func (p *dashPlan) initTrack(ctx context.Context, ts *dashTrackState, parseInit 
 		acc += uint64(r.Duration)
 		ts.cumDur[i+1] = acc
 	}
+	ts.videoRange = extractInitVideoRange(initBytes)
 	if parseInit {
 		meta, err := ParseInitTrack(initBytes)
 		if err != nil {
@@ -350,7 +355,6 @@ func (p *dashPlan) initTrack(ctx context.Context, ts *dashTrackState, parseInit 
 		}
 		ts.meta = meta
 	} else {
-		ts.videoRange = extractInitVideoRange(initBytes)
 		ts.audioChannels = extractInitAudioChannels(initBytes)
 		ts.hlsCodec = hlsCodec(ts.track.Codecs, initBytes)
 	}

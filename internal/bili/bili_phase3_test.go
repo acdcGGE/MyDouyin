@@ -79,7 +79,7 @@ func TestDynamicHistoryFavWatchLaterAndSpace(t *testing.T) {
 
 	// Sign in and verify Dynamic, History, FavResources, WatchLater, SpaceVideos, SearchUsers.
 	c.SetSession(Session{SESSDATA: "S1", BiliJCT: "J1", Account: Account{MID: 77}})
-	dyn, err := c.DynamicVideos(ctx, "")
+	dyn, err := c.DynamicVideos(ctx, DynamicQuery{})
 	if err != nil || len(dyn.Items) != 1 || dyn.Items[0].Stat.View != 152000 || !dyn.HasMore || dyn.NextOffset != "off_2" {
 		t.Fatalf("DynamicVideos: %+v err=%v", dyn, err)
 	}
@@ -437,7 +437,7 @@ func TestDynamicStringPubTSAndFlexJSON(t *testing.T) {
 		t.Fatalf("NavAccount VIP nested fallback failed: acc=%+v ok=%v err=%v", acc, ok, err)
 	}
 
-	dyn, err := c.DynamicVideos(context.Background(), "")
+	dyn, err := c.DynamicVideos(context.Background(), DynamicQuery{})
 	if err != nil || len(dyn.Items) != 2 {
 		t.Fatalf("DynamicVideos(string pub_ts): len=%d err=%v", len(dyn.Items), err)
 	}
@@ -544,6 +544,27 @@ func TestPlayURLAutoCapsSDRAndBuildsFallbacks(t *testing.T) {
 	}
 	if pbHDR.Quality != 125 || pbHDR.DASH.Video.Codecs != "hvc1.2.4.L153.90" || len(pbHDR.FallbackDASH) == 0 {
 		t.Fatalf("expected explicit 125 HDR + fallbacks, got qn=%d fb=%d", pbHDR.Quality, len(pbHDR.FallbackDASH))
+	}
+
+	// An SDR-only player (Windows) neither lists HDR nor plays it, even when asked.
+	sdr := New(Config{BaseURL: srv.URL, HTTPClient: srv.Client(), SDROnly: true})
+	sdr.SetSession(Session{SESSDATA: "s", BiliJCT: "j", Account: Account{MID: 77, VIPType: 2}})
+	pbSDR, err := sdr.PGCPlayURL(context.Background(), 733316, 1022370693, 125)
+	if err != nil {
+		t.Fatalf("SDROnly PGCPlayURL(125): %v", err)
+	}
+	if pbSDR.Quality != 120 {
+		t.Fatalf("SDROnly: want 4K 120 in place of HDR, got qn=%d", pbSDR.Quality)
+	}
+	for _, q := range pbSDR.AcceptQualities {
+		if q.QN == 125 {
+			t.Fatalf("SDROnly still offers HDR: %+v", pbSDR.AcceptQualities)
+		}
+	}
+	for _, fb := range pbSDR.FallbackDASH {
+		if fb.Video.ID == 125 {
+			t.Fatalf("SDROnly falls back to HDR: %+v", fb.Video)
+		}
 	}
 }
 

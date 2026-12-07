@@ -8,6 +8,7 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/dy"
+	"douyin/internal/fq"
 	"douyin/internal/hg"
 	"douyin/internal/hub"
 	"douyin/internal/yt"
@@ -29,6 +30,8 @@ func (a *app) hubEnsure(src hub.Source) {
 		a.ensureRR()
 	case hub.TVBox:
 		a.ensureTV()
+	case hub.Fanqie:
+		a.ensureFQ()
 	}
 }
 
@@ -56,6 +59,9 @@ func (a *app) hubProviders() []hub.Provider {
 	}
 	if a.tv != nil && a.tv.svc != nil {
 		ps = append(ps, newTVHubProvider(a.tv))
+	}
+	if a.fq != nil && a.fq.svc != nil {
+		ps = append(ps, fqHubProvider{svc: a.fq.svc})
 	}
 	return ps
 }
@@ -396,4 +402,43 @@ func rrNonEmpty(vals ...string) []string {
 		}
 	}
 	return out
+}
+
+// fqHubProvider serves MyFanqie's built-in novel search. Reading history is
+// recorded into hub.Log directly via fqRecordHubProgress when enabled, so
+// Recent avoids extra work or network requests.
+type fqHubProvider struct {
+	svc *fq.Service
+}
+
+func (p fqHubProvider) Source() hub.Source { return hub.Fanqie }
+
+func (p fqHubProvider) Recent(context.Context) ([]hub.Item, error) { return nil, nil }
+
+func (p fqHubProvider) Search(ctx context.Context, q string) ([]hub.Item, error) {
+	if p.svc == nil {
+		return nil, nil
+	}
+	res, err := p.svc.Search(ctx, q, 0, hubSearchPerSource)
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return nil, nil
+	}
+	out := make([]hub.Item, 0, len(res.Items))
+	for _, b := range res.Items {
+		id := fqHubEncodeID(b.SourceID, b.BookID)
+		if id == "" {
+			continue
+		}
+		out = append(out, hub.Item{
+			Source: hub.Fanqie,
+			ID:     id,
+			Title:  b.Title,
+			Author: b.Author,
+			Cover:  b.CoverURL,
+		})
+	}
+	return out, nil
 }

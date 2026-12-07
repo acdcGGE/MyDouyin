@@ -3,8 +3,8 @@ package dev.margbug.mydouyin.tv.ui
 import java.nio.charset.Charset
 
 /**
- * Remote-friendly search input: each T9 key stands for its letters, and a Chinese title is
- * matched by the pinyin initials of its characters (三体 → "st" → 7 8).
+ * Remote-friendly search input: a T9 key offers its letters and digit to pick from (#305), and a
+ * Chinese title is matched by the pinyin initials of its characters (三体 → "st").
  */
 object T9 {
     val KEYS = linkedMapOf(
@@ -13,7 +13,12 @@ object T9 {
         "7" to "PQRS", "8" to "TUV", "9" to "WXYZ",
         "0" to "",
     )
-    private val DIGIT_OF = KEYS.flatMap { (d, letters) -> letters.lowercase().map { it to d[0] } }.toMap()
+
+    /** What a key's picker offers, its letters then its digit (2 → A B C 2); empty for 0 and 1, typed directly. */
+    fun options(key: String): List<String> {
+        val letters = KEYS[key].orEmpty()
+        return if (letters.isEmpty()) emptyList() else letters.map { it.toString() } + key
+    }
 
     /** GB2312 level-1 characters are ordered by pinyin; these are where each initial starts. */
     private val BOUNDS = intArrayOf(
@@ -39,10 +44,9 @@ object T9 {
 
     fun initials(text: String): String = text.mapNotNull(::initialOf).joinToString("")
 
-    /** True when [digits] appear in a row in the T9 spelling of [text]'s initials. */
-    fun matches(digits: String, text: String): Boolean {
-        if (digits.isEmpty()) return true
-        val spelled = initials(text).map { DIGIT_OF[it] ?: it }.joinToString("")
-        return spelled.contains(digits)
+    /** True when [query] (initials or plain text) appears in [text]'s pinyin initials or in [text] itself. */
+    fun matches(query: String, text: String): Boolean {
+        val q = query.trim().lowercase()
+        return q.isEmpty() || initials(text).contains(q) || text.lowercase().contains(q)
     }
 }

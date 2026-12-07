@@ -83,6 +83,7 @@ type Server struct {
 	codeMiss int
 	nonces   map[string]time.Time
 	streams  map[string]map[chan Event]context.CancelFunc // device id -> its open event streams
+	grants   map[string]map[int]time.Time                 // device id -> loopback port the engine handed it -> expiry
 
 	ln   net.Listener
 	srv  *http.Server
@@ -91,7 +92,7 @@ type Server struct {
 
 // NewServer loads the pairings in cfg.StateDir.
 func NewServer(cfg ServerConfig, h Handlers) *Server {
-	s := &Server{cfg: cfg, h: h, nonces: map[string]time.Time{}, streams: map[string]map[chan Event]context.CancelFunc{}}
+	s := &Server{cfg: cfg, h: h, nonces: map[string]time.Time{}, streams: map[string]map[chan Event]context.CancelFunc{}, grants: map[string]map[int]time.Time{}}
 	if b, err := os.ReadFile(s.statePath()); err == nil {
 		_ = json.Unmarshal(b, &s.state)
 	}
@@ -524,9 +525,10 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// engine forwards a TV's TVBox engine call to the desktop's engine. The
-// tvbox package calls it as plain HTTP, so the device's engine key in the
-// path is its credential.
+// engine forwards a TV's TVBox engine call to the desktop's engine, and
+// under LoopbackSegment relays the desktop loopback URLs the engine handed
+// out. The tvbox package calls it as plain HTTP, so the device's engine key
+// in the path is its credential.
 func (s *Server) engine(w http.ResponseWriter, r *http.Request) {
 	if s.h.EngineURL == nil {
 		http.Error(w, "电脑端没有安卓源引擎", http.StatusNotFound)
@@ -534,16 +536,20 @@ func (s *Server) engine(w http.ResponseWriter, r *http.Request) {
 	}
 	got := r.PathValue("key")
 	s.mu.Lock()
-	ok := false
-	for _, d := range s.state.Devices {
+	device := ""
+	for id, d := range s.state.Devices {
 		key, _ := hex.DecodeString(d.Key)
 		if subtle.ConstantTimeCompare([]byte(engineKey(key)), []byte(got)) == 1 {
-			ok = true
+			device = id
 		}
 	}
 	s.mu.Unlock()
-	if !ok {
+	if device == "" {
 		http.Error(w, errUnpaired.Error(), http.StatusUnauthorized)
+		return
+	}
+	if seg, _, _ := strings.Cut(r.PathValue("rest"), "/"); seg == LoopbackSegment {
+		s.loopback(w, r, device)
 		return
 	}
 	base, err := s.h.EngineURL(r.Context())
@@ -556,13 +562,23 @@ func (s *Server) engine(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
+	if isLoopbackHost(target.Hostname()) {
+		s.grantPort(device, target.Port())
+	}
 	rest := "/" + r.PathValue("rest")
-	rp := &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
-		pr.SetURL(target)
-		pr.Out.URL.Path = strings.TrimRight(target.Path, "/") + rest
-		pr.Out.URL.RawPath = ""
-		pr.Out.Host = target.Host
-	}}
+	rp := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.URL.Path = strings.TrimRight(target.Path, "/") + rest
+			pr.Out.URL.RawPath = ""
+			pr.Out.Host = target.Host
+			pr.Out.Header.Set("Accept-Encoding", "identity")
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			s.grantFrom(device, resp, false)
+			return nil
+		},
+	}
 	rp.ServeHTTP(w, r)
 }
 

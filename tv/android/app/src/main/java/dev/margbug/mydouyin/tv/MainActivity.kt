@@ -107,6 +107,11 @@ class MainActivity : ComponentActivity() {
         vm.onStart()
     }
 
+    override fun onResume() {
+        super.onResume()
+        vm.onResumed()
+    }
+
     override fun onStop() {
         // Free MediaCodec at once: TV SoCs only have one or two hardware decoders.
         vm.onStop()

@@ -415,21 +415,7 @@ func TestLeavingTheAppPausesOrOpensPip(t *testing.T) {
 	a := withRoots(&app{pages: []*page{p}})
 	a.loadSettings(file)
 	tt := newTester(a)
-	a.openSettings(settingsPlay)
-	tt.Frame()
-	page, _ := tt.Find("播完自动下一个")
-	for i := 0; ; i++ {
-		err := tt.Click("切走窗口时选择")
-		if err == nil {
-			break
-		}
-		if i == 20 {
-			t.Fatal(err)
-		}
-		tt.Wheel(page.X, page.Y, 0, 200)
-		tt.Advance(300 * time.Millisecond)
-		tt.Frame()
-	}
+	a.openSettings(settingsLook)
 	tt.Frame()
 	if err := tt.Click("自动暂停"); err != nil {
 		t.Fatalf("自动暂停: %v; %q", err, tt.Texts())

@@ -21,6 +21,7 @@ const (
 var releaseMirrors = []struct{ prefix, repo string }{
 	{"update-", "margbug01/MyDouyin"},
 	{"mydouyin-", "margbug01/MyDouyin"},
+	{"SHA256SUMS", "margbug01/MyDouyin"}, // the TV's update check (#304)
 	{"tvbox-engine", "margbug01/xiugou-tv"},
 }
 

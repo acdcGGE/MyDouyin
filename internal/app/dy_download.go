@@ -29,9 +29,10 @@ const (
 )
 
 type dyDownloadJob struct {
-	Platform  string // platformDouyin or platformTikTok: whose client fetches it
-	ID        string
-	Author    string
+	Platform  string // platformDouyin, platformTikTok or platformHongguo: whose client fetches it
+	ID        string // the post's, or the 红果 episode's
+	Series    string // a 红果 episode's series (hg_download.go)
+	Author    string // the author, or the 红果 series' title
 	Title     string
 	Album     bool
 	Dst       string // the file, or a 图文 post's folder
@@ -44,6 +45,9 @@ type dyDownloadJob struct {
 	status string
 	batch  bool // 下载全部's, saved one after another
 	queued bool // a batch's, waiting its turn
+
+	quality string // a 红果 episode's definition, "" for 智能
+	toasts  bool   // a 红果 episode saved alone, whose toasts tell how it goes
 }
 
 type dyDownloads struct {
@@ -90,7 +94,7 @@ func (a *app) loadDyDownloads() {
 		return
 	}
 	for _, j := range jobs {
-		if j != nil && j.ID != "" && filepath.IsAbs(j.Dst) && (j.Platform == platformDouyin || j.Platform == platformTikTok) {
+		if j != nil && j.ID != "" && filepath.IsAbs(j.Dst) && (j.Platform == platformDouyin || j.Platform == platformTikTok || j.Platform == platformHongguo) {
 			d.jobs = append(d.jobs, j)
 		}
 	}
@@ -210,6 +214,10 @@ func (a *app) dyClient(platform string) (dyClient, error) {
 // runDownload starts j: the post read again if its page's copy is gone,
 // then its video or pictures saved.
 func (a *app) runDownload(j *dyDownloadJob) {
+	if j.Platform == platformHongguo {
+		a.hgRunDownload(j)
+		return
+	}
 	if j.cancel != nil {
 		return
 	}

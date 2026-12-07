@@ -70,8 +70,10 @@ func (a *app) sideDropOf(m appMode) (sideDrop, string) {
 		return dropBeside, modeTitle(m) + " 放副栏，主栏不变"
 	case sideable(a.mode):
 		return dropSwap, modeTitle(m) + " 放主栏，" + modeTitle(a.mode) + " 移入副栏"
+	case (m == modeDouyin && a.mode == modeTikTok) || (m == modeTikTok && a.mode == modeDouyin):
+		return dropRefuse, "抖音与 TikTok 共用短视频引擎，暂不能同时分屏"
 	}
-	return dropRefuse, "抖音与 TikTok 共用短视频引擎，暂不能同时分屏"
+	return dropRefuse, modeTitle(m) + " 仅支持在主栏使用，暂不能与 " + modeTitle(a.mode) + " 同时分屏"
 }
 
 // dropMode does what sideDropOf says of m, dropped beside the main pane.

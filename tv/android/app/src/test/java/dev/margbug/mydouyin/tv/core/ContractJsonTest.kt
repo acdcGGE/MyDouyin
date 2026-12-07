@@ -128,6 +128,15 @@ class ContractJsonTest {
         assertTrue(health.ok)
         assertEquals("http://192.168.1.100:43212/remote", health.remoteWebUrl)
 
+        val update = fixture("tvUpdate", TvUpdate.serializer())
+        assertTrue(update.newer)
+        assertEquals("0.2.91", update.latest)
+        assertEquals("mydouyin-tv-0.2.91-arm64-v8a.apk", update.asset)
+        val download = fixture("tvDownload", TvDownload.serializer())
+        assertEquals("ready", download.state)
+        assertEquals(18145861L, download.total)
+        assertTrue(download.path.endsWith("/cache/core/update/1/mydouyin-tv-0.2.91-arm64-v8a.apk"))
+
         val suggest = fixture("suggestResponse", SuggestResponse.serializer())
         assertEquals(listOf("三体"), suggest.suggestions)
 

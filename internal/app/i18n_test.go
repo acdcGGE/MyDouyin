@@ -33,18 +33,20 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// chooseLang picks name in 设置's Language select, open or not.
+// chooseLang picks name in 设置 → 外观与窗口's Language segmented control.
 func chooseLang(t *testing.T, tt *ui.Tester, name string) {
 	t.Helper()
-	for _, label := range []string{"Language / 界面语言", name} {
-		if err := tt.Click(label); err != nil {
-			t.Fatalf("%s: %v; %q", label, err, tt.Texts())
-		}
-		tt.Frame()
+	if err := tt.Click(tl("外观与窗口")); err != nil {
+		t.Fatalf("外观与窗口: %v; %q", err, tt.Texts())
 	}
+	tt.Frame()
+	if err := tt.Click(name); err != nil {
+		t.Fatalf("%s: %v; %q", name, err, tt.Texts())
+	}
+	tt.Frame()
 }
 
-// #228: Language atop 设置 turns the whole window English at once, every
+// #228: Language in 外观与窗口 turns the whole window English at once, every
 // settings page with it, is kept in settings.json for the next launch, and
 // turns it back to Chinese the same way.
 func TestEnglishLanguageSetting(t *testing.T) {
@@ -58,19 +60,13 @@ func TestEnglishLanguageSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("Language · 界面语言") || !tt.HasText("简体中文") {
-		t.Fatalf("no Language picker atop 设置: %q", tt.Texts())
-	}
 
 	chooseLang(t, tt, "English")
-	if !tt.HasText("Settings") || !tt.HasText("Autoplay") || tt.HasText("播完自动下一个") {
+	if !tt.HasText("Settings") || !tt.HasText("Appearance") || tt.HasText("外观与窗口") {
 		t.Fatalf("English did not take at once: %q", tt.Texts())
 	}
 	keep := []string{"Language · 界面语言", "Language / 界面语言", "简体中文", "@作者", "作"} // the picker, and the video behind
 	for _, name := range settingsPageNames {
-		if name == "账号" {
-			continue // shown signed in only
-		}
 		if err := tt.Click(tl(name)); err != nil {
 			t.Fatalf("page %s: %v; %q", tl(name), err, tt.Texts())
 		}
@@ -110,7 +106,7 @@ func TestEnglishLanguageSetting(t *testing.T) {
 	tt2.Frame()
 
 	chooseLang(t, tt2, "简体中文")
-	if !tt2.HasText("播完自动下一个") || tt2.HasText("Autoplay") {
+	if !tt2.HasText("外观与窗口") || tt2.HasText("Appearance") {
 		t.Fatalf("Chinese did not come back: %q", tt2.Texts())
 	}
 	flushTestSettings(t, next)
@@ -120,41 +116,24 @@ func TestEnglishLanguageSetting(t *testing.T) {
 }
 
 // In English the choices still do what they do in Chinese, and save the
-// same values: 评论区位置, 字幕大小 and 切走窗口时.
+// same values: 评论区位置 and 切走窗口时.
 func TestEnglishKeepsChoicesWorking(t *testing.T) {
 	setUILang(langEnglish)
 	defer setUILang("")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, settingsOpen: true, settingsWasOpen: true})
 	tt := newTester(a)
 	tt.Frame()
-	body, _ := tt.Find(tl("播完自动下一个"))
-	choose := func(label, option string) {
-		t.Helper()
-		for _, s := range []string{tl(label), tl(option)} {
-			for i := 0; ; i++ { // below the fold, scrolled to
-				err := tt.Click(s)
-				if err == nil {
-					break
-				}
-				if i == 10 {
-					t.Fatalf("%s: %v; %q", s, err, tt.Texts())
-				}
-				tt.Scroll(body.X, body.Y, 0, 150)
-				tt.Frame()
-			}
-			tt.Frame()
-		}
+	tvClickScrolled(t, a, tt, tl("下方"))
+	tt.Frame()
+	if !a.commentsBelow {
+		t.Fatalf("评论区下方 %v", a.commentsBelow)
 	}
-	choose("评论区位置选择", "下方")
-	choose("字幕大小选择", "特大")
-	if !a.commentsBelow || a.subSize != 1.5 {
-		t.Fatalf("评论区下方 %v, 字幕特大 %v", a.commentsBelow, a.subSize)
+	if err := tt.Click(tl("外观与窗口")); err != nil {
+		t.Fatal(err)
 	}
-	choose("字幕大小选择", "标准")
-	if a.subtitleScale() != 1 {
-		t.Fatalf("标准 saved as %v", a.subSize)
-	}
-	choose("切走窗口时选择", "自动暂停")
+	tt.Frame()
+	tvClickScrolled(t, a, tt, tl("自动暂停"))
+	tt.Frame()
 	if a.blurAction != blurPause || a.current().BlurAction != blurPause {
 		t.Fatalf("自动暂停 saved as %q", a.blurAction)
 	}
@@ -302,6 +281,13 @@ func TestEnglishModes(t *testing.T) {
 		a, tt, _ := newRRTestApp(t, &stubRRService{}, nil)
 		a.switchMode(modeRenren)
 		look(t, a, tt, 20)
+	})
+	t.Run("fanqie", func(t *testing.T) {
+		a, tt := newFQTestApp(t, nil)
+		a.switchMode(modeFanqie)
+		look(t, a, tt, 5)
+		a.fqSelectRoot(fqRootRecent)
+		look(t, a, tt, 3)
 	})
 	t.Run("hub", func(t *testing.T) {
 		a := newHubApp(t) // loads settings, Chinese in them

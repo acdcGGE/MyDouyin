@@ -74,22 +74,19 @@ func TestHGHandoffOpensTheEpisodeInMpv(t *testing.T) {
 	mu.Unlock()
 	builtIn.setPos(65 * time.Second)
 
-	// 设置 → 播放, which every long-video player's 外部播放 shares (#201):
+	// 设置 → 通用 holds the unified 外部播放器 and its collapsible 4K 超分 / 插帧 presets (#201):
 	// the first preset (RTX 超分 on Windows, Anime4K elsewhere) fills 启动参数,
-	// which the settings keep. 红果短剧's page no longer has it.
-	a.openSettings(settingsHongguo)
+	// which the settings keep.
+	a.openSettings(settingsGeneral)
 	tt.Frame()
-	if tt.HasText("外部播放器（4K 超分 / 插帧）") {
-		t.Fatal("设置 → 红果短剧 still holds 外部播放器")
+	if !tt.HasText("外部播放器") {
+		t.Fatalf("设置 → 通用 has no 外部播放器: %q", tt.Texts())
 	}
-	a.openSettings(settingsPlay)
-	tt.Frame()
-	tt.Scroll(650, 300, 0, 520) // below 播放's own settings
+	if err := tt.Click("外部播放器高级选项（4K 超分 / 插帧）"); err != nil {
+		t.Fatalf("expand external player advanced: %v; %q", err, tt.Texts())
+	}
 	tt.Frame()
 	shot(t, tt, "ext-settings.png")
-	if !tt.HasText("外部播放器（4K 超分 / 插帧）") {
-		t.Fatalf("设置 → 播放 has no 外部播放器: %q", tt.Texts())
-	}
 	rtx := extPresets(runtime.GOOS)[0]
 	for i := 0; ; i++ { // 外部播放器 sits below 播放's own settings
 		err := tt.Click("填入")

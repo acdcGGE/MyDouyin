@@ -191,7 +191,7 @@ private fun RailItem(
         modifier = Modifier.fillMaxWidth().height(if (isTv) 38.dp else 46.dp).then(touchLabel),
         shape = RoundedCornerShape(12.dp),
         container = if (selected) accent.copy(alpha = 0.22f) else Color.Transparent,
-        focusedContainer = TvColors.surfaceHigh,
+        focusedContainer = if (selected) accent.copy(alpha = 0.4f) else TvColors.focusFill,
     ) {
         Row(Modifier.padding(horizontal = if (isTv) 10.dp else 20.dp).fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {

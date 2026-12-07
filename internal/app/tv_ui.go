@@ -640,7 +640,7 @@ func (a *app) tvDiagBanner(c *ui.Context, t *tvApp) {
 			if !compReady(cs.CompanionStatus()) {
 				a.tvInstallCompanion("")
 			}
-			a.openSettings(settingsTV)
+			a.openTVEngineSettings()
 		}
 		if iconButton(c.Key("tv-diag-close"), iconClose, 12, pal.muted, "不再提示").Clicked() {
 			t.diagDismissed = true
@@ -1485,67 +1485,55 @@ func (a *app) tvRemoteDialog(c *ui.Context, t *tvApp) {
 const tvTMDBKeyURL = "https://www.themoviedb.org/settings/api"
 
 // tvSettings is MyTV's page of 设置, in the cards of rows the other pages
-// use: the sources, playback, 发现's TMDB key, and the Android engine only
-// type 3 sites need.
-func (a *app) tvSettings(c *ui.Context, group func(string, func()), row func(string, string, func())) {
-	t := a.ensureTV()
-	group("", func() {
-		row("片源", fmt.Sprintf("已添加 %d 个订阅 · %d 个网盘", len(t.state.Subscriptions), len(t.state.Libraries)), func() {
+// tvChannelRows renders MyTV's source management & ad-filter rows in 设置 → 频道与账号.
+func (a *app) tvChannelRows(c *ui.Context, row func(string, string, func())) {
+	t := a.tv
+	if t == nil && a.mode == modeTVBox {
+		t = a.ensureTV()
+	}
+	if t == nil {
+		row("MyTV 片源", "管理订阅源与网盘片库", func() {
 			if ui.Button(c.Key("tv-set-subs"), tl("管理片源")).Clicked() {
 				a.settingsOpen = false
+				a.ensureTV()
 				a.tvOpenSubDialog()
 			}
 		})
-	})
-	group("播放", func() {
-		row("去除插播广告", "跳过点播视频里插入的几秒广告，下一集起生效", func() {
-			on := t.state.AdsFiltered()
-			if ui.Switch(c.Key("tv-set-ads"), &on).Label(tl("去除插播广告开关")).Changed() {
-				a.tvToggleFilterAds()
-			}
-		})
-		note := "播放页的「外部播放」用它打开，需要请求头的线路经本机代理转发。装在别处的播放器点「选择程序」指定"
-		if len(t.extPlayers) == 0 {
-			note = "没找到 IINA、mpv、PotPlayer 或 VLC，「外部播放」会改为复制播放地址。装在别处的播放器点「选择程序」指定"
+		return
+	}
+	row("MyTV 片源", fmt.Sprintf("已添加 %d 个订阅 · %d 个网盘", len(t.state.Subscriptions), len(t.state.Libraries)), func() {
+		if ui.Button(c.Key("tv-set-subs"), tl("管理片源")).Clicked() {
+			a.settingsOpen = false
+			a.tvOpenSubDialog()
 		}
-		row("外部播放器", note, func() {
-			if ui.Button(c.Key("tv-set-player-pick"), tl("选择程序")).Clicked() {
-				a.tvPickExternalPlayer()
-			}
-			if len(t.extPlayers) == 0 {
-				if ui.Button(c.Key("tv-set-player-scan"), tl("重新检测")).Clicked() {
-					t.extPlayers = tvbox.DetectExternalPlayers(t.state.CustomPlayerPath)
-					a.toast = onOff(len(t.extPlayers) > 0, fmt.Sprintf("已识别 %d 个外部播放器", len(t.extPlayers)), "暂未检测到支持的外部播放器")
-				}
-				return
-			}
-			label, labels := "自动选择", []string{"自动选择"}
-			for _, p := range t.extPlayers {
-				labels = append(labels, p.Name)
-				if p.ID == t.state.ExternalPlayerID {
-					label = p.Name
-				}
-			}
-			if trSelect(c.Key("tv-set-player"), &label, labels).Width(120).Label(tl("外部播放器")).Changed() {
-				id := ""
-				for _, p := range t.extPlayers {
-					if p.Name == label {
-						id = p.ID
-					}
-				}
-				a.tvSetExternalPlayer(id)
-			}
-		})
-		row("默认使用外部播放器打开", "点播影片选集后直接交给外部播放器，不再先在内置播放器里打开；直播频道不受影响", func() {
-			on := t.state.DefaultExternalPlayer
-			if ui.Switch(c.Key("tv-set-ext-default"), &on).Label(tl("默认使用外部播放器打开开关")).Changed() {
-				a.tvToggleDefaultExternal()
-			}
-		})
 	})
-	group("发现页（可选）", func() { a.tvTMDBSetting(c, t) })
+	row("MyTV 去除插播广告", "跳过点播视频里插入的几秒广告，下一集起生效", func() {
+		on := t.state.AdsFiltered()
+		if ui.Switch(c.Key("tv-set-ads"), &on).Label(tl("去除插播广告开关")).Changed() {
+			a.tvToggleFilterAds()
+		}
+	})
+}
+
+// tvAdvancedSettings renders MyTV's TMDB key & Android engine inside the
+// collapsible 高级 · 红果签名与 MyTV 引擎 panel.
+func (a *app) tvAdvancedSettings(c *ui.Context, rows *int) {
+	t := a.tv
+	if t == nil && a.mode == modeTVBox {
+		t = a.ensureTV()
+	}
+	if t == nil {
+		return
+	}
+	if *rows > 0 {
+		ui.Box(c).Height(1).Margin(0, 16, 0, 16).Background(pal.hairline)
+	}
+	*rows++
+	a.tvTMDBSetting(c, t)
 	if t.companion() != nil {
-		group("安卓源引擎（可选）", func() { a.tvEngineSetting(c, t) })
+		ui.Box(c).Height(1).Margin(0, 16, 0, 16).Background(pal.hairline)
+		*rows++
+		a.tvEngineSetting(c, t)
 	}
 }
 
@@ -1909,7 +1897,7 @@ func (a *app) tvMineView(c *ui.Context, t *tvApp) {
 				a.tvOpenSubDialog()
 			}
 			if a.rrPill(c, "tv-mine-prefs", "播放与高级设置", false) {
-				a.openSettings(settingsTV)
+				a.openSettings(settingsChannels)
 			}
 		})
 	})
@@ -2113,10 +2101,10 @@ func (a *app) tvSubsPanel(c *ui.Context, t *tvApp) {
 				}, nil)
 				ui.Row(c.Key("tv-subs-prefs")).Gap(8).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
 					ui.Icon(c, iconSettings).Size(14, 14).TextColor(pal.faint)
-					ui.Text(c, tl("去广告、外部播放器、TMDB 和安卓源引擎都在「设置 → MyTV」")).FontSize(12).TextColor(pal.faint).Grow(1).Shrink(1).MinWidth(0)
+					ui.Text(c, tl("去广告、TMDB 和安卓源引擎都在「设置 → 频道与账号」")).FontSize(12).TextColor(pal.faint).Grow(1).Shrink(1).MinWidth(0)
 					if a.rrPill(c, "tv-subs-open-prefs", "打开设置", false) {
 						t.subDialogOpen = false
-						a.openSettings(settingsTV)
+						a.openSettings(settingsChannels)
 					}
 				})
 			})

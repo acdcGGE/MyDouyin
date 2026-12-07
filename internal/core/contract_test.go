@@ -271,6 +271,21 @@ func contractFixtures() map[string]any {
 			"remoteWebUrl":    "http://192.168.1.100:43212/remote",
 			"companionOnline": false,
 		},
+		"tvUpdate": TVUpdate{
+			Current: "0.2.90",
+			Latest:  "0.2.91",
+			Newer:   true,
+			Notes:   "- 修复九宫格输入",
+			Asset:   "mydouyin-tv-0.2.91-arm64-v8a.apk",
+		},
+		"tvDownload": TVDownload{
+			State: "ready",
+			Asset: "mydouyin-tv-0.2.91-arm64-v8a.apk",
+			Done:  18145861,
+			Total: 18145861,
+			Path:  "/data/user/0/dev.margbug.mydouyin.tv/cache/core/update/1/mydouyin-tv-0.2.91-arm64-v8a.apk",
+			Error: "",
+		},
 		"suggestResponse": map[string]any{
 			"suggestions": []string{"三体"},
 			"hot":         []string{"热门"},

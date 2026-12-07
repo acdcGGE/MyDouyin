@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.Glow
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
@@ -95,7 +96,7 @@ class PivotSpec(private val fraction: Float) : BringIntoViewSpec {
     }
 }
 
-/** The standard focusable TV surface: 1.06x scale, 2.5dp accent border and a soft accent glow. */
+/** The standard focusable TV surface: focused, it scales 1.06x, lightens and wears the white focus ring with a soft glow. */
 @Composable
 fun TvSurface(
     onClick: () -> Unit,
@@ -103,7 +104,7 @@ fun TvSurface(
     onLongClick: (() -> Unit)? = null,
     shape: RoundedCornerShape = RoundedCornerShape(10.dp),
     container: Color = TvColors.surface,
-    focusedContainer: Color = TvColors.surfaceHigh,
+    focusedContainer: Color = TvColors.focusFill,
     onFocus: ((Boolean) -> Unit)? = null,
     onPointerClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
@@ -142,9 +143,9 @@ fun TvSurface(
         scale = ClickableSurfaceDefaults.scale(focusedScale = TvDims.FOCUS_SCALE),
         border = ClickableSurfaceDefaults.border(
             border = if (hovered) Border(BorderStroke(2.dp, accent.copy(alpha = 0.75f)), shape = shape) else Border.None,
-            focusedBorder = Border(BorderStroke(TvDims.focusBorder, accent), shape = shape),
+            focusedBorder = Border(BorderStroke(TvDims.focusBorder, TvColors.focusRing), inset = TvDims.focusBorder, shape = shape),
         ),
-        glow = ClickableSurfaceDefaults.glow(),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow(TvColors.focusRing.copy(alpha = 0.4f), 10.dp)),
         content = content,
     )
 }
@@ -302,7 +303,7 @@ fun PillButton(
         modifier = modifier,
         shape = RoundedCornerShape(50),
         container = if (selected) accent.copy(alpha = 0.28f) else TvColors.surface,
-        focusedContainer = if (selected) accent.copy(alpha = 0.5f) else TvColors.surfaceHigh,
+        focusedContainer = if (selected) accent.copy(alpha = 0.5f) else TvColors.focusFill,
         onFocus = onFocus,
     ) {
         Text(

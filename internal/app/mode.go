@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/bili"
+	"douyin/internal/fq"
 	"douyin/internal/hg"
 	"douyin/internal/rr"
 	"douyin/internal/tvbox"
@@ -32,6 +33,7 @@ const (
 	modeYouTube
 	modeRenren
 	modeTVBox
+	modeFanqie
 	modeAcfun
 )
 
@@ -49,6 +51,8 @@ func (m appMode) String() string {
 		return "renren"
 	case modeTVBox:
 		return "tvbox"
+	case modeFanqie:
+		return "fanqie"
 	case modeAcfun:
 		return "acfun"
 	}
@@ -69,6 +73,8 @@ func parseAppMode(s string) appMode {
 		return modeRenren
 	case "tvbox", "tv", "mytv":
 		return modeTVBox
+	case "fanqie", "fq", "novel", "myfanqie":
+		return modeFanqie
 	case "acfun", "a站", "ac":
 		return modeAcfun
 	}
@@ -100,6 +106,8 @@ func modeTitle(m appMode) string {
 		return "MyRenren"
 	case modeTVBox:
 		return "MyTV"
+	case modeFanqie:
+		return "MyFanqie"
 	case modeAcfun:
 		return "MyAcFun"
 	}
@@ -120,6 +128,8 @@ func modeLogo(m appMode) *ui.Bitmap {
 		return renrenLogo
 	case modeTVBox:
 		return tvboxLogo
+	case modeFanqie:
+		return fanqieLogo
 	case modeAcfun:
 		return acfunLogo
 	}
@@ -307,6 +317,10 @@ func (a *app) biliConfig() bili.Config {
 	return bili.Config{
 		ProfileDir: a.biliDir(),
 		Direct:     true,
+		// mygo draws Windows video into 8-bit BGRA (mf_windows.go), so an HDR
+		// tier only tone-maps to a darker SDR picture than 4K; the web player
+		// hides it on SDR screens too.
+		SDROnly: runtime.GOOS == "windows",
 	}
 }
 
@@ -563,6 +577,74 @@ func (a *app) tvClose() {
 	a.tv = nil
 }
 
+func (a *app) fqDir() string {
+	if a.settingsFile == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(a.settingsFile), "fanqie")
+}
+
+func (a *app) fqConfig() fq.Config {
+	cfg := fq.DefaultConfig(a.fqDir())
+	cfg.CacheLimitMB = a.fqCacheLimitMBValue()
+	cfg.Secrets = a.fqNewSecretStore()
+	cfg.Sidecar = fq.SidecarConfig{
+		BaseURL:     strings.TrimSpace(a.fqSidecarURL),
+		AllowRemote: a.fqSidecarAllowRemote,
+		ChapterPath: strings.TrimSpace(a.fqSidecarChapterPath),
+	}
+	return cfg
+}
+
+// ensureFQ lazily creates the MyFanqie state and pure-Go Fanqie novel service
+// on first entry into MyFanqie mode.
+func (a *app) ensureFQ() *fqApp {
+	if a.fq != nil {
+		return a.fq
+	}
+	cfg := a.fqConfig()
+	f := newFQApp(cfg)
+	newSvc := a.newFQService
+	if newSvc == nil {
+		newSvc = fq.NewService
+	}
+	svc, err := newSvc(cfg)
+	if err != nil {
+		f.err = err.Error()
+	} else {
+		f.svc = svc
+		f.initImages(a)
+		f.reloadLocal()
+	}
+	a.fq = f
+	return f
+}
+
+// fqSuspend checkpoints reading progress and releases decoded cover bitmaps
+// when leaving MyFanqie mode, keeping the page stack intact to resume cleanly.
+func (a *app) fqSuspend() {
+	if a.fq != nil {
+		a.fqCloseDialogs()
+		a.fqReaderCheckpoint()
+		a.fq.img.clear()
+	}
+	a.dropPicture(modeFanqie)
+}
+
+// fqClose cleans up MyFanqie resources on window close.
+func (a *app) fqClose() {
+	a.fqSuspend()
+	if a.fq != nil {
+		if a.fq.imgHTTP != nil {
+			a.fq.imgHTTP.CloseIdleConnections()
+		}
+		if a.fq.svc != nil {
+			_ = a.fq.svc.Close()
+		}
+	}
+	a.fq = nil
+}
+
 // switchMode transitions cleanly between MyDouyin, MyHongguo, MyTikTok, MyBili,
 // MyYouTube, and MyRenren, releasing active media from the outgoing mode and
 // lazily initializing the target mode.
@@ -783,6 +865,9 @@ func (a *app) suspendMode(m appMode) {
 		}
 		a.hgSuspend()
 	case modeBili:
+		if m == a.mode { // as 红果's: 小窗 shows the main pane's video (#297)
+			a.setPip(false)
+		}
 		a.biliSuspend()
 	case modeYouTube:
 		a.ytSuspend()
@@ -792,6 +877,8 @@ func (a *app) suspendMode(m appMode) {
 		a.tvSuspend()
 	case modeAcfun:
 		a.acfunSuspend(a.ac)
+	case modeFanqie:
+		a.fqSuspend()
 	}
 }
 
@@ -818,6 +905,9 @@ func (a *app) enterMode(m appMode) {
 	case modeAcfun:
 		a.ensureAcfun()
 		a.acfunEnsureLoaded(a.ac)
+	case modeFanqie:
+		a.ensureFQ()
+		a.fqEnsureActiveLoaded()
 	case modeTikTok:
 		if a.win != nil && (!a.signedIn || a.me.ID == "") {
 			a.startTikTokLogin()
@@ -890,10 +980,11 @@ var modeAbout = [modeCount]struct{ short, sub string }{
 	modeYouTube: {"YouTube", "YouTube · 双语字幕 · 订阅"},
 	modeRenren:  {"人人", "人人视频 · 美剧韩剧 · 弹幕"},
 	modeTVBox:   {"MyTV", "TVBox 订阅 · T4 / CMS · 直播"},
+	modeFanqie:  {"番茄", "番茄小说 · 书架 · 阅读"},
 	modeAcfun:   {"AcFun", "AcFun · 榜单 · 搜索 · 播放"},
 }
 
-// modeKeyName is the window key that switches to m, ⌘1 to ⌘7 in appMode's
+// modeKeyName is the window key that switches to m, ⌘1 to ⌘9 in appMode's
 // order whatever order the lists have.
 func modeKeyName(m appMode) string {
 	return onOff(runtime.GOOS == "darwin", "⌘", "Ctrl+") + strconv.Itoa(int(m)+1)
@@ -1109,19 +1200,34 @@ func (a *app) dockItem(c *ui.Context, m appMode) {
 	}
 }
 
-// modeSettings is 设置 → 模式 (#197): the order the lists have the modes in,
-// the ones they leave out, and whether the left edge brings the dock out.
-func (a *app) modeSettings(c *ui.Context, group func(string, func()), row func(string, string, func())) {
-	group("顺序和显示", func() {
+// modeSettings is 设置 → 频道与账号's mode ordering, visibility, launch page
+// and edge dock controls (#197).
+func (a *app) modeSettings(c *ui.Context, group func(string, func()), row func(string, string, func()), seg func(string, string, string, []string, func(string))) {
+	group("频道顺序与显示", func() {
 		ms := a.modes.ordered()
 		lastShown := len(a.modes.shown()) == 1
+		moveBtn := func(key string, icon *ui.SVG, label string, disabled bool) bool {
+			b := ui.ButtonBase(c.Key(key)).Size(26, 26).Radius(6).Center().FocusRing(false).
+				Disabled(disabled).Label(tl(label)).Border(1, pal.hairline)
+			if disabled {
+				b.Opacity(0.32)
+			} else if b.Hovered() || b.FocusVisible() {
+				b.Background(pal.press)
+			} else {
+				b.Background(pal.pillBg)
+			}
+			b.Children(func() {
+				ui.Icon(c, icon).Size(13, 13).TextColor(onOff(b.Hovered() && !disabled, pal.strong, pal.muted))
+			})
+			return !disabled && b.Clicked()
+		}
 		for i, m := range ms {
 			row(modeTitle(m), modeAbout[m].sub, func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					if ui.Button(c.Key("mode-up:"+m.String()), tl("上移")).Disabled(i == 0).Label(tl(modeTitle(m) + " 上移")).Clicked() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					if moveBtn("mode-up:"+m.String(), iconChevronUp, modeTitle(m)+" 上移", i == 0) {
 						a.modes.move(m, -1)
 					}
-					if ui.Button(c.Key("mode-down:"+m.String()), tl("下移")).Disabled(i == len(ms)-1).Label(tl(modeTitle(m) + " 下移")).Clicked() {
+					if moveBtn("mode-down:"+m.String(), iconChevronDown, modeTitle(m)+" 下移", i == len(ms)-1) {
 						a.modes.move(m, 1)
 					}
 					shown := !a.modes.hidden[m]
@@ -1139,25 +1245,23 @@ func (a *app) modeSettings(c *ui.Context, group func(string, func()), row func(s
 			}
 		})
 	})
-	group("左边缘浮窗", func() {
-		row("窗口左边缘呼出模式浮窗", "播放时把鼠标停在窗口最左边，弹出上面显示的模式，点一下直接切过去", func() {
-			on := !a.dockOff
-			if ui.Switch(c.Key("edgeDock"), &on).Label(tl("左边缘模式浮窗开关")).Changed() {
-				a.dockOff = !on
-			}
-		})
-	})
-	group("启动", func() {
-		row("抖音启动页", "打开 MyDouyin 进入抖音时先显示哪一页，下次启动生效", func() {
-			labels, label := make([]string, len(launchPages)), ""
+	group("启动与快捷切换", func() {
+		row("抖音启动页", "进入抖音时优先打开的页面，下次启动生效", func() {
+			labels, cur := make([]string, len(launchPages)), ""
 			for i, l := range launchPages {
 				labels[i] = l.label
 				if l.value == a.launchPage {
-					label = l.label
+					cur = l.label
 				}
 			}
-			if trSelect(c.Key("startPage"), &label, labels).Width(120).Label(tl("抖音启动页选择")).Changed() {
-				a.launchPage = launchPages[slices.Index(labels, label)].value
+			seg("startPage", "抖音启动页选择", cur, labels, func(v string) {
+				a.launchPage = launchPages[slices.Index(labels, v)].value
+			})
+		})
+		row("左边缘呼出频道浮窗", "播放时把鼠标停在窗口最左边，弹出频道列表", func() {
+			on := !a.dockOff
+			if ui.Switch(c.Key("edgeDock"), &on).Label(tl("左边缘模式浮窗开关")).Changed() {
+				a.dockOff = !on
 			}
 		})
 	})

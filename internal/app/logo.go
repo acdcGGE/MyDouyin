@@ -129,3 +129,19 @@ var acfunLogo = func() *ui.Bitmap {
 	}
 	return b
 }()
+
+// fanqie_logo.png is the MyFanqie rounded-square badge at 128 pixels, drawn
+// from resources/fanqie-icon.svg.
+//
+//go:embed fanqie_logo.png
+var fanqieLogoPNG []byte
+
+// fanqieLogo is the MyFanqie mode icon, shown in the top-left brand switcher
+// and brand menu.
+var fanqieLogo = func() *ui.Bitmap {
+	b, err := ui.DecodeBitmap(fanqieLogoPNG)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}()

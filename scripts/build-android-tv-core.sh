@@ -51,6 +51,44 @@ Linux) HOST=linux-x86_64 ;;
 esac
 TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$HOST/bin"
 READELF="$TC/llvm-readelf"
+OBJDUMP="$TC/llvm-objdump"
+
+# Android 8-10 kill 32-bit apps with SIGSYS on any *_time64 syscall: the
+# app seccomp filter follows the Android release, not the kernel. Go
+# picks futex_time64/timer_settime64 on 32-bit Linux when the kernel is
+# 5.1+ (or its version can't be parsed), so a newer kernel under
+# Android 9 crashes on the first futex (#224). Bionic's LP32 time_t is
+# 32-bit, so the classic syscalls are allowed on every Android release.
+# This overlay pins the runtime to them for the armeabi-v7a build.
+write_time32_overlay() {
+	local dir="$1" goroot src
+	goroot="$("$GO" env GOROOT)"
+	src="$goroot/src/runtime/os_linux32.go"
+	[[ -f "$src" ]] || { echo "missing $src" >&2; exit 1; }
+	mkdir -p "$dir"
+	perl -0777 -pe '
+		$n += s/^var use64bitsTimeOn32bits bool$/const use64bitsTimeOn32bits = false/m;
+		$n += s/^func configure64bitsTimeOn32BitsArchitectures\(\) \{\n.*?^\}$/func configure64bitsTimeOn32BitsArchitectures() {}/ms;
+		END { exit($n == 2 ? 0 : 1) }
+	' "$src" >"$dir/os_linux32.go" || {
+		echo "$src no longer matches the time32 overlay; update write_time32_overlay" >&2
+		exit 1
+	}
+	printf '{"Replace":{"%s":"%s"}}\n' "$src" "$dir/os_linux32.go" >"$dir/overlay.json"
+}
+
+# Fail if any `svc #0` is fed a 32-bit *_time64 syscall number (403-423,
+# e.g. 422 futex_time64, 409 timer_settime64) that Android 8-10 kill.
+check_no_time64_syscalls() {
+	local so="$1" bad="" imm
+	while read -r imm; do
+		if ((imm >= 403 && imm <= 423)); then bad+=" $((imm))"; fi
+	done < <("$OBJDUMP" -d --triple=armv7 --no-show-raw-insn "$so" | awk '
+		/\tmovw?\tr7, #/ { sub(/.*r7, #/, ""); sub(/[^0-9a-fx].*/, ""); imm = $0; next }
+		/\tsvc\t#0x0/ && imm != "" { print imm }
+		{ imm = "" }')
+	[[ -z "$bad" ]] || { echo "$so issues *_time64 syscalls:$bad (SIGSYS on Android 8-10)" >&2; exit 1; }
+}
 
 SYMBOLS=(
 	Java_dev_margbug_mydouyin_tv_core_CoreBridge_startCore
@@ -59,19 +97,23 @@ SYMBOLS=(
 )
 
 build() {
-	local abi="$1" goarch cc goarm=""
+	local abi="$1" goarch cc goarm="" overlay=()
+	local dir="$OUT/$abi" so="$OUT/$abi/libmydouyin_core.so"
 	case "$abi" in
 	arm64-v8a) goarch=arm64; cc="$TC/aarch64-linux-android${API}-clang" ;;
-	armeabi-v7a) goarch=arm; goarm=7; cc="$TC/armv7a-linux-androideabi${API}-clang" ;;
+	armeabi-v7a)
+		goarch=arm; goarm=7; cc="$TC/armv7a-linux-androideabi${API}-clang"
+		write_time32_overlay "$dir/go-overlay"
+		overlay=(-overlay "$dir/go-overlay/overlay.json")
+		;;
 	*) echo "unsupported ABI $abi" >&2; exit 2 ;;
 	esac
 	[[ -x "$cc" ]] || { echo "missing $cc" >&2; exit 1; }
-	local dir="$OUT/$abi" so="$OUT/$abi/libmydouyin_core.so"
 	mkdir -p "$dir"
 	echo "==> $abi ($goarch, API $API)"
 	# 16 KB pages: Android 15+ devices load only 16 KB-aligned libraries.
 	CGO_ENABLED=1 GOOS=android GOARCH="$goarch" GOARM="$goarm" CC="$cc" \
-		"$GO" build -trimpath -buildmode=c-shared \
+		"$GO" build -trimpath -buildmode=c-shared ${overlay[@]+"${overlay[@]}"} \
 		-ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
 		-o "$so" ./cmd/tvcore
 	rm -f "$dir/libmydouyin_core.h"
@@ -91,6 +133,7 @@ build() {
 	local align
 	align="$("$READELF" -lW "$so" | awk '$1=="LOAD" {print $NF}' | sort -u)"
 	[[ "$align" == "0x4000" ]] || { echo "$so LOAD alignment $align, want 0x4000" >&2; exit 1; }
+	[[ "$goarch" != arm ]] || check_no_time64_syscalls "$so"
 	echo "    $(du -h "$so" | cut -f1)  $so  (3 JNI symbols, 16 KB aligned)"
 
 	if [[ $COPY == 1 ]]; then

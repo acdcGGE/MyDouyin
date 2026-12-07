@@ -1087,6 +1087,8 @@ func (a *app) topRight(c *ui.Context) {
 			if btn.Clicked() {
 				a.tvOpenSubDialog()
 			}
+		} else if a.mode == modeFanqie && a.fq != nil {
+			a.fqTopRight(c)
 		}
 		if !horizSplit {
 			ui.Box(c.Key("settings-wrap")).Children(func() {

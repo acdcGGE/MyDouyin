@@ -2,7 +2,10 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"net/url"
 	"path"
 	"strconv"
@@ -246,7 +249,7 @@ func (t *tvboxMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest)
 	opts := media.StreamOptions{Headers: res.Headers, Client: t.svc.MediaClient(), FilterAds: t.store.LoadState().AdsFiltered()}
 	u, err := scope.Stream(ctx, src, opts, true)
 	if err != nil {
-		return PlaySession{}, ErrUpstream(fmt.Errorf("视频流打不开：%w", err))
+		return PlaySession{}, t.streamErr(src, err)
 	}
 	v := d.Vod
 	s := PlaySession{
@@ -266,6 +269,31 @@ func (t *tvboxMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest)
 	s.SkipIntroSec, s.SkipOutroSec = rule.IntroSec, rule.OutroSec
 	t.remember(scope, tvboxSession{siteName: site.Name, flag: route.Flag, epName: ep.Name, title: v.Title, cover: v.CoverURL})
 	return s, nil
+}
+
+// streamErr is why src, the stream a site handed out, did not open. A
+// loopback address names a service on the machine whose Android source engine
+// ran the site, such as a netdisk spider's proxy on 6677 (#312): with no
+// engine here nothing serves it, and with a paired desktop's engine the
+// desktop relays it, so its failure is the desktop's.
+func (t *tvboxMode) streamErr(src string, err error) error {
+	port, loopback := tvbox.LoopbackPort(src)
+	engine := t.svc.CompanionStatus().BaseURL
+	_, localEngine := tvbox.LoopbackPort(engine)
+	var dial *net.OpError
+	switch {
+	case !loopback || localEngine:
+		return ErrUpstream(fmt.Errorf("视频流打不开：%w", err))
+	case engine == "":
+		return ErrNeedCompanion("这条线路的视频要由安卓源引擎在本机 127.0.0.1:" + port + " 提供，这台设备上没有安卓源引擎：" +
+			"请在电脑上打开 MyDouyin 的客厅伴侣服务、开启安卓源引擎并与电视配对后再播，或到电脑端观看")
+	case errors.As(err, &dial):
+		return &Error{Status: http.StatusBadGateway, Code: "upstream", Action: ActionRetry,
+			Message: "连不上已配对的电脑：这条线路的视频要经电脑上的安卓源引擎转来，请确认电脑端 MyDouyin 正在运行、和电视在同一局域网后重试"}
+	}
+	return &Error{Status: http.StatusBadGateway, Code: "upstream", Action: ActionRetry,
+		Message: "电脑上的安卓源引擎没有送来这条线路的视频（电脑本机端口 " + port + "）：" +
+			"需要网盘扫码的片源，请先在电脑端 MyDouyin 的 MyTV 里播一次、扫码授权后再回电视重试；电脑端也要升级到 0.2.92 或更新版本"}
 }
 
 // tvboxRouteIndex is the route asked for (route-N, or its flag), else the

@@ -14,8 +14,6 @@ import (
 
 	"douyin/internal/acfun"
 	"douyin/internal/dy"
-	"douyin/internal/hg"
-	"douyin/internal/media/mp4cenc"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -125,123 +123,6 @@ func (a *app) biliDownload(bp *biliPlayer) {
 			} else {
 				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("已存到 下载/" + filepath.Base(dst))})
 			}
-		})
-	}()
-}
-
-// --- 红果短剧 (hg) ---
-
-func (a *app) hgDownload(hp *hgPlayer) {
-	h := a.hg
-	if h == nil || h.svc == nil || hp == nil {
-		return
-	}
-	pb := hp.pb
-	if strings.TrimSpace(pb.AudioURL) != "" {
-		a.toast = "分轨视频需要 ffmpeg 合并音视频轨，暂不支持"
-		return
-	}
-	_, candidates := hg.SelectStream(pb, hp.quality, true)
-	url := ""
-	for _, c := range candidates {
-		if strings.Contains(c, ".m3u8") {
-			continue
-		}
-		url = c
-		break
-	}
-	if url == "" {
-		a.toast = "这个视频是 HLS 直播流，暂不支持直接下载"
-		return
-	}
-	var aesKey []byte
-	if pb.Protected {
-		k, err := hg.DecodeKeyHex(pb.KeyHex)
-		if err != nil {
-			a.toast = "加密视频密钥无效：" + err.Error()
-			return
-		}
-		aesKey = k
-	}
-	dir, err := downloadsDir()
-	if err != nil {
-		a.toast = "下载失败：" + err.Error()
-		return
-	}
-	epNum := fmt.Sprintf("第%d集", hp.epIdx+1)
-	title := hgFirstNonEmpty(hp.series.Title, epNum)
-	dst := filepath.Join(dir, fileName("红果短剧", dy.Video{Author: title, ID: hp.series.ID + "-" + epNum}))
-	id := "hg-save:" + dst
-	label := "下载中…"
-	if aesKey != nil {
-		label = "下载并解密中…"
-	}
-	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl(label), Timeout: -1})
-
-	go func() {
-		// Download to a temp file first (or to a .part next to dst), then
-		// optionally decrypt in-memory before the final rename.
-		tmpDst := dst + ".part"
-		shown := ""
-		err := downloadWithHeaders(h.svc.MediaClient(), nil, url, tmpDst, func(done, total int64) {
-			t := downloadProgress(done, total)
-			if t != shown {
-				shown = t
-				a.post(func() {
-					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl(t), Timeout: -1})
-				})
-			}
-		})
-		if err != nil {
-			os.Remove(tmpDst)
-			a.post(func() {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("下载失败：" + err.Error())})
-			})
-			return
-		}
-		// Optional AES-CTR + moov rebuild for Protected fMP4.
-		if aesKey != nil {
-			a.post(func() {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("解密中…"), Timeout: -1})
-			})
-			raw, rerr := os.ReadFile(tmpDst)
-			if rerr != nil {
-				os.Remove(tmpDst)
-				a.post(func() {
-					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("读取下载文件失败：" + rerr.Error())})
-				})
-				return
-			}
-			plain, derr := mp4cenc.DecryptMP4(raw, aesKey)
-			if derr != nil {
-				os.Remove(tmpDst)
-				a.post(func() {
-					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("解密失败：" + derr.Error())})
-				})
-				return
-			}
-			if werr := os.WriteFile(dst, plain, 0o644); werr != nil {
-				os.Remove(tmpDst)
-				a.post(func() {
-					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("写入失败：" + werr.Error())})
-				})
-				return
-			}
-			os.Remove(tmpDst)
-			a.post(func() {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("已存到 下载/" + filepath.Base(dst))})
-			})
-			return
-		}
-		if rerr := os.Rename(tmpDst, dst); rerr != nil {
-			os.Remove(tmpDst)
-			a.post(func() {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("重命名失败：" + rerr.Error())})
-			})
-			return
-		}
-		a.post(func() {
-			a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("已存到 下载/" + filepath.Base(dst))})
 		})
 	}()
 }

@@ -525,6 +525,21 @@
       "三体"
     ]
   },
+  "tvDownload": {
+    "state": "ready",
+    "asset": "mydouyin-tv-0.2.91-arm64-v8a.apk",
+    "done": 18145861,
+    "total": 18145861,
+    "path": "/data/user/0/dev.margbug.mydouyin.tv/cache/core/update/1/mydouyin-tv-0.2.91-arm64-v8a.apk",
+    "error": ""
+  },
+  "tvUpdate": {
+    "current": "0.2.90",
+    "latest": "0.2.91",
+    "newer": true,
+    "notes": "- 修复九宫格输入",
+    "asset": "mydouyin-tv-0.2.91-arm64-v8a.apk"
+  },
   "tvboxSources": {
     "activeSubId": "sub-1",
     "disks": [],

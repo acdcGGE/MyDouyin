@@ -27,6 +27,9 @@ var (
 	ErrNotSubscription = errors.New("tvbox: no sites found; expected TVBox JSON, a JSON site array, an M3U/TXT playlist, or 名称|接口地址 lines")
 	// ErrRemoteAuth is an OpenList or WebDAV server refusing the login.
 	ErrRemoteAuth = errors.New("tvbox: remote library rejected the credentials")
+	// ErrNeedInteraction is a type-3 spider waiting in vain for the user to
+	// scan a netdisk QR code or verify a page in the engine's dialog.
+	ErrNeedInteraction = errors.New("tvbox: spider needs the user to scan or verify first")
 )
 
 // SiteType identifies the TVBox site protocol type.

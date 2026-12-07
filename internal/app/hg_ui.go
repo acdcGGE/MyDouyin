@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/fq"
 	"douyin/internal/hg"
 )
 
@@ -105,10 +106,13 @@ func (a *app) hgDock(c *ui.Context, h *hgApp, winH float32) {
 		{key: "track", icon: iconDrama, label: "追剧", root: hgRootTrack},
 	}
 
-	dock, look := a.dockFrame(c, "hg-dock", winH, len(items)+1, 1) // 历史 and its divider
+	dock, look := a.dockFrame(c, "hg-dock", winH, len(items)+2, 1) // 历史, 下载列表 and their divider
 	dock.Children(func() {
 		if dockRow(c, "hg-dock:hist", iconHistory, "历史", a.hubUI.open, pal.strong, look, "") {
 			a.openHubHistory()
+		}
+		if dockRow(c, "hg-dock:downloads", iconDownload, "下载列表", a.dl.open, pal.strong, look, "") { // #315
+			a.dl.open = true
 		}
 		ui.Box(c.Key("hg-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 		for _, it := range items {
@@ -981,7 +985,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 				}
 
 				// Primary CTA + Favorite toggle
-				ui.Row(c.Key("hg-detail-actions")).Gap(10).Margin(6, 0, 0, 0).AlignItems(ui.Center).Children(func() {
+				ui.Row(c.Key("hg-detail-actions")).Wrap().Gap(10).Margin(6, 0, 0, 0).AlignItems(ui.Center).Children(func() {
 					if s.IsUpcoming() && len(p.episodes) == 0 {
 						localRes := a.hgLocalReserved(p.seriesID)
 						cloudRes := a.hgCloudReserved(p.seriesID)
@@ -1046,6 +1050,30 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 					})
 					if favBtn.Clicked() {
 						a.hgToggleFavorite(p.series)
+					}
+
+					if rn := s.RelatedNovel; rn != nil && strings.TrimSpace(rn.BookID) != "" {
+						bookID := strings.TrimSpace(rn.BookID)
+						fullTitle := hgFirstNonEmpty(rn.Title, rn.ShortTitle)
+						displayTitle := hgFirstNonEmpty(rn.ShortTitle, rn.Title)
+						openTitle := hgFirstNonEmpty(fullTitle, s.Title)
+						novelBtn := ui.ButtonBase(c.Key("hg-detail-novel")).Height(38).PaddingX(16).Gap(6).Radius(10).
+							AlignItems(ui.Center).FocusRing(false).Label(tl("阅读原著"))
+						if fullTitle != "" {
+							novelBtn.Tooltip(rawStr(fullTitle))
+						}
+						novelBtn.Background(onOff(novelBtn.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
+						novelBtn.Children(func() {
+							ui.Icon(c, fqIconBookOpen).Size(15, 15).TextColor(fanqieAccent)
+							ui.Text(c, tl("阅读原著")).FontSize(13.5).FontWeight(600).TextColor(pal.text).SingleLine()
+							if displayTitle != "" {
+								ui.Text(c, "·").FontSize(12).TextColor(pal.faint).SingleLine()
+								rawText(c, displayTitle).FontSize(12.5).TextColor(pal.muted).SingleLine().MaxWidth(180)
+							}
+						})
+						if novelBtn.Clicked() {
+							a.fqOpenBookByID(fq.BuiltinSourceID, bookID, openTitle, rn.CoverURL)
+						}
 					}
 				})
 			})

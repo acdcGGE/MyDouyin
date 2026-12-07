@@ -51,6 +51,7 @@ type biliGridSpec struct {
 	titleSize   float32
 	avatarSize  float32
 	wide        bool
+	framed      bool // 动态's cards (#280): each in a bordered box, its stats in pills
 }
 
 var (
@@ -241,7 +242,8 @@ func (a *app) biliTopBar(c *ui.Context, b *biliApp) {
 					if !a.commentsBelow {
 						a.biliWatchLayoutToggle(c)
 					}
-					if a.biliImmersiveWatch() && !a.commentsBelow && b.player != nil && !b.player.drawerOpen {
+					// The title stays up here in 沉浸, the side panel open on any tab (#295).
+					if a.biliImmersiveWatch() && !a.commentsBelow && b.player != nil {
 						ui.Text(c, tl(biliFirstNonEmpty(b.player.video.Title, b.player.video.BVID))).FontSize(14).FontWeight(600).
 							TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(260)
 					}
@@ -908,8 +910,13 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 		return
 	}
 	w, _ := a.roomSize(c)
+	w -= l.side
 	inset := biliFeedInset(w)
 	cols, spec := biliGridLayout(w, a.biliGridDensity)
+	spec.framed = l.framed
+	if spec.framed {
+		spec.coverRadius = 6
+	}
 	nCardRows := 0
 	if len(l.items) > 0 {
 		nCardRows = (len(l.items) + cols - 1) / cols
@@ -949,11 +956,13 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 			return
 		}
 		start := row * cols
-		ui.Row(c).Padding(0, inset+barGutter, spec.rowGap, inset).Gap(spec.gap).AlignItems(ui.Start).Children(func() {
+		// A row of framed cards is one height, so their borders line up.
+		ui.Row(c).Padding(0, inset+barGutter, spec.rowGap, inset).Gap(spec.gap).AlignItems(onOff(spec.framed, ui.Stretch, ui.Start)).Children(func() {
 			for j := range cols {
 				idx := start + j
 				if idx < len(l.items) {
-					a.biliVideoCard(c.Key(fmt.Sprintf("%d:%s", idx, l.items[idx].BVID)), b, l.items[idx], spec).Grow(1).Basis(0).MinWidth(0)
+					v := l.items[idx]
+					a.biliVideoCard(c.Key(fmt.Sprintf("%d:%s", idx, biliFirstNonEmpty(v.BVID, v.Link))), b, v, spec).Grow(1).Basis(0).MinWidth(0)
 				} else {
 					ui.Box(c).Grow(1).Basis(0).MinWidth(0)
 				}
@@ -968,9 +977,19 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 func (a *app) biliVideoCard(c *ui.Context, b *biliApp, v bili.Video, spec biliGridSpec) ui.Element {
 	wrap := ui.Column(c).AlignItems(ui.Stretch).Gap(onOff(spec.wide, float32(10), 8))
 	cardHov := wrap.Hovered()
+	if spec.framed {
+		wrap.Padding(10).Radius(8).Background(pal.raised).Border(1, onOff(cardHov, pal.cardHoverBd, pal.cardBorder))
+	}
+	open := func() {
+		if v.Link != "" {
+			c.OpenURL(v.Link)
+		} else {
+			a.biliOpenVideo(v)
+		}
+	}
 	wrap.Children(func() {
 		coverWrap := ui.Box(c.Key("cover")).AspectRatio(16.0 / 9.0).Radius(spec.coverRadius).Clip().Background(pal.well)
-		if cardHov {
+		if cardHov && !spec.framed {
 			coverWrap.Border(1, pal.accent.Alpha(0.32))
 		}
 		coverWrap.Children(func() {
@@ -983,6 +1002,10 @@ func (a *app) biliVideoCard(c *ui.Context, b *biliApp, v bili.Video, spec biliGr
 					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.05)).PassThrough()
 				}
 				statFont := onOff(spec.wide, float32(12), 11.5)
+				if spec.framed {
+					biliCoverPills(c, v, statFont)
+					return
+				}
 				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(28, 10, 8, 10).Gap(10).AlignItems(ui.Center).
 					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.78), 180).PassThrough().Children(func() {
 					ui.Row(c).Gap(4).AlignItems(ui.Center).PassThrough().Children(func() {
@@ -1008,7 +1031,7 @@ func (a *app) biliVideoCard(c *ui.Context, b *biliApp, v bili.Video, spec biliGr
 				})
 			})
 			if coverBtn.Clicked() {
-				a.biliOpenVideo(v)
+				open()
 			}
 
 			// Hover quick action sits as an overlay sibling after coverBtn so clicking
@@ -1040,7 +1063,7 @@ func (a *app) biliVideoCard(c *ui.Context, b *biliApp, v bili.Video, spec biliGr
 			})
 		})
 		if titleBtn.Clicked() {
-			a.biliOpenVideo(v)
+			open()
 		}
 
 		// Two-line UP avatar + author/date/tag footer (clicking jumps to UP Space).
@@ -1082,6 +1105,42 @@ func (a *app) biliVideoCard(c *ui.Context, b *biliApp, v bili.Video, spec biliGr
 		}
 	})
 	return wrap
+}
+
+// biliCoverPills puts a framed card's stats on its cover, each on a dark
+// pill of its own so a bright cover cannot wash it out: plays, bullet
+// comments and likes at the left foot, the duration at the right.
+func biliCoverPills(c *ui.Context, v bili.Video, font float32) {
+	pill := func(children func()) {
+		ui.Row(c).Height(font + 8).PaddingX(6).Gap(3).Radius(4).AlignItems(ui.Center).
+			Background(ui.RGBA(0, 0, 0, 0.6)).PassThrough().Children(children)
+	}
+	ui.Row(c).Absolute().Left(6).Right(6).Bottom(6).Gap(4).AlignItems(ui.Center).PassThrough().Children(func() {
+		if v.Stat.View > 0 {
+			pill(func() {
+				ui.Icon(c, iconPlay).Size(9, 9).TextColor(white)
+				ui.Text(c, tl(biliCount(v.Stat.View))).FontSize(font).FontWeight(500).TextColor(white).SingleLine()
+			})
+		}
+		if v.Stat.Danmaku > 0 {
+			pill(func() {
+				ui.Text(c, tl("弹")).FontSize(font - 1.5).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
+				ui.Text(c, tl(biliCount(v.Stat.Danmaku))).FontSize(font).FontWeight(500).TextColor(white).SingleLine()
+			})
+		}
+		if v.Stat.Like > 0 {
+			pill(func() {
+				ui.Icon(c, iconHeart).Size(10, 10).TextColor(ui.RGBA(255, 255, 255, 0.9))
+				ui.Text(c, tl(biliCount(v.Stat.Like))).FontSize(font).FontWeight(500).TextColor(white).SingleLine()
+			})
+		}
+		ui.Spacer(c)
+		if v.Duration > 0 {
+			pill(func() {
+				ui.Text(c, tl(biliClock(v.Duration))).FontSize(font).FontWeight(600).TextColor(white).SingleLine()
+			})
+		}
+	})
 }
 
 func biliUPBadge(c *ui.Context) {

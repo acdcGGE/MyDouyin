@@ -321,19 +321,22 @@ func TestHGSettingsReconfigureAndReset(t *testing.T) {
 	tt := newTester(a)
 	tt.Frame()
 
-	// Open settings from Hongguo top-right controls.
+	// Open settings from Hongguo top-right controls (opens on 频道与账号).
 	if err := tt.Click("设置"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.settingsOpen || !tt.HasText("绕过系统代理") || !tt.HasText("留空使用内置签名") {
-		t.Fatalf("settings did not open on the Hongguo page: %q", tt.Texts())
+	if !a.settingsOpen || a.settingsPage != settingsChannels {
+		t.Fatalf("settings did not open on 频道与账号: %q", tt.Texts())
+	}
+	tvClickScrolled(t, a, tt, "高级 · 红果签名与 MyTV 引擎")
+	tt.Frame()
+	if !tt.HasText("红果绕过系统代理") || !tt.HasText("留空使用内置签名") {
+		t.Fatalf("Hongguo advanced settings missing: %q", tt.Texts())
 	}
 
 	// Toggling direct switch immediately calls Reconfigure.
-	if err := tt.Click("红果直连开关"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "红果直连开关")
 	tt.Frame()
 	fake.mu.Lock()
 	if len(fake.reconfigs) != 1 || fake.reconfigs[0].Direct {
@@ -359,9 +362,7 @@ func TestHGSettingsReconfigureAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("重置"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "重置")
 	deadline := time.After(2 * time.Second)
 	for a.hgResetBusy {
 		select {
@@ -457,6 +458,8 @@ func TestBrandLogoPerMode(t *testing.T) {
 		{modeBili, biliLogo},
 		{modeYouTube, youtubeLogo},
 		{modeRenren, renrenLogo},
+		{modeTVBox, tvboxLogo},
+		{modeFanqie, fanqieLogo},
 	}
 	seen := make(map[*ui.Bitmap]appMode, len(cases))
 	for _, tc := range cases {
@@ -484,6 +487,8 @@ func TestModeLogosTransparentCorners(t *testing.T) {
 		{"bili_logo.png", biliLogoPNG},
 		{"youtube_logo.png", youtubeLogoPNG},
 		{"renren_logo.png", renrenLogoPNG},
+		{"tvbox_logo.png", tvboxLogoPNG},
+		{"fanqie_logo.png", fanqieLogoPNG},
 	}
 	for _, asset := range assets {
 		img, err := png.Decode(bytes.NewReader(asset.raw))
@@ -522,6 +527,7 @@ func allModesApp(t *testing.T) (*app, *ui.Tester) {
 		newYTService:   func(yt.Config) yt.Service { return &stubYTService{} },
 		newRRService:   func(rr.Config) rr.Service { return &stubRRService{} },
 		newTVService:   func(tvbox.Config) tvbox.Service { return &fakeTVService{} },
+		newFQService:   newOfflineFQService,
 	})
 	tt := newTester(a)
 	tt.Frame()
@@ -557,16 +563,16 @@ func TestModeLayoutSettings(t *testing.T) {
 		t.Fatalf("a first launch saves order %q hidden %q", s.ModeOrder, s.HiddenModes)
 	}
 	a := settingsApp(t, `{"modeOrder":["youtube","douyin","bogus","youtube"],
-		"hiddenModes":["douyin","hongguo","tiktok","bilibili","youtube","renren","tvbox","acfun"]}`)
-	if got, want := a.modes.ordered(), []appMode{modeYouTube, modeDouyin, modeHongguo, modeTikTok, modeBili, modeRenren, modeTVBox, modeAcfun}; !slices.Equal(got, want) {
+		"hiddenModes":["douyin","hongguo","tiktok","bilibili","youtube","renren","tvbox","fanqie","acfun"]}`)
+	if got, want := a.modes.ordered(), []appMode{modeYouTube, modeDouyin, modeHongguo, modeTikTok, modeBili, modeRenren, modeTVBox, modeFanqie, modeAcfun}; !slices.Equal(got, want) {
 		t.Fatalf("order %v, want %v", got, want)
 	}
 	if got := a.modes.shown(); !slices.Equal(got, []appMode{modeYouTube}) {
 		t.Fatalf("with every mode hidden the lists show %v, want the first", got)
 	}
 	s := a.current()
-	if !slices.Equal(s.ModeOrder, []string{"youtube", "douyin", "hongguo", "tiktok", "bilibili", "renren", "tvbox", "acfun"}) ||
-		!slices.Equal(s.HiddenModes, []string{"douyin", "hongguo", "tiktok", "bilibili", "renren", "tvbox", "acfun"}) {
+	if !slices.Equal(s.ModeOrder, []string{"youtube", "douyin", "hongguo", "tiktok", "bilibili", "renren", "tvbox", "fanqie", "acfun"}) ||
+		!slices.Equal(s.HiddenModes, []string{"douyin", "hongguo", "tiktok", "bilibili", "renren", "tvbox", "fanqie", "acfun"}) {
 		t.Fatalf("saved order %q hidden %q", s.ModeOrder, s.HiddenModes)
 	}
 
@@ -599,7 +605,7 @@ func TestModeLayoutSettings(t *testing.T) {
 func TestModeListsFollowLayout(t *testing.T) {
 	a, tt := allModesApp(t)
 	a.modes.move(modeHongguo, -1)
-	for _, m := range []appMode{modeTikTok, modeBili, modeYouTube, modeRenren, modeTVBox, modeAcfun} {
+	for _, m := range []appMode{modeTikTok, modeBili, modeYouTube, modeRenren, modeTVBox, modeFanqie, modeAcfun} {
 		a.modes.hide(m, true)
 	}
 	if err := tt.Click("切换模式"); err != nil {
@@ -630,15 +636,13 @@ func TestModeSettingsPage(t *testing.T) {
 	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	tt := newTester(a)
-	for _, m := range []appMode{modeTikTok, modeBili, modeYouTube, modeRenren, modeTVBox, modeAcfun} {
+	for _, m := range []appMode{modeTikTok, modeBili, modeYouTube, modeRenren, modeTVBox, modeFanqie, modeAcfun} {
 		a.modes.hide(m, true)
 	}
-	a.openSettings(settingsModes)
+	a.openSettings(settingsChannels)
 	tt.Frame()
 	for _, label := range []string{"MyHongguo 上移", "显示 MyHongguo", "显示 MyDouyin"} {
-		if err := tt.Click(label); err != nil {
-			t.Fatalf("%s: %v", label, err)
-		}
+		tvClickScrolled(t, a, tt, label)
 		tt.Frame()
 	}
 	if got := a.modes.ordered()[0]; got != modeHongguo {

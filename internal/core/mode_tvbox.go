@@ -327,6 +327,9 @@ func tvboxErr(err error) error {
 		return err
 	case errors.Is(err, tvbox.ErrUnsupportedType3):
 		return ErrNeedCompanion(tvboxNeedCompanion)
+	case errors.Is(err, tvbox.ErrNeedInteraction):
+		return &Error{Status: http.StatusBadGateway, Code: "upstream", Action: ActionRetry,
+			Message: "片源要先扫码登录网盘或完成网页验证，这台设备上暂时做不了：请在电脑端 MyDouyin 打开 MyTV，二维码会在电脑上弹出，扫码授权后回来重试"}
 	case errors.Is(err, tvbox.ErrNeedWebSniff):
 		return ErrUnsupported("这条线路要网页嗅探才能播放，电视端暂不支持，请换一条线路")
 	case errors.Is(err, tvbox.ErrNoPlayableURL):

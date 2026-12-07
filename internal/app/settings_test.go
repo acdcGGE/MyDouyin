@@ -66,18 +66,18 @@ func TestSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.settingsOpen || !tt.HasText("播完自动下一个") || !tt.HasText("清晰度") || !tt.HasText("抖音的倍速；各模式分别记住，重启后保留，直播除外") {
+	if !a.settingsOpen || !tt.HasText("播完自动连播") || !tt.HasText("跳过直播间") || !tt.HasText("音量均衡") {
 		t.Fatalf("dialog: %q", tt.Texts())
 	}
 	// Each page shows alone, chosen at the side.
-	if err := tt.Click("更新"); err != nil {
+	if err := tt.Click("通用"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("开发版") || !tt.HasText("这个版本不是正式打包的，不能自动更新") || tt.HasText("播完自动下一个") {
-		t.Fatalf("更新 page: %q", tt.Texts())
+	if !tt.HasText("开发版") || !tt.HasText("这个版本不是正式打包的，不能自动更新") || tt.HasText("播完自动连播") {
+		t.Fatalf("通用 page: %q", tt.Texts())
 	}
-	if err := tt.Click("播放"); err != nil {
+	if err := tt.Click("观影"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -85,14 +85,7 @@ func TestSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("倍速选择"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("2x"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	a.setSpeed(a.mode, 2)
 	if a.playSpeed() != 2 || math.Float64frombits(a.speedBits.Load()) != 2 {
 		t.Fatalf("抖音 playback speed: %v", a.playSpeed())
 	}
@@ -180,25 +173,12 @@ func TestSeeThroughMenuAndSlider(t *testing.T) {
 	}
 
 	a.alwaysOnTop = false
-	a.openSettings(settingsPlay)
+	a.openSettings(settingsLook)
 	tt.Frame()
 	if !tt.HasText("透明度") || !tt.HasText("0%") {
-		t.Fatalf("settings 窗口 group: %q", tt.Texts())
+		t.Fatalf("settings 外观与窗口: %q", tt.Texts())
 	}
-	// Under the fold of a short window: scrolled to, as by hand.
-	page, _ := tt.Find("播完自动下一个") // a row of the page, not of the player behind it
-	for i := 0; ; i++ {
-		err := tt.Click("窗口透明度")
-		if err == nil {
-			break
-		}
-		if i == 20 {
-			t.Fatal(err)
-		}
-		tt.Wheel(page.X, page.Y, 0, 200)
-		tt.Advance(300 * time.Millisecond)
-		tt.Frame()
-	}
+	tvClickScrolled(t, a, tt, "窗口透明度")
 	tt.Key(0, ui.KeyEnd)
 	tt.Frame()
 	if a.seeThrough != maxSeeThrough || a.alwaysOnTop || !tt.HasText("70%") {
@@ -248,29 +228,10 @@ func TestSpeedStepSetting(t *testing.T) {
 		t.Fatalf("default step %g", a.playSpeedStep())
 	}
 	a.setSpeed(a.mode, 1.1)
-	a.openSettings(settingsPlay)
+	a.openSettings(settingsWatch)
 	tt := newTester(a)
 	tt.Frame()
-	if !tt.HasText("1.1x") {
-		t.Fatalf("倍速 at 1.1x: %q", tt.Texts())
-	}
-	page, _ := tt.Find("播完自动下一个")
-	for i := 0; ; i++ { // 调速步进 sits below the fold of 播放
-		err := tt.Click("调速步进选择")
-		if err == nil {
-			break
-		}
-		if i == 20 {
-			t.Fatal(err)
-		}
-		tt.Wheel(page.X, page.Y, 0, 200)
-		tt.Advance(300 * time.Millisecond)
-		tt.Frame()
-	}
-	tt.Frame()
-	if err := tt.Click("0.5x"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "0.5x")
 	tt.Frame()
 	flushTestSettings(t, a)
 	next := &app{}
@@ -479,7 +440,7 @@ func TestLoginEntries(t *testing.T) {
 	openAccount := func() {
 		a.settingsOpen = true
 		tt.Frame()
-		if err := tt.Click("账号"); err != nil {
+		if err := tt.Click("频道与账号"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
@@ -529,22 +490,20 @@ func TestSettingsSelectPopupBackgroundOpaque(t *testing.T) {
 			a.orbit.theme = theme
 			tt := newTester(a)
 			tt.Frame()
-			if err := tt.Click("弹幕"); err != nil {
+			if err := tt.Click("频道与账号"); err != nil {
 				t.Fatal(err)
 			}
 			tt.Frame()
-			if err := tt.Click("弹幕描边"); err != nil {
+			if err := tt.Click("TikTok 区域选择"); err != nil {
 				t.Fatal(err)
 			}
 			tt.Frame()
-			if !tt.HasText("45°投影") || !tt.HasText("无") {
+			if !tt.HasText("JP") || !tt.HasText("TW") {
 				t.Fatalf("select popup did not open: %q", tt.Texts())
 			}
-			// Sample the right side of the unselected "无" row inside the popup
-			// panel, where the underlying "不透明度" select box sits behind it.
-			r, ok := tt.Find("无")
+			r, ok := tt.Find("TW")
 			if !ok {
-				t.Fatal("missing 无 option")
+				t.Fatal("missing TW option")
 			}
 			want := paletteFor(theme == "dark", modeDouyin).popover
 			img := tt.Image()
@@ -563,20 +522,15 @@ func TestSettingsSelectPopupBackgroundOpaque(t *testing.T) {
 	}
 }
 
-// In 红果 the account page is 红果's, not the Douyin login behind it.
+// In 红果, 频道与账号 shows 红果账号.
 func TestHongguoSettingsAccount(t *testing.T) {
 	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, c: &dy.Client{}, mode: modeHongguo})
 	tt := newTester(a)
-	a.openSettings(settingsAccount)
+	a.openSettings(settingsChannels)
 	tt.Frame()
 	if !tt.HasText("红果账号") {
-		t.Fatalf("红果 account page: %q", tt.Texts())
-	}
-	for _, s := range []string{"抖音账号", "TikTok 账号"} {
-		if tt.HasText(s) {
-			t.Fatalf("红果 account page shows %s: %q", s, tt.Texts())
-		}
+		t.Fatalf("红果 channels page: %q", tt.Texts())
 	}
 }
 
@@ -599,13 +553,12 @@ func TestDockLabelsSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	body, _ := tt.Find("播完自动下一个")
-	for i := 0; tt.Click("侧栏显示文字开关") != nil; i++ { // in 窗口, below the fold
-		if i == 10 {
-			t.Fatalf("settings missing 侧栏显示文字: %q", tt.Texts())
-		}
-		tt.Scroll(body.X, body.Y, 0, 200)
-		tt.Frame()
+	if err := tt.Click("外观与窗口"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("侧栏显示文字开关"); err != nil {
+		t.Fatalf("settings missing 侧栏显示文字: %v; %q", err, tt.Texts())
 	}
 	a.settingsOpen = false
 	tt.Move(600, 400)
@@ -640,23 +593,21 @@ func TestLaunchPageSetting(t *testing.T) {
 	}
 
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, settingsFile: file})
-	a.openSettings(settingsModes)
+	a.openSettings(settingsChannels)
 	tt := newTester(a)
 	tt.Frame()
-	body, _ := tt.Find("顺序和显示")
-	for _, s := range []string{"抖音启动页选择", "精选"} {
-		for i := 0; ; i++ { // under the modes, scrolled to
-			err := tt.Click(s)
-			if err == nil {
-				break
-			}
-			if i == 10 {
-				t.Fatalf("%s: %v; %q", s, err, tt.Texts())
-			}
-			tt.Scroll(body.X, body.Y, 0, 150)
-			tt.Frame()
-		}
-		tt.Frame()
+	tvClickScrolled(t, a, tt, "抖音启动页")
+	tt.Scroll(550, 200, 0, 120)
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	r, ok := tt.Find("抖音启动页选择")
+	if !ok {
+		t.Fatalf("missing 抖音启动页选择: %q", tt.Texts())
+	}
+	tt.ClickAt(r.X+r.W*0.56, r.Y+r.H/2)
+	tt.Frame()
+	if a.launchPage != "picks" {
+		t.Fatalf("launchPage = %q after clicking 精选 (rect=%+v)", a.launchPage, r)
 	}
 	flushTestSettings(t, a)
 	next := withRoots(&app{pages: []*page{stub("推荐", 1)}})

@@ -90,13 +90,16 @@ func (a *app) defaultSplitSide() appMode {
 			return m
 		}
 	}
-	for _, m := range []appMode{modeHongguo, modeBili, modeYouTube, modeRenren, modeTVBox} {
+	for _, m := range sideModes {
 		if m != a.mode {
 			return m
 		}
 	}
 	return modeNone
 }
+
+// sideModes are the modes the side pane can play, in the mode menu's order.
+var sideModes = []appMode{modeHongguo, modeBili, modeYouTube, modeRenren, modeTVBox}
 
 // sideable reports whether m can play in the side pane.
 func sideable(m appMode) bool {
@@ -589,10 +592,7 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 			ui.Box(c).Height(1).Background(pal.hairline)
 		}
 		ui.Row(c.Key("split-side-bar")).Height(44).PaddingX(10).Gap(4).AlignItems(ui.Center).Background(pal.raised).Children(func() {
-			if side != modeNone {
-				ui.Image(c, modeLogo(side)).Size(20, 20)
-				ui.Text(c, tl(modeTitle(side))).FontSize(13).FontWeight(700).TextColor(pal.strong).SingleLine().Margin(0, 4)
-			}
+			a.sideModeSwitcher(c)
 			ui.Text(c, tl(sp.title)).FontSize(12.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if side != modeNone {
 				if button(iconSearch, "副栏搜索") {
@@ -621,7 +621,7 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 			surface.background(c, stageBg)
 			switch {
 			case picking:
-				a.sidePicker(c, playing)
+				a.sidePicker(c, playing, sideW)
 				return
 			case playing && sp.vp != nil:
 				surface.video(c, sp.vp, a.split.sideCover, ui.Element{}, 0).Fill().Fit(onOff(a.split.sideCover, ui.Cover, ui.Contain))
@@ -681,6 +681,8 @@ func (a *app) sideEmpty(c *ui.Context, sp sidePlay, playing bool) {
 				a.splitPin()
 			}
 		}
-		ui.Row(c).Gap(8).Wrap().Justify(ui.Center).Children(func() { a.sideModeButtons(c) })
+		if ui.Button(c.Key("split-side-choose"), tl("选择副栏模式")).Clicked() {
+			a.split.menu = sideMenuMode
+		}
 	})
 }

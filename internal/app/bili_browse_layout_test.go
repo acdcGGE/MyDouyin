@@ -194,3 +194,92 @@ func TestBiliCardDisplaysLikeCountTagAndHoverWatchLater(t *testing.T) {
 		t.Fatalf("clicking hover 稍后再看 unexpectedly opened the video player")
 	}
 }
+
+// 关注动态 (#280): a panel of followed UPs beside the cards filters to one
+// of them, 综合 / 视频 pick what the feed holds, and a picture post opens
+// its page rather than the player.
+func TestBiliDynamicUpPanelAndKindTabs(t *testing.T) {
+	t.Parallel()
+	var (
+		mu   sync.Mutex
+		last bili.DynamicQuery
+	)
+	svc := &stubBiliService{
+		loggedIn: true,
+		account:  bili.Account{MID: 1, Name: "测试号"},
+		dynamicFn: func(_ context.Context, q bili.DynamicQuery) (bili.DynamicPage, error) {
+			mu.Lock()
+			last = q
+			mu.Unlock()
+			video := bili.Video{BVID: "BV1dynall001", CID: 1, Title: "全站新片", Duration: 90 * time.Second,
+				Owner: bili.Author{MID: 2, Name: "作者甲"}, Stat: bili.Stat{View: 152000, Danmaku: 1200}}
+			switch {
+			case q.MID == 99:
+				video = bili.Video{BVID: "BV1dynup0001", CID: 2, Title: "飓风新片", Owner: bili.Author{MID: 99, Name: "作者乙"}}
+			case q.All:
+				return bili.DynamicPage{Items: []bili.Video{video, {Title: "开箱图文", TName: "图文", Link: "https://t.bilibili.com/42", Owner: bili.Author{MID: 2, Name: "作者甲"}}}}, nil
+			}
+			return bili.DynamicPage{Items: []bili.Video{video}}, nil
+		},
+		dynamicUpsFn: func(context.Context) ([]bili.DynamicUp, error) {
+			return []bili.DynamicUp{{Author: bili.Author{MID: 99, Name: "影视飓风"}, Updated: true}}, nil
+		},
+	}
+	query := func() bili.DynamicQuery {
+		mu.Lock()
+		defer mu.Unlock()
+		return last
+	}
+	a, tt, _ := newBiliTestApp(t, svc)
+	tt.SetSize(1920, 960)
+	a.switchMode(modeBili)
+	a.biliSelectRoot(biliRootDynamic)
+	waitUntil(t, a, tt, "videos and UPs loaded", func() bool { return tt.HasText("全站新片") && tt.HasText("影视飓风") })
+	for _, want := range []string{"15.2万", "1200", "01:30", "全部动态", "综合", "视频"} {
+		if !tt.HasText(want) {
+			t.Fatalf("动态 is missing %q in %q", want, tt.Texts())
+		}
+	}
+	panel, _ := tt.Access("全部动态")
+	card, _ := tt.Access("全站新片")
+	if card.Bounds.X < panel.Bounds.X+panel.Bounds.W {
+		t.Fatalf("the cards overlap the UP panel: panel %+v, card %+v", panel.Bounds, card.Bounds)
+	}
+
+	if err := tt.Click("综合"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "综合 loaded", func() bool { return tt.HasText("开箱图文") })
+	if q := query(); !q.All || q.MID != 0 {
+		t.Fatalf("综合 asked %+v", q)
+	}
+	if err := tt.Click("开箱图文"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if u := tt.OpenedURLs(); len(u) != 1 || u[0] != "https://t.bilibili.com/42" || a.bili.player != nil {
+		t.Fatalf("the picture post opened %v, player %v", u, a.bili.player != nil)
+	}
+
+	if err := tt.Click("影视飓风"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "one UP's posts", func() bool { return tt.HasText("飓风新片") && !tt.HasText("全站新片") })
+	if q := query(); !q.All || q.MID != 99 {
+		t.Fatalf("the UP's 综合 asked %+v", q)
+	}
+	if err := tt.Click("全部动态"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "every UP again", func() bool { return tt.HasText("全站新片") })
+	if q := query(); q.MID != 0 {
+		t.Fatalf("全部动态 asked %+v", q)
+	}
+
+	// Too narrow for a panel beside the cards: the tabs alone.
+	tt.SetSize(900, 800)
+	tt.Frame()
+	if tt.HasText("全部动态") || !tt.HasText("全站新片") {
+		t.Fatalf("narrow 动态: %q", tt.Texts())
+	}
+}

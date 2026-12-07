@@ -162,6 +162,53 @@ func TestWebDAVJianguoyunRootBacksUpIntoAFolder(t *testing.T) {
 	}
 }
 
+// Each device can back up into its own folder under the address, typed
+// loosely; the levels missing are made one by one (#292).
+func TestWebDAVBackupIntoACustomFolder(t *testing.T) {
+	t.Parallel()
+	dav := &fakeDAV{dirs: map[string]bool{"/dav/": true}, files: map[string][]byte{}}
+	srv := httptest.NewServer(jianguoyunRoot(dav))
+	defer srv.Close()
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	client := &http.Client{Transport: tr}
+	cfg := webdavConfig{URL: "http://dav.jianguoyun.com/dav/", User: "me", Password: "dav-pass"}
+	for dir, want := range map[string]string{
+		` /mydouyin//home/ `: "/dav/mydouyin/home/",
+		`mydouyin\win64`:     "/dav/mydouyin/win64/",
+		"./小米 平板":            "/dav/小米 平板/",
+	} {
+		cfg.Dir = dir
+		d := davClient{cfg: cfg, http: client}
+		data := []byte(`{"settings":{"dir":"` + want + `"}}`)
+		if err := d.upload(t.Context(), data); err != nil {
+			t.Fatalf("上传到 %q: %v", dir, err)
+		}
+		got, err := d.download(t.Context())
+		if err != nil || string(got) != string(data) {
+			t.Fatalf("从 %q 恢复: %q, %v", dir, got, err)
+		}
+		dav.mu.Lock()
+		_, ok := dav.files[want+webdavBackupName]
+		dav.mu.Unlock()
+		if !ok {
+			t.Fatalf("%q did not back up into %s: %v", dir, want, slices.Collect(maps.Keys(dav.files)))
+		}
+	}
+	dav.mu.Lock()
+	defer dav.mu.Unlock()
+	if !slices.Contains(dav.methods, "MKCOL /dav/mydouyin/") || !dav.dirs["/dav/mydouyin/home/"] || dav.dirs["/dav/MyDouyin/"] {
+		t.Fatalf("folders made: %v", dav.methods)
+	}
+
+	cfg.Dir = "mydouyin/../../etc"
+	if err := (davClient{cfg: cfg, http: client}).upload(t.Context(), []byte("{}")); err == nil || !strings.Contains(err.Error(), "..") {
+		t.Fatalf("a folder climbing out of the address: %v", err)
+	}
+}
+
 // 测试连接 writes, so a folder that takes no file fails the test, not the
 // upload after it.
 func TestWebDAVConnectionTestFindsAReadOnlyFolder(t *testing.T) {

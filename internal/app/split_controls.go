@@ -45,6 +45,7 @@ const (
 	sideMenuQuality
 	sideMenuEpisodes
 	sideMenuVolume
+	sideMenuMode // the mode beside, from the bar's name at its top left
 )
 
 // toggleSideMenu opens k, closing the one open, or closes k.

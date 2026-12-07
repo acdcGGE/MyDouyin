@@ -328,10 +328,14 @@ private fun AccountModal(vm: AppViewModel) {
 @Composable
 private fun PhoneRemoteModal(vm: AppViewModel) {
     ModalFrame("手机扫码助手", vm::closeModal) {
-        if (vm.remoteWebUrl.isEmpty()) {
-            Text("内核没有开启局域网助手", color = TvColors.textDim)
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
+        when {
+            vm.remoteWebUrl.isEmpty() -> Text("内核没有开启局域网助手", color = TvColors.textDim)
+            !phoneCanReach(vm.remoteWebUrl) -> Text(
+                "电视还没有局域网地址，手机扫码会连不上。请确认电视已连上 Wi-Fi 或网线，再点「重新获取地址」。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TvColors.danger,
+            )
+            else -> Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
                 QrCode(vm.remoteWebUrl, 200.dp)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("用手机相机扫码（同一 Wi-Fi），无需装 App：", style = MaterialTheme.typography.bodyMedium, color = TvColors.text)
@@ -339,9 +343,15 @@ private fun PhoneRemoteModal(vm: AppViewModel) {
                         Text("· $it", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
                     }
                     Text(vm.remoteWebUrl, style = MaterialTheme.typography.labelSmall, color = TvColors.textFaint)
+                    Text(
+                        "扫码成功后电视会提示「手机已连接扫码助手」。打不开时：手机和电视要连同一个 Wi-Fi（不要用访客网络），手机先关掉代理/VPN。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TvColors.textDim,
+                    )
                 }
             }
         }
+        if (vm.remoteWebUrl.isNotEmpty()) PillButton("重新获取地址", vm::refreshRemoteUrl)
     }
 }
 

@@ -496,6 +496,28 @@ data class Health(
     val companionOnline: Boolean = false,
 )
 
+/** `GET /api/v1/update`: the newest release and the APK that upgrades this install in place (#304). */
+@Serializable
+data class TvUpdate(
+    val current: String = "",
+    val latest: String = "",
+    val newer: Boolean = false,
+    val notes: String = "",
+    /** Empty when the release has no APK this box runs. */
+    val asset: String = "",
+)
+
+/** `/api/v1/update/download`: [state] is "", "downloading", "ready" (the APK at [path] matched its SHA-256) or "failed". */
+@Serializable
+data class TvDownload(
+    val state: String = "",
+    val asset: String = "",
+    val done: Long = 0,
+    val total: Long = 0,
+    val path: String = "",
+    val error: String = "",
+)
+
 @Serializable
 data class CompanionPeer(
     val id: String = "",

@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -208,5 +210,111 @@ func TestTVBoxSubscriptionToPlayback(t *testing.T) {
 	api.do("POST", "/api/v1/play", PlayRequest{Source: ModeTVBox, ID: live.Groups[0].Channels[0].ID}, &ls)
 	if !ls.IsLive || ls.StreamType != "hls" || ls.Title != "CCTV-1" {
 		t.Fatalf("live session %+v", ls)
+	}
+}
+
+// A site whose film plays from a loopback address, as a netdisk spider's
+// proxy on 6677 does (#312), fails in words of where that address lives:
+// with no Android source engine the TV asks for the desktop; with a paired
+// desktop the failure is the desktop's.
+func TestTVBoxLoopbackStreamSaysWhereItShouldComeFrom(t *testing.T) {
+	closed := func() string {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	}
+	play := "http://127.0.0.1:" + closed() + "/proxy/play/%E5%A4%B8%E7%88%B6%E5%8E%9F/Papeles.2025.1080p.mp4"
+	sub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/config.json" {
+			fmt.Fprintf(w, `{"sites":[{"key":"cms","name":"夸父原","type":1,"api":%q}]}`, "http://"+r.Host+"/api.php/provide/vod/")
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"list": []any{map[string]any{
+			"vod_id": "42", "vod_name": "巴拿马文件", "vod_play_from": "夸父原", "vod_play_url": "正片$" + play,
+		}}})
+	}))
+	defer sub.Close()
+	// The desktop's relay refuses the port, as one whose engine never handed it out.
+	desktop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "not handed out", http.StatusForbidden)
+	}))
+	defer desktop.Close()
+	// "localhost." reaches this machine without reading as loopback, so the TV
+	// treats it as another machine on the LAN, and connects to it without a proxy.
+	lan := func(u string) string { return strings.Replace(u, "127.0.0.1", "localhost.", 1) }
+
+	c := startCore(t, Config{})
+	var added struct{ Error Error }
+	if status := call(t, c, "POST", "/api/v1/tvbox/sources", TVSourceInput{Kind: "sub", URL: lan(sub.URL) + "/config.json"}, &added); status != http.StatusOK {
+		t.Fatalf("adding the subscription: HTTP %d %+v", status, added.Error)
+	}
+	a, err := c.mode(ModeTVBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, engine, action, says string
+	}{
+		{"no engine", "", ActionCompanion, "这台设备上没有安卓源引擎"},
+		{"desktop refuses", lan(desktop.URL) + "/engine", ActionRetry, "电脑上的安卓源引擎没有送来这条线路的视频"},
+		{"desktop away", "http://localhost.:" + closed() + "/engine", ActionRetry, "连不上已配对的电脑"},
+	} {
+		if err := a.(*tvboxMode).SetExternalEngine(tc.engine); err != nil {
+			t.Fatal(err)
+		}
+		var env struct{ Error Error }
+		status := call(t, c, "POST", "/api/v1/play", PlayRequest{Source: ModeTVBox, ID: "cms::42"}, &env)
+		if status == http.StatusOK || env.Error.Action != tc.action || !strings.Contains(env.Error.Message, tc.says) ||
+			strings.Contains(env.Error.Message, "connection refused") {
+			t.Errorf("%s: HTTP %d %+v, want action %s saying %q", tc.name, status, env.Error, tc.action, tc.says)
+		}
+	}
+}
+
+// A netdisk spider on a paired desktop's engine that gave up waiting for a
+// QR scan sends the user to the desktop, where the engine's dialog shows
+// (#312): the TV cannot show it.
+func TestTVBoxSpiderWaitingForAScanSendsTheUserToTheDesktop(t *testing.T) {
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/engine/health" {
+			io.WriteString(w, `{"status":"ok"}`)
+			return
+		}
+		var call struct{ Method string }
+		_ = json.NewDecoder(r.Body).Decode(&call)
+		if call.Method == "playerContent" {
+			io.WriteString(w, `{"code":1,"stage":"interaction","error":"等待扫码超时"}`)
+			return
+		}
+		io.WriteString(w, `{"code":0,"data":{"list":[{"vod_id":"7","vod_name":"巴拿马文件","vod_play_from":"夸父智","vod_play_url":"正片$pan/7"}]}}`)
+	}))
+	defer engine.Close()
+	sub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"sites":[{"key":"kf","name":"夸父智","type":3,"api":"csp_KuaFu"}]}`)
+	}))
+	defer sub.Close()
+	// "localhost." is the desktop on the LAN, as in the test above.
+	lan := func(u string) string { return strings.Replace(u, "127.0.0.1", "localhost.", 1) }
+
+	c := startCore(t, Config{})
+	a, err := c.mode(ModeTVBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.(*tvboxMode).SetExternalEngine(lan(engine.URL) + "/engine"); err != nil {
+		t.Fatal(err)
+	}
+	var added struct{ Error Error }
+	if status := call(t, c, "POST", "/api/v1/tvbox/sources", TVSourceInput{Kind: "sub", URL: lan(sub.URL)}, &added); status != http.StatusOK {
+		t.Fatalf("adding the subscription: HTTP %d %+v", status, added.Error)
+	}
+	var env struct{ Error Error }
+	status := call(t, c, "POST", "/api/v1/play", PlayRequest{Source: ModeTVBox, ID: "kf::7"}, &env)
+	if status == http.StatusOK || env.Error.Action != ActionRetry || !strings.Contains(env.Error.Message, "二维码会在电脑上弹出") {
+		t.Fatalf("HTTP %d %+v, want the user sent to scan on the desktop", status, env.Error)
 	}
 }

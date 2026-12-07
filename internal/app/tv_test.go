@@ -848,7 +848,9 @@ func TestTVDefaultExternalPlayer(t *testing.T) {
 	a.tvAddSubscription("", "http://nas/t4/tok")
 	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
 	a.tv.extPlayers = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA"}}
-	tvOpenSettings(t, a, tt)
+	a.openSettings(settingsGeneral)
+	a.settingsExtAdvOpen = true
+	tvFrames(a, tt, 1)
 	tvClickScrolled(t, a, tt, "默认使用外部播放器打开开关")
 	a.settingsOpen = false
 	if !tvbox.NewStore(a.tvDir()).LoadState().DefaultExternalPlayer {
@@ -2542,9 +2544,7 @@ func TestTVTMDBKeyTest(t *testing.T) {
 		t.Fatal("no link to apply for a TMDB key")
 	}
 	tv.tmdbDraft, tv.tmdbEdited = " good-v4 ", true
-	if err := tt.Click("测试"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "测试")
 	ok := "✓ v4 Read Access Token 可用"
 	waitTV(t, a, tt, "key ok", func() bool { return tt.HasText(ok) })
 
@@ -2553,9 +2553,7 @@ func TestTVTMDBKeyTest(t *testing.T) {
 	if tt.HasText(ok) {
 		t.Fatal("verdict for the old key still shown")
 	}
-	if err := tt.Click("测试"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "测试")
 	waitTV(t, a, tt, "key rejected", func() bool { return tt.HasText("✗ TMDB 返回 401：Key 无效") })
 	if calls := strings.Join(svc.calls(), ","); !strings.Contains(calls, "tmdb:good-v4,") || !strings.HasSuffix(calls, "tmdb:bad") {
 		t.Fatalf("calls = %s", calls)
@@ -2715,8 +2713,8 @@ func TestTVCompanionInstallFromBanner(t *testing.T) {
 		t.Fatal(err)
 	}
 	tvFrames(a, tt, 1)
-	if !a.settingsOpen || a.settingsPage != settingsTV {
-		t.Fatalf("banner shortcut: settings=%v page=%v", a.settingsOpen, a.settingsPage)
+	if !a.settingsOpen || a.settingsPage != settingsChannels || !a.settingsChanAdvOpen {
+		t.Fatalf("banner shortcut: settings=%v page=%v advOpen=%v", a.settingsOpen, a.settingsPage, a.settingsChanAdvOpen)
 	}
 	waitTV(t, a, tt, "progress", func() bool { return tt.HasText("下载中 5.0 / 10.0 MB") })
 	close(svc.installGate)
@@ -2789,14 +2787,15 @@ func TestTVCompanionDownloadLinks(t *testing.T) {
 	}
 }
 
-// tvOpenSettings opens 设置 from MyTV as its gear does, which lands on the
-// MyTV page.
+// tvOpenSettings opens 设置 from MyTV as its gear does, which lands on
+// 频道与账号 with the MyTV advanced section expanded for engine/TMDB tests.
 func tvOpenSettings(t *testing.T, a *app, tt *ui.Tester) {
 	t.Helper()
 	a.settingsOpen = true
+	a.settingsChanAdvOpen = true
 	tvFrames(a, tt, 1)
-	if a.settingsPage != settingsTV {
-		t.Fatalf("设置 opened on page %v from MyTV, want MyTV", a.settingsPage)
+	if a.settingsPage != settingsChannels {
+		t.Fatalf("设置 opened on page %v from MyTV, want 频道与账号", a.settingsPage)
 	}
 }
 

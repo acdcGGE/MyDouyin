@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +49,10 @@ func (c *Core) routes() http.Handler {
 	}
 	mode := func(pattern string, fn endpoint) { h(pattern, c.usingModes(fn)) }
 	h("GET /api/v1/health", c.health)
+	h("GET /api/v1/update", c.checkUpdate)
+	h("GET /api/v1/update/download", c.downloadStatus)
+	h("POST /api/v1/update/download", c.startDownload)
+	h("DELETE /api/v1/update/download", c.cancelDownload)
 	mode("GET /api/v1/modes", c.listModes)
 	mux.HandleFunc("GET /api/v1/image", c.image)
 	mode("GET /api/v1/modes/{mode}/channels", c.channels)
@@ -149,7 +154,7 @@ func (c *Core) pathMode(r *http.Request) (Mode, adapter, error) {
 
 func (c *Core) health(*http.Request) (any, error) {
 	return map[string]any{
-		"ok": true, "version": version, "remoteWebUrl": c.info.RemoteWebURL,
+		"ok": true, "version": version, "remoteWebUrl": c.remoteWebURL(),
 		"companionOnline": c.env.companion() != nil,
 	}, nil
 }
@@ -554,7 +559,7 @@ func (c *Core) history(r *http.Request) (any, error) {
 
 // mergedHistory is the hub's log with the sites' histories of the modes
 // already built, as the desktop's hub page shows it, less what the TV
-// deleted.
+// deleted and desktop-only sources outside the TV's Mode set.
 func (c *Core) mergedHistory(ctx context.Context) []hub.Item {
 	var ps []hub.Provider
 	for _, m := range modes {
@@ -565,7 +570,11 @@ func (c *Core) mergedHistory(ctx context.Context) []hub.Item {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	server, _ := hub.RecentAll(ctx, ps)
-	return c.hidden.filter(c.env.hub.Visible(hub.Merge(c.env.hub.Recent(0), server)))
+	items := c.hidden.filter(c.env.hub.Visible(hub.Merge(c.env.hub.Recent(0), server)))
+	return slices.DeleteFunc(items, func(it hub.Item) bool {
+		_, ok := parseMode(string(it.Source))
+		return !ok
+	})
 }
 
 type recentProvider struct {

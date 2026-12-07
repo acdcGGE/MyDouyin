@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.ComponentCallbacks2
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,6 +62,7 @@ import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.remote.Transition
 import dev.margbug.mydouyin.tv.remote.UiIntent
 import dev.margbug.mydouyin.tv.remote.openActionFor
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -123,13 +125,35 @@ data class LiveList(val groups: List<Pair<String, List<MediaCard>>>, val index: 
 
 enum class KeyboardLayout { T9, LETTERS }
 
+/**
+ * The search box and its remote keyboard. Both layouts type real characters into [text]; on T9 a
+ * lettered key first opens [picking], its letters and digit to choose from (#305).
+ */
 data class SearchUi(
     val text: String = "",
-    val t9Digits: String = "",
     val layout: KeyboardLayout = KeyboardLayout.T9,
+    val picking: String? = null,
     val suggest: SuggestResponse = SuggestResponse(),
     val submission: SearchSubmission? = null,
-)
+) {
+    fun press(key: String): SearchUi =
+        if (layout == KeyboardLayout.T9 && T9.options(key).isNotEmpty()) copy(picking = key) else copy(text = text + key, picking = null)
+
+    fun pick(char: String) = copy(text = text + char, picking = null)
+    fun cancelPick() = copy(picking = null)
+    fun backspace() = copy(text = text.dropLast(1), picking = null)
+    fun withText(value: String) = copy(text = value, picking = null)
+
+    /** Switching layouts keeps what was typed: both type the same characters. */
+    fun toggleLayout() = copy(layout = if (layout == KeyboardLayout.T9) KeyboardLayout.LETTERS else KeyboardLayout.T9, picking = null)
+
+    /** The core answers a typed query without hot words; keep the last ones for [candidates]. */
+    fun withSuggest(r: SuggestResponse) = copy(suggest = if (r.hot.isEmpty()) r.copy(hot = suggest.hot) else r)
+
+    /** Words offered next to the keyboard: the source's suggestions, then recent and hot words matching [text]. */
+    fun candidates(): List<String> =
+        (suggest.suggestions + (suggest.recent + suggest.hot).filter { T9.matches(text, it) }).distinct()
+}
 
 data class SearchSubmission(
     val query: String,
@@ -146,6 +170,12 @@ data class PairUi(val peer: CompanionPeer, val code: String = "", val busy: Bool
 data class ToastUi(val message: String, val level: ToastLevel, val id: Long)
 
 data class DiskUi(val sourceId: String, val sourceName: String, val path: List<String> = listOf("/"), val entries: Load<List<DiskEntry>> = Load.Loading)
+
+/** A phone can open the remote's QR code only when it names the TV's LAN address, not loopback (#306). */
+internal fun phoneCanReach(remoteWebUrl: String): Boolean {
+    val host = remoteWebUrl.substringAfter("://", "").substringBefore('/').substringBeforeLast(':')
+    return host.isNotEmpty() && host != "127.0.0.1" && host != "localhost"
+}
 
 /** Error code of MyTV calls made before any subscription is added (HTTP 409). */
 const val NEED_SOURCE = "need_source"
@@ -288,7 +318,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     selectMode(startupMode(lastModeId, settings.defaultMode, modes))
                     refreshHistory()
                     launch { refreshCompanion() }
-                    launch { runCatching { c.health() }.onSuccess { if (it.remoteWebUrl.isNotEmpty()) remoteWebUrl = it.remoteWebUrl } }
+                    refreshRemoteUrl()
                 }
             }
         }
@@ -316,9 +346,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return apply(RemoteMachine.onKey(remote, input))
     }
 
-    /** Back inside a pane with its own depth (disk folders, the pairing pad) steps back there first. */
+    /** Back inside a pane with its own depth (disk folders, the pairing pad, the T9 letter picker) steps back there first. */
     private fun backInsidePage(): Boolean = when {
         page == Page.COMPANION && pairing != null -> { cancelPairing(); true }
+        page == Page.SEARCH && search.picking != null -> { cancelPick(); true }
         page == Page.FEED && currentChannel()?.kind == ChannelKind.DISK && disk != null -> diskUp()
         else -> false
     }
@@ -326,7 +357,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Number keys on remotes that have them: the pairing code, else the T9 keyboard. */
     fun onDigit(digit: String): Boolean = when {
         page == Page.COMPANION && pairing != null -> { pairDigit(digit); true }
-        page == Page.SEARCH && remote == RemoteState.BrowseContent -> { typeKey(digit); true }
+        page == Page.SEARCH && remote == RemoteState.BrowseContent -> { pressKey(digit); true }
         else -> false
     }
 
@@ -521,7 +552,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         page = p
         when (p) {
             Page.HISTORY -> refreshHistory()
-            Page.SETTINGS -> viewModelScope.launch { refreshAuth() }
+            Page.SETTINGS -> {
+                viewModelScope.launch { refreshAuth() }
+                if (update == UpdateUi.Idle) checkUpdate()
+            }
             Page.COMPANION -> viewModelScope.launch { refreshCompanion() }
             Page.SEARCH -> if (search.suggest.hot.isEmpty()) loadSuggest()
             Page.FEED -> Unit
@@ -887,31 +921,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- search
 
-    fun typeKey(key: String) {
-        search = when (search.layout) {
-            KeyboardLayout.T9 -> search.copy(t9Digits = search.t9Digits + key)
-            KeyboardLayout.LETTERS -> search.copy(text = search.text + key)
-        }
-        loadSuggest()
-    }
-
-    fun backspace() {
-        search = when (search.layout) {
-            KeyboardLayout.T9 -> search.copy(t9Digits = search.t9Digits.dropLast(1))
-            KeyboardLayout.LETTERS -> search.copy(text = search.text.dropLast(1))
-        }
-        loadSuggest()
-    }
-
-    fun setSearchText(text: String) {
-        search = search.copy(text = text, t9Digits = "")
-        loadSuggest()
-    }
-
+    /** An on-screen key or a remote's number key: types it, or opens its T9 letter picker. */
+    fun pressKey(key: String) = edit(search.press(key))
+    fun pickLetter(char: String) = edit(search.pick(char))
+    fun cancelPick() = edit(search.cancelPick())
+    fun backspace() = edit(search.backspace())
+    fun setSearchText(text: String) = edit(search.withText(text))
     fun clearInput() = setSearchText("")
+    fun toggleKeyboard() = edit(search.toggleLayout())
 
-    fun toggleKeyboard() {
-        search = search.copy(layout = if (search.layout == KeyboardLayout.T9) KeyboardLayout.LETTERS else KeyboardLayout.T9, text = "", t9Digits = "")
+    private fun edit(next: SearchUi) {
+        val typed = next.text != search.text
+        search = next
+        if (typed) loadSuggest()
     }
 
     private var suggestJob: Job? = null
@@ -926,16 +948,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             delay(250)
             runCatching { c.suggest(q, currentMode) }.onSuccess {
                 ensureActive()
-                search = search.copy(suggest = it)
+                search = search.withSuggest(it)
             }
         }
-    }
-
-    /** Words offered next to the keyboard: suggestions, then hot and recent, filtered by the T9 digits. */
-    fun candidates(): List<String> {
-        val s = search
-        val pool = (s.suggest.suggestions + s.suggest.recent + s.suggest.hot).distinct()
-        return if (s.layout == KeyboardLayout.T9 && s.t9Digits.isNotEmpty()) pool.filter { T9.matches(s.t9Digits, it) } else pool
     }
 
     fun submitSearch(query: String, allSources: Boolean = false) {
@@ -985,6 +1000,73 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 .onFailure(::showError)
         }
+    }
+
+    // ---------------------------------------------------------------- app update (#304)
+
+    var update by mutableStateOf<UpdateUi>(UpdateUi.Idle)
+        private set
+    private var updateJob: Job? = null
+
+    fun checkUpdate() {
+        val c = client ?: return
+        if (update is UpdateUi.Checking || update is UpdateUi.Downloading) return
+        update = UpdateUi.Checking
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            update = runCatching { c.checkUpdate(Build.SUPPORTED_ABIS.toList()) }
+                .fold(::checked) { UpdateUi.Failed("检查失败：" + errorOf(it).message) }
+        }
+    }
+
+    /** Downloads the found release's APK, following the core's progress, then opens the installer. */
+    fun downloadUpdate() {
+        val c = client ?: return
+        val u = update.release ?: return
+        if (update is UpdateUi.Downloading) return
+        update = UpdateUi.Downloading(u, 0, 0)
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            var d = runCatching { c.startUpdateDownload(u.asset) }
+                .getOrElse { update = UpdateUi.Failed("下载失败：" + errorOf(it).message, u); return@launch }
+            while (true) {
+                update = downloadStep(u, d)
+                if (d.state != "downloading") break
+                delay(500)
+                d = runCatching { c.updateDownload() }
+                    .getOrElse { update = UpdateUi.Failed("下载失败：" + errorOf(it).message, u); return@launch }
+            }
+            installUpdate()
+        }
+    }
+
+    fun cancelUpdate() {
+        val c = client ?: return
+        val u = update.release ?: return
+        updateJob?.cancel()
+        update = UpdateUi.Found(u)
+        viewModelScope.launch { runCatching { c.cancelUpdateDownload() } }
+    }
+
+    /** Opens the system installer on the checked APK, or asks for the permission Android 8 wants first. */
+    fun installUpdate() {
+        val r = update as? UpdateUi.Ready ?: return
+        val app = getApplication<Application>()
+        update = when {
+            !ApkInstall.allowed(app) -> r.copy(needsPermission = true)
+            ApkInstall.start(app, File(r.path)) -> r.copy(needsPermission = false)
+            else -> UpdateUi.Failed("这台设备没有系统安装器，打不开安装包", r.update)
+        }
+    }
+
+    fun allowInstalls() {
+        if (!ApkInstall.openPermissionSettings(getApplication())) showToast("请在系统设置 → 安全里允许 MyDouyin 安装未知应用")
+    }
+
+    /** Back from the system page that grants the install permission: carry on installing. */
+    fun onResumed() {
+        val r = update as? UpdateUi.Ready ?: return
+        if (r.needsPermission && ApkInstall.allowed(getApplication())) installUpdate()
     }
 
     // ---------------------------------------------------------------- settings & accounts
@@ -1120,7 +1202,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun openPhoneRemote() = intent(UiIntent.OpenModal(ModalKind.PHONE_REMOTE))
+    fun openPhoneRemote() {
+        intent(UiIntent.OpenModal(ModalKind.PHONE_REMOTE))
+        refreshRemoteUrl()
+    }
+
+    /** The core finds the TV's LAN address again: Wi-Fi may have come up or changed since it started (#306). */
+    fun refreshRemoteUrl() {
+        val c = client ?: return
+        viewModelScope.launch { runCatching { c.health() }.onSuccess { if (it.remoteWebUrl.isNotEmpty()) remoteWebUrl = it.remoteWebUrl } }
+    }
     fun closeModal() = intent(UiIntent.CloseModal)
 
     // ---------------------------------------------------------------- companion

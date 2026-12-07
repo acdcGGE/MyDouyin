@@ -28,6 +28,7 @@ import (
 	"douyin/internal/acfun"
 	"douyin/internal/bili"
 	"douyin/internal/dy"
+	"douyin/internal/fq"
 	"douyin/internal/hg"
 	"douyin/internal/hub"
 	"douyin/internal/media"
@@ -536,14 +537,23 @@ type app struct {
 	historyWait int    // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
 	historyFind string // what is typed in 观看历史's search field (#61)
 
-	settingsOpen bool         // the settings dialog (settings.go)
-	settingsPage settingsPage // the page of it shown
-	settingsFile string       // where the settings are kept, "" not to keep them
-	dl           dyDownloads  // 抖音 and TikTok's 下载列表 (dy_download.go)
-	lv           localVideos  // 抖音's 本地, the videos of folders here (dy_local.go)
-	saved        settings     // latest settings queued for disk
-	settingsSave settingsWriter
-	backup       backupState // the settings' 备份 page (#189)
+	settingsOpen        bool         // the settings dialog (settings.go)
+	settingsPage        settingsPage // the page of it shown
+	settingsKeyQuery    string       // live search query on 快捷键
+	settingsKeyBox      ui.Handle    // focus handle for 快捷键 search input
+	settingsAISubOpen   bool         // collapsible AI 实时字幕接口 panel
+	settingsChanAdvOpen bool         // collapsible 红果签名与 MyTV 引擎 panel
+	settingsExtAdvOpen  bool         // collapsible 外部播放器高级选项 panel
+	settingsCompOpen    bool         // collapsible 客厅电视伴侣 panel
+	settingsDAVOpen     bool         // collapsible WebDAV 云同步 panel
+	settingsSponsorOpen bool         // collapsible B 站空降助手 panel (#278)
+	sponsor             sponsorSettings
+	settingsFile        string      // where the settings are kept, "" not to keep them
+	dl                  dyDownloads // 抖音 and TikTok's 下载列表 (dy_download.go)
+	lv                  localVideos // 抖音's 本地, the videos of folders here (dy_local.go)
+	saved               settings    // latest settings queued for disk
+	settingsSave        settingsWriter
+	backup              backupState // the settings' 备份 page (#189)
 
 	hub     *hub.Log   // the cross-mode watch timeline and recent searches (hub_ui.go)
 	hubUI   hubUIState // its 历史 / 全部来源搜索 panel
@@ -576,6 +586,7 @@ type app struct {
 	// acfunLikeScanAt is when 我的点赞 last scanned 观看历史/收藏 for outside
 	// likes, Unix milliseconds.
 	acfunLikeScanAt int64
+	fq              *fqApp
 
 	// MyTikTok's state (platform.go, tt_web.go).
 	tt                   *tiktok.Client
@@ -632,6 +643,18 @@ type app struct {
 	openRRStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
 	openExternalURL      func(rawURL string) error // test hook for external browser launches
 	newTVService         func(tvbox.Config) tvbox.Service
+	newFQService         func(fq.Config) (*fq.Service, error) // test hook for lazy Fanqie novel service creation
+	fqFontSize           int                                  // default 18 (13..32)
+	fqLineHeightPct      int                                  // default 175 (130..240 -> 1.30..2.40)
+	fqPageWidth          int                                  // default 760 (520..1200)
+	fqPaperTheme         string                               // "", "follow", "paper", "sepia", "green", "night"
+	fqPageMode           string                               // "", "scroll", "paged"
+	fqCacheLimitMB       int                                  // default 100 (0..2048); paired with fqCacheLimitSet
+	fqCacheLimitSet      bool                                 // true once explicitly configured (keeps 0 distinct from default)
+	fqRecordHistoryOff   bool                                 // inverted so zero-value app records reading history
+	fqSidecarURL         string
+	fqSidecarAllowRemote bool
+	fqSidecarChapterPath string
 	openTVStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native, vod bool) (players, error)
 	openDramaStream      func(ctx context.Context, rawURL string, opts media.StreamOptions, native, vod bool) (players, error)
 	openAcfunStream      func(ctx context.Context, rawURL string, opts media.StreamOptions, native, vod bool) (players, error)
@@ -1922,13 +1945,19 @@ type sheetFeed struct {
 	busy        bool
 	done        bool
 	msg         string
-	startCursor int64 // the episodes skipped: a series opened at a late one starts near it
+	startCursor int64 // where it begins, 0 its start: 合集's episodes skipped, a late one opened; TA的作品's publish time in ms, 正在播放 jumped (jumpWorks)
 	page        *page
 
 	// TA的作品's: its author, asked for once and filled in when Douyin
 	// answers (loadAuthorProfile), and where the grid is scrolled to.
 	profile *dy.User
 	list    ui.ListState
+
+	// TA的作品's 正在播放 pressed: the video playing is looked for until it
+	// shows (locatePlaying), and how many pages that has fetched.
+	seeking   bool
+	seekPages int
+	recenter  int // the row to centre again once the page after it loads, or 0
 }
 
 // feed is the videos of tab t, made empty the first time.
@@ -2212,9 +2241,9 @@ func (a *app) feedPager(sh *sheet, t sheetTab, start int64) dy.Pager[dy.Video] {
 		return a.c.MixVideosFrom(sh.v.Mix.ID, start)
 	case sheetTabAuthor:
 		if sh.v.AuthorID == a.me.ID {
-			return a.c.MyPosts(sh.v.AuthorID)
+			return a.c.MyPostsFrom(sh.v.AuthorID, start)
 		}
-		return a.c.Posts(sh.v.AuthorID)
+		return a.c.PostsFrom(sh.v.AuthorID, start)
 	case sheetTabRelated:
 		return a.c.Related(sh.v.ID)
 	}
@@ -2438,8 +2467,8 @@ func (a *app) escape() {
 				bp.favOpen = false
 				return
 			}
-			if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen {
-				bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false, false
+			if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.shareOpen {
+				bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen, bp.shareOpen = false, false, false, false, false, false, false
 				return
 			}
 		}
@@ -2505,6 +2534,10 @@ func (a *app) escape() {
 	}
 	if a.mode == modeAcfun {
 		a.acfunEscape(a.ac)
+		return
+	}
+	if a.mode == modeFanqie {
+		a.fqEscape()
 		return
 	}
 	if a.dmSettingsOpen || a.subtitleOpen || a.qualityOpen || a.speedOpen || a.volumeOpen || a.moreOpen || a.shareOpen {
@@ -3885,6 +3918,15 @@ func (a *app) followVideo() {
 			follow(hp.pl.vp)
 			a.hgTick(hp, hp.at(), hp.duration()) // 下一集 as one ends, with 小窗 playing it (#177)
 		}
+	case a.biliPlaying():
+		if bp := a.bili.player; bp != nil {
+			follow(bp.pl.vp)
+			a.biliTick(bp, bp.at(), bp.duration()) // the next part, episode or 合集 video, and the progress, with 小窗 playing it (#297)
+		}
+	case a.biliLivePlaying():
+		if lp := a.bili.live; lp != nil {
+			follow(lp.pl.vp)
+		}
 	case a.tvPlaying():
 		if tp := a.tv.player; tp != nil {
 			follow(tp.pl.vp)
@@ -4417,6 +4459,7 @@ func Run() error {
 			a.rrClose()
 			a.tvClose()
 			a.acfunClose(a.ac)
+			a.fqClose()
 			a.stopCompanion()
 			a.keepWatched()
 			if a.hub != nil {
@@ -4469,6 +4512,9 @@ func Run() error {
 		case modeAcfun:
 			a.ensureAcfun()
 			a.acfunEnsureLoaded(a.ac)
+		case modeFanqie:
+			a.ensureFQ()
+			a.fqEnsureActiveLoaded()
 		case modeTikTok: // from Douyin's state, which it puts aside
 			a.mode = modeDouyin
 			a.switchMode(modeTikTok)

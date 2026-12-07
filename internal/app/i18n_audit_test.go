@@ -263,7 +263,10 @@ func TestShownTextGoesThroughTl(t *testing.T) {
 			return true
 		case *ast.CallExpr:
 			pkg, name := selName(x.Fun)
-			if pkg == "" && name == "tl" || pkg == "strconv" {
+			// rawStr intentionally bypasses tl() for external novel prose, book
+			// titles, author names, and user bookmarks so Chinese prose matching
+			// enText keys is never corrupted and trSeen is not churned in English UI.
+			if pkg == "" && (name == "tl" || name == "rawStr") || pkg == "strconv" {
 				return true
 			}
 			if pkg == "fmt" && len(x.Args) > 0 {
@@ -295,6 +298,13 @@ func TestShownTextGoesThroughTl(t *testing.T) {
 	}
 	for _, f := range files {
 		ast.Inspect(f, func(n ast.Node) bool {
+			// Allowlist rawText / rawRichText helper bodies: external novel
+			// prose, book titles, author names, chapter titles, and user
+			// bookmarks MUST bypass tl() to avoid corrupting Chinese prose that
+			// matches enText keys and churning trSeen when UI language is English.
+			if fn, ok := n.(*ast.FuncDecl); ok && fn.Recv == nil && (fn.Name.Name == "rawText" || fn.Name.Name == "rawRichText") {
+				return false
+			}
 			switch x := n.(type) {
 			case *ast.CallExpr:
 				pkg, name := selName(x.Fun)

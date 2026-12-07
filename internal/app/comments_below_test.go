@@ -166,3 +166,31 @@ func TestBiliPanelBelowTheVideo(t *testing.T) {
 		t.Fatal("the panel closed, the room is still split")
 	}
 }
+
+// #299: with the comments under the video, the rail's 评论 closes them while
+// the frame lays out the video, before the panel under it; that frame still
+// lays out the panel it decided on, rather than one closed under it, and the
+// next gives the video its room back.
+func TestCommentsBelowClosedFromTheRail(t *testing.T) {
+	t.Parallel()
+	for _, theater := range []bool{false, true} {
+		p := stub("推荐", 1)
+		p.list[0].v = dy.Video{ID: "v0", Author: "作者", AuthorID: "sec-a", Comments: 1}
+		a := withRoots(&app{pages: []*page{p}, commentsBelow: true, theater: theater})
+		tt := newTester(a)
+		tt.SetSize(1280, 820)
+		tt.Frame()
+		r := railButton(t, tt, "评论")
+		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.Frame()
+		if _, ok := tt.Access("评论区分隔条"); a.sheet == nil || !ok {
+			t.Fatalf("theater %v: 评论 left sheet=%v, split %v; want the comments under the video", theater, a.sheet != nil, ok)
+		}
+		r = railButton(t, tt, "评论")
+		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.Frame()
+		if _, ok := tt.Access("评论区分隔条"); a.sheet != nil || ok {
+			t.Fatalf("theater %v: 评论 again left sheet=%v, split %v; want them closed", theater, a.sheet != nil, ok)
+		}
+	}
+}

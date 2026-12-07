@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -71,12 +73,131 @@ func TestSplitPickerFillsTheIdleSide(t *testing.T) {
 	t.Parallel()
 	a, tt, _, _, _ := newSplitPickerEnv(t)
 	waitUntil(t, a, tt, "红果's home beside", func() bool { return tt.HasText("推荐的剧") })
-	for _, s := range []string{"副栏搜索框", "最近观看", "看过的剧", "副栏看 MyBili"} {
+	for _, s := range []string{"副栏搜索框", "最近观看", "看过的剧", "副栏模式"} {
 		if _, ok := tt.Find(s); !ok {
 			t.Fatalf("the idle side lacks %q: %q", s, tt.Texts())
 		}
 	}
 	shot(t, tt, "split-picker.png")
+}
+
+// The other modes for the side are in the menu under the side bar's name,
+// not a row of buttons over its picks: one click there puts B站 beside.
+func TestSplitSideModeMenuPutsAModeBeside(t *testing.T) {
+	t.Parallel()
+	a, tt, _, _, _ := newSplitPickerEnv(t)
+	if tt.HasText("副栏看 MyBili") {
+		t.Fatalf("the side's modes show before their menu opens: %q", tt.Texts())
+	}
+	click(t, tt, "副栏模式")
+	shotThemes(t, a, tt, "split-mode-menu", func() { // the theme button shuts it
+		a.split.menu = sideMenuNone
+		tt.Frame()
+		a.split.menu = sideMenuMode
+	})
+	click(t, tt, "副栏看 MyBili")
+	if a.split.side != modeBili || a.mode != modeDouyin || a.split.menu != sideMenuNone || tt.HasText("副栏看 MyYouTube") {
+		t.Fatalf("副栏看 MyBili: side %v, main %v, menu %v, texts %q", a.split.side, a.mode, a.split.menu, tt.Texts())
+	}
+}
+
+// coversIn reports whether im has loaded each cover asked of it.
+func coversIn(im *images) bool {
+	for _, p := range im.m {
+		if p.loading {
+			return false
+		}
+	}
+	return len(im.m) > 0
+}
+
+var coverHues = []string{"#d9534f", "#5b8def", "#e0a030", "#3fb27f", "#9b59b6", "#e67e22", "#16a085", "#c0392b", "#2c7be5"}
+
+// shotThemes shoots the window as name.png and, dark, as name-dark.png,
+// once its covers have faded in and its menus opened, and goes back to light.
+// reopen, if any, opens again what the change of theme shut.
+func shotThemes(t *testing.T, a *app, tt *ui.Tester, name string, reopen func()) {
+	t.Helper()
+	if os.Getenv("DY_SPLIT_SHOT") == "" {
+		return
+	}
+	for _, theme := range []string{"light", "dark"} {
+		a.orbit.theme = theme
+		if reopen != nil {
+			reopen()
+		}
+		tt.Advance(time.Second)
+		tt.Frame()
+		shot(t, tt, name+onOff(theme == "dark", "-dark", "")+".png")
+	}
+	a.orbit.theme = "light"
+	tt.Frame()
+}
+
+// sameRow reports whether the picks a and b sit side by side, a first.
+func sameRow(t *testing.T, tt *ui.Tester, a, b string) bool {
+	t.Helper()
+	ra, okA := tt.Find(a)
+	rb, okB := tt.Find(b)
+	if !okA || !okB {
+		t.Fatalf("no %q or %q: %q", a, b, tt.Texts())
+	}
+	return ra.Y == rb.Y && rb.X > ra.X+ra.W/2
+}
+
+// 红果's dramas beside are posters, several to a row, where they were rows
+// of letterboxed thumbnails; what was watched is a row of its own above.
+func TestSplitPickerShowsDramaPosters(t *testing.T) {
+	t.Parallel()
+	var feed []hg.Series
+	for i := range 9 {
+		feed = append(feed, hg.Series{ID: fmt.Sprintf("ser-%d", i), Title: fmt.Sprintf("剧 %d · 闪婚后豪门老公宠我上天", i), Actors: []string{"王格格"}, CoverURL: "poster:" + coverHues[i%len(coverHues)]})
+	}
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
+			return hg.Page[hg.Series]{Items: feed}, nil
+		},
+	}}
+	a, tt, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+	a.openHubLog()
+	for i := range 4 {
+		a.recordItem(hub.Item{Source: hub.Hongguo, ID: fmt.Sprintf("seen-%d", i), Title: fmt.Sprintf("看过 %d", i), Cover: "poster:" + coverHues[(i+5)%len(coverHues)],
+			Episode: 3 + i, Duration: time.Minute, Progress: 20 * time.Second, WatchedAt: time.Now()})
+	}
+	a.ensureHG().img.fetch = fakeCover
+	tt.Frame()
+	a.splitOpen()
+	waitUntil(t, a, tt, "posters beside", func() bool { return tt.HasText(feed[8].Title) })
+	waitUntil(t, a, tt, "the posters", func() bool { return coversIn(a.hg.img) })
+	shotThemes(t, a, tt, "split-picker-hongguo", nil)
+	if !sameRow(t, tt, feed[0].Title, feed[1].Title) || !sameRow(t, tt, "看过 3", "看过 2") {
+		t.Fatalf("the picks are not side by side: %q", tt.Texts())
+	}
+}
+
+// B站's videos beside are 16:9 covers two or more to a row.
+func TestSplitPickerShowsBiliCovers(t *testing.T) {
+	t.Parallel()
+	var vids []bili.Video
+	for i := range 8 {
+		v := bili.Video{BVID: fmt.Sprintf("BV%d", i), Title: fmt.Sprintf("视频 %d：没有切换键的中英输入法，居然能丝滑成这样", i), Cover: "wide:" + coverHues[i%len(coverHues)], Duration: time.Duration(80+i*37) * time.Second}
+		v.Owner.Name = "figurich_dev"
+		vids = append(vids, v)
+	}
+	svc := &stubBiliService{recommendFn: func(context.Context, int) ([]bili.Video, error) { return vids, nil }}
+	a, tt, _ := newBiliTestApp(t, svc)
+	a.openHubLog()
+	a.recordItem(hub.Item{Source: hub.Bili, ID: "BVseen", Title: "凡人修仙传", Author: "哔哩哔哩国创", Cover: "wide:#2c7be5", Episode: 105, Duration: 20 * time.Minute, Progress: 5 * time.Minute, WatchedAt: time.Now()})
+	tt.Frame()
+	a.splitOpen()
+	a.splitSetSide(modeBili)
+	a.ensureBili().img.fetch = fakeCover
+	waitUntil(t, a, tt, "covers beside", func() bool { return tt.HasText(vids[7].Title) })
+	waitUntil(t, a, tt, "the covers", func() bool { return coversIn(a.bili.img) })
+	shotThemes(t, a, tt, "split-picker-bili", nil)
+	if !sameRow(t, tt, vids[0].Title, vids[1].Title) {
+		t.Fatalf("the picks are not side by side: %q", tt.Texts())
+	}
 }
 
 // Typing in the side's search box is the side's alone: the main pane's query

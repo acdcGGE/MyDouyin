@@ -181,10 +181,33 @@ func New(cfg Config) *Client {
 	c.directTr = netproxy.NewTransport(nil)
 	c.directTr.DialTLSContext = tolerantDialTLS(nil)
 	c.directTr.ForceAttemptHTTP2 = true // a custom TLS dial turns HTTP/2 off otherwise
-	c.api = &http.Client{Transport: netproxy.WithReleaseMirror(c.tr), Timeout: apiTimeout}
-	c.media = &http.Client{Transport: &mediaRoundTripper{c: c}}
-	c.liveMedia = &http.Client{Transport: &mediaRoundTripper{c: c, proxyFirst: true}}
+	c.api = &http.Client{Transport: relayTransport{c, netproxy.WithReleaseMirror(c.tr)}, Timeout: apiTimeout}
+	c.media = &http.Client{Transport: relayTransport{c, &mediaRoundTripper{c: c}}}
+	c.liveMedia = &http.Client{Transport: relayTransport{c, &mediaRoundTripper{c: c, proxyFirst: true}}}
 	return c
+}
+
+// relayTransport sends a loopback request through the external engine's
+// relay when the engine runs on another machine (companion.relayURL), and
+// everything else to next. The response keeps the request as sent, so
+// redirects and playlists resolve against the engine's loopback URL.
+type relayTransport struct {
+	c    *Client
+	next http.RoundTripper
+}
+
+func (t relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	u := t.c.companion().relayURL(req.URL)
+	if u == nil {
+		return t.next.RoundTrip(req)
+	}
+	out := req.Clone(req.Context())
+	out.URL, out.Host = u, ""
+	resp, err := t.next.RoundTrip(out)
+	if resp != nil {
+		resp.Request = req
+	}
+	return resp, err
 }
 
 // MediaClient returns a client without a whole-request timeout for streams.

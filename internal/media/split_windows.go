@@ -156,6 +156,23 @@ func (s *splitAudio) close() {
 	}
 }
 
+// playsAs says for app.log how l plays: the sound with the picture, or
+// apart from it, and where the sound is. Call it with l.mu held.
+func (l *Live) playsAs() string {
+	s := l.split
+	if s == nil {
+		return "the sound with the picture"
+	}
+	kind := "segment split"
+	if s.mp4 != nil {
+		kind = "MP4 split"
+	}
+	if s.p == nil {
+		return kind + ", its sound not started"
+	}
+	return fmt.Sprintf("%s, the sound at %v", kind, s.p.Position().Round(time.Millisecond))
+}
+
 // failed tells the split sound stopped short of its end, or stood while
 // the picture played.
 func (s *splitAudio) failed() bool {

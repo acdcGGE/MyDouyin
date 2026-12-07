@@ -175,6 +175,7 @@ func (a *app) biliReleaseLive() {
 
 func (a *app) biliStopLive() {
 	a.biliReleaseLive()
+	a.setPip(false) // as biliStopPlayer (#297)
 	if a.theater {
 		a.setFullScreen(false)
 	}
@@ -866,6 +867,9 @@ func (a *app) biliLiveHeaderBar(c *ui.Context, b *biliApp, lp *biliLivePlayer) {
 			})
 		})
 
+		if iconButton(c.Key("blive-share"), iconShare, 16, pal.muted, "复制直播间链接").Clicked() { // #309
+			a.biliCopy(fmt.Sprintf("https://live.bilibili.com/%d", lp.room.RoomID), "已复制直播间链接")
+		}
 		a.biliLiveFollowButton(c, b, lp)
 		if !lp.drawerOpen {
 			sb := ui.ButtonBase(c.Key("blive-open-chat")).Height(30).PaddingX(10).Radius(6).Center().FocusRing(false).Label(tl("展开互动"))
@@ -890,11 +894,14 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 	} else {
 		box.Radius(radius)
 	}
-	if nativePlayer(lp.pl.vp) {
+	if nativePlayer(lp.pl.vp) && !a.pipOn {
 		box.Background(ui.Color{})
 	}
 	box.Children(func() {
-		picture := ui.Box(c.Key("bili-live-pic")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(a.videoInput(a.biliToggleLivePlay))
+		picture := ui.Box(c.Key("bili-live-pic")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+		if !a.pipOn {
+			picture.HandleInput(a.videoInput(a.biliToggleLivePlay))
+		}
 
 		bounds := box.Bounds()
 		now := c.Now()
@@ -908,6 +915,14 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 		alpha := box.AnimateTo("bili-live-ctrl-alpha", onOff(wantControls, float32(1), float32(0)), ui.Animation{Duration: 200 * time.Millisecond})
 
 		picture.Children(func() {
+			if a.pipOn { // playing in 小窗 (#297)
+				var cover *ui.Bitmap
+				if b != nil && b.img != nil && lp.room.Cover != "" {
+					cover = b.img.get(bili.ResizeImageURL(lp.room.Cover, 960, 540))
+				}
+				a.inPip(c, cover)
+				return
+			}
 			if lp.pl.vp != nil {
 				a.mainVideo.video(c, lp.pl.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
 			}
@@ -920,8 +935,8 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 			}
 		})
 
-		// Real-time GPU flying danmaku overlay from live WebSocket!
-		if !a.clear {
+		// Real-time GPU flying danmaku overlay from live WebSocket; 小窗 flies them meanwhile.
+		if !a.clear && !a.pipOn {
 			a.danmakuLayer(c, "bili-live-dm-layer", !lp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
 				if overBar {
 					pt = dmPointer{}
@@ -986,8 +1001,10 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				bar.PassThrough()
 			}
 			fit := a.fitFor(c, lp.pl.vp, bounds.W, biliLiveBarBase, sidePanel(&lp.drawerOpen, 332))
+			// 收起栏 / 展开栏 only in 网页全屏 and 全屏, as the video's (#296): elsewhere the
+			// chat's × closes it and 展开互动 over the video opens it again.
 			show := fitBar(bounds.W-fit.width(), biliLiveBarBase, []float32{
-				biliLiveBarDrawer: 63, biliLiveBarSplit: 38, biliLiveBarExt: 38, biliLiveBarDanmaku: 38, biliLiveBarQuality: 82, biliLiveBarSubtitle: 49, biliLiveBarReload: 37, biliLiveBarDanmakuSet: 36, biliLiveBarClear: 75,
+				biliLiveBarDrawer: onOff(a.theater, float32(63), 0), biliLiveBarSplit: 38, biliLiveBarPip: 38, biliLiveBarExt: 38, biliLiveBarDanmaku: 38, biliLiveBarQuality: 82, biliLiveBarSubtitle: 49, biliLiveBarReload: 37, biliLiveBarDanmakuSet: 36, biliLiveBarClear: 75,
 			})
 			bar.Children(func() {
 				if iconButton(c.Key("blive-toggle"), onOff(lp.paused, iconPlay, iconPause), 16, white, onOff(lp.paused, "继续", "暂停")).Clicked() {
@@ -1032,6 +1049,9 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				// Volume slider popover (consistent with VOD player)
 				a.biliLiveVolumeButton(c, lp)
 				a.fitButton(c, "blive-fit", fit)
+				if show[biliLiveBarPip] && iconButton(c.Key("blive-pip"), iconPip, 16, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
+					a.setPip(!a.pipOn)
+				}
 				if show[biliLiveBarExt] {
 					a.extPlayerButton(c, "blive-ext", a.biliLiveHandoff)
 				}
@@ -1045,7 +1065,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				if iconButton(c.Key("blive-full"), onOff(full, iconShrink, iconExpand), 16, white, "全屏").Clicked() {
 					a.toggleFullScreen()
 				}
-				if show[biliLiveBarDrawer] && chip(c.Key("blive-drawer-toggle"), onOff(lp.drawerOpen, "收起栏", "展开栏"), lp.drawerOpen).Label(tl("切换侧栏")).Clicked() {
+				if a.theater && show[biliLiveBarDrawer] && chip(c.Key("blive-drawer-toggle"), onOff(lp.drawerOpen, "收起栏", "展开栏"), lp.drawerOpen).Label(tl("切换侧栏")).Clicked() {
 					lp.drawerOpen = !lp.drawerOpen
 				}
 				a.rotateVideoButton(c, rotationLiveBottom)
@@ -1112,6 +1132,7 @@ func (a *app) biliLiveSubtitleMenu(c *ui.Context, lp *biliLivePlayer) {
 const (
 	biliLiveBarDrawer = iota
 	biliLiveBarSplit  // 分屏 (#166)
+	biliLiveBarPip    // 小窗 (#297)
 	biliLiveBarExt    // 外部播放 (#201)
 	biliLiveBarDanmaku
 	biliLiveBarQuality

@@ -1944,7 +1944,7 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 				ui.Text(c, tl("下载")).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
 			})
 			if db.Clicked() {
-				a.hgDownload(hp)
+				a.hgDownload(hp, hp.epIdx)
 			}
 		}
 		if hp.series.ID != "" {
@@ -2104,6 +2104,9 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 			if show[hgBarExt] {
 				a.extPlayerButton(c, "hg-ext", a.hgHandoff)
 			}
+			if show[hgBarDownload] {
+				a.hgDownloadButton(c, hp)
+			}
 			if show[hgBarSplit] {
 				a.splitButton(c)
 			}
@@ -2149,13 +2152,14 @@ const (
 	hgBarDanmakuSet
 	hgBarClear
 	hgBarInput
+	hgBarDownload // 下载这一集 (#315), first to give way: 选集's 下载全部 and the V key also save
 	hgBarItems
 )
 
 // hgBarWidth is how much of the bar each takes with the gap before it, as
 // laid out (measured 2026-11-29; the definition's as barWidth's, 1080P; the
 // 弹幕 input as Douyin's barInput).
-var hgBarWidth = [hgBarItems]float32{70, 49, 36, 36, 36, 49, 36, 49, 76, 49, 34, 73, 270}
+var hgBarWidth = [hgBarItems]float32{70, 49, 36, 36, 36, 49, 36, 49, 76, 49, 34, 73, 270, 36}
 
 // hgBarBase is what the bar always shows: padding, play, the time, the
 // volume, the two fills, gaps, the least room between.
@@ -2468,6 +2472,7 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 				} else {
 					ui.Spacer(c)
 				}
+				a.hgDownloadAllPill(c, hp)
 				if hp.series.ID != "" {
 					favLabel := onOff(fav, "已追剧", "追剧")
 					fb := ui.ButtonBase(c.Key("hg-drawer-fav")).Height(26).PaddingX(10).Gap(4).Radius(13).
