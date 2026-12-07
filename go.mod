@@ -49,4 +49,4 @@ tool github.com/egoist/mygo/cmd/mygo
 // them.
 replace github.com/beilunyang/openhongguo => github.com/margbug01/openhongguo v0.4.2-0.20261203031615-37a904767800
 
-replace github.com/egoist/mygo => github.com/acdcGGE/mygo v0.11.2-0.20261206060635-68e3741888f5
+replace github.com/egoist/mygo => github.com/acdcGGE/mygo v0.11.2-0.20261207135255-6fee5774ffa3
