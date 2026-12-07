@@ -2628,7 +2628,7 @@ func (a *app) acfunRichText(c *ui.Context, d *acfunApp, text string, size float3
 					}
 				})
 				if link.Clicked() {
-					a.openInBrowser(href)
+					a.acfunHandleRichURL(d, href)
 				}
 				last = m[1]
 				continue
@@ -2749,8 +2749,8 @@ func (a *app) acfunRichResource(c *ui.Context, d *acfunApp, attrs, label string,
 		switch typ {
 		case "2": // a video
 			a.acfunPlay(d, acfun.Video{ID: id, Title: label})
-		default:
-			a.openInBrowser("https://www.acfun.cn/a/ac" + id)
+		default: // article / 动态 / 其他
+			a.acfunOpenArticle(d, acfun.UserDynamic{ID: id, Kind: 3})
 		}
 	}
 }

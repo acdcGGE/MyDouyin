@@ -3208,7 +3208,40 @@ var (
 	acfunResIconRe      = regexp.MustCompile(`\bicon=(\S+)`)
 	acfunStyleTagRe     = regexp.MustCompile(`(?i)\[/?(?:font|size|color|b|i|u|s)(?:=[^\]]*)?\]`)
 	acfunBrTagRe        = regexp.MustCompile(`(?i)<br\s*/?>`)
+
+	// URL interceptors: keep the order specific ("/v/ac" comes before "/u/").
+	acfunVideoURLRe   = regexp.MustCompile(`(?i)(?:https?://(?:www\.)?acfun\.cn)?/(?:v|b)/ac(\d+)`)
+	acfunArticleURLRe = regexp.MustCompile(`(?i)(?:https?://(?:www\.)?acfun\.cn)?/a/ac(\d+)`)
+	acfunUserURLRe    = regexp.MustCompile(`(?i)(?:https?://(?:www\.)?acfun\.cn)?/u/(\d+)`)
+	acfunTheaterURLRe = regexp.MustCompile(`(?i)(?:https?://(?:www\.)?acfun\.cn)?/bangumi/((?:season|theater)/\d+|play/[-\w]+)`)
 )
+
+// acfunHandleRichURL intercepts AcFun internal links from rich text comments/articles
+// and routes them to their in-app equivalents; anything else falls back to openInBrowser.
+func (a *app) acfunHandleRichURL(d *acfunApp, href string) {
+	if href == "" {
+		return
+	}
+	// Strip any query/fragment after the resource id.
+	if m := acfunVideoURLRe.FindStringSubmatch(href); m != nil {
+		a.acfunPlay(d, acfun.Video{ID: m[1]})
+		return
+	}
+	if m := acfunArticleURLRe.FindStringSubmatch(href); m != nil {
+		a.acfunOpenArticle(d, acfun.UserDynamic{ID: m[1], Kind: 3})
+		return
+	}
+	if m := acfunUserURLRe.FindStringSubmatch(href); m != nil {
+		a.acfunOpenUser(d, acfunAuthor{ID: m[1]})
+		return
+	}
+	if m := acfunTheaterURLRe.FindStringSubmatch(href); m != nil {
+		// No direct 剧场 jump URL — leave to the browser.
+		a.openInBrowser(href)
+		return
+	}
+	a.openInBrowser(href)
+}
 
 // acfunSplitArticle turns an article's HTML body into paragraphs and images.
 func acfunSplitArticle(body string) []acfunArticleBlock {
