@@ -2640,6 +2640,8 @@ func (a *app) acfunRichText(c *ui.Context, d *acfunApp, text string, size float3
 			}
 			if m[16] >= 0 {
 				uid, name := text[m[16]:m[17]], text[m[18]:m[19]]
+				// AcFun 的 [at] 标签文字常自带前导 "@"，去掉避免渲染成 "@@名字"。
+				name = strings.TrimPrefix(strings.TrimSpace(name), "@")
 				at := ui.ButtonBase(c.Key("acfun-at:"+uid+"#"+name)).Padding(0, 0, 0, 0).FocusRing(false).Label(tl("打开 UP 主主页"))
 				at.Children(func() {
 					u := ui.Text(c, tl("@"+name)).FontSize(size).TextColor(pal.accent).SingleLine()
@@ -2746,9 +2748,13 @@ func (a *app) acfunRichResource(c *ui.Context, d *acfunApp, attrs, label string,
 		ui.Text(c, tl(label)).FontSize(size).TextColor(onOff(b.Hovered(), pal.strong, pal.accent)).MaxLines(2)
 	})
 	if b.Clicked() && id != "" {
-		switch typ {
-		case "2": // a video
+		switch {
+		case strings.HasSuffix(label, "的主页"): // 分享的用户空间卡片
+			a.acfunOpenUser(d, acfunAuthor{ID: id, Name: strings.TrimSuffix(label, "的主页")})
+		case typ == "2": // a video
 			a.acfunPlay(d, acfun.Video{ID: id, Title: label})
+		case typ == "1": // 用户空间
+			a.acfunOpenUser(d, acfunAuthor{ID: id, Name: label})
 		default: // article / 动态 / 其他
 			a.acfunOpenArticle(d, acfun.UserDynamic{ID: id, Kind: 3})
 		}
