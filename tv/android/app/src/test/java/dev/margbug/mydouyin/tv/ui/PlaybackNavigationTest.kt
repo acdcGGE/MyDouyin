@@ -32,4 +32,16 @@ class PlaybackNavigationTest {
         assertEquals(third, next?.current)
         assertNull(next?.step(1))
     }
+
+    @Test
+    fun liveChannelsStepAcrossGroupsAndRoundPastEitherEnd() {
+        fun ch(id: String) = MediaCard(Mode.TVBOX, id, isLive = true)
+        val list = LiveList(listOf("央视" to listOf(ch("1"), ch("2")), "卫视" to listOf(ch("3"))), 1)
+
+        assertEquals(2, list.step(1))
+        assertEquals(0, list.step(-1))
+        assertEquals(0, list.copy(index = 2).step(1))
+        assertEquals(2, list.copy(index = 0).step(-1))
+        assertNull(LiveList(listOf("" to listOf(ch("only"))), 0).step(1))
+    }
 }

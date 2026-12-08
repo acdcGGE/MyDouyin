@@ -36,6 +36,34 @@ func logDir() string {
 	return ""
 }
 
+// LogFile is the path to app.log, or "" without a config folder.
+func LogFile() string {
+	if dir := logDir(); dir != "" {
+		return filepath.Join(dir, "app.log")
+	}
+	return ""
+}
+
+// setCrashLog routes Go runtime crash output into dir/crash.log.
+func setCrashLog(dir string) {
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	crash := filepath.Join(dir, "crash.log")
+	if fi, err := os.Stat(crash); err == nil && fi.Size() > crashKeep {
+		os.Rename(crash, filepath.Join(dir, "crash.1.log"))
+	}
+	if f, err := os.OpenFile(crash, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
+			log.Printf("douyin: crash log: %v", err)
+		}
+		f.Close() // SetCrashOutput holds its own copy
+	}
+}
+
 // startLog sends the log package's lines to dir/app.log as well as stderr,
 // and a crash's stack to dir/crash.log.
 func startLog(dir string) {
@@ -56,16 +84,7 @@ func startLog(dir string) {
 	log.SetOutput(io.MultiWriter(l, os.Stderr))
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 
-	crash := filepath.Join(dir, "crash.log")
-	if fi, err := os.Stat(crash); err == nil && fi.Size() > crashKeep {
-		os.Rename(crash, filepath.Join(dir, "crash.1.log"))
-	}
-	if f, err := os.OpenFile(crash, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
-		if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
-			log.Printf("douyin: crash log: %v", err)
-		}
-		f.Close() // SetCrashOutput holds its own copy
-	}
+	setCrashLog(dir)
 	log.Printf("douyin: start %s, %s %s/%s", appVersion(), osVersion(), runtime.GOOS, runtime.GOARCH)
 }
 
@@ -170,6 +189,9 @@ func (a *app) diagnostics() string {
 	}
 	fmt.Fprintf(&b, "HEVC 硬解：%s\n", onOff(media.SupportsHEVCHardware(), "支持", "不支持"))
 	fmt.Fprintf(&b, "当前模式：%s\n", a.mode)
+	if res := processResources(); res != "" {
+		fmt.Fprintf(&b, "进程资源：%s\n", res)
+	}
 	section := func(title, file string, pick func([]byte) []byte) {
 		data, err := os.ReadFile(file)
 		if err != nil || len(bytes.TrimSpace(data)) == 0 {
@@ -189,6 +211,14 @@ func (a *app) diagnostics() string {
 		section("主线程卡住", f, mainGoroutine)
 	}
 	return b.String()
+}
+
+func goAndPlayerResources() string {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	active, total := media.LiveCounts()
+	return fmt.Sprintf("Go 堆 %.1f MiB，协程 %d，播放器 活跃 %d / 累计 %d",
+		float64(ms.HeapAlloc)/(1<<20), runtime.NumGoroutine(), active, total)
 }
 
 // stallFile is where watchMainThread writes the stacks of a stall; ""

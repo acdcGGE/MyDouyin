@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -26,10 +27,24 @@ type companionSvc struct {
 	err     string
 	code    string
 	codeExp time.Time
+	fw      companionFirewall
 }
 
-// setCompanion turns the service on or off, now and in the settings.
-func (a *app) setCompanion(on bool) {
+// companionFirewall is whether Windows Firewall lets TVs reach the
+// service (#336): unknown until checked, and where the check failed.
+type companionFirewall int
+
+const (
+	fwUnknown companionFirewall = iota
+	fwAllowed
+	fwBlocked
+	fwAsking // the UAC prompt to allow it is up
+)
+
+// setCompanion turns the service on or off, now and in the settings. byUser
+// is a turn of the switch: one Windows Firewall blocks then asks to allow
+// it, with Windows' UAC prompt, where a start with the app only checks.
+func (a *app) setCompanion(on, byUser bool) {
 	a.comp.on = on
 	if !on {
 		a.stopCompanion()
@@ -49,6 +64,42 @@ func (a *app) setCompanion(on bool) {
 		return
 	}
 	a.comp.srv, a.comp.err = srv, ""
+	a.checkCompanionFirewall(byUser)
+}
+
+// checkCompanionFirewall learns whether Windows Firewall lets TVs reach the
+// service and, with allow, has it let them, which asks for administrator
+// rights.
+func (a *app) checkCompanionFirewall(allow bool) {
+	if allow {
+		a.comp.fw = fwAsking
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		ok, err := companion.FirewallAllowed(ctx)
+		var allowErr error
+		if err == nil && !ok && allow {
+			if allowErr = companion.AllowFirewall(ctx); allowErr == nil {
+				ok, err = companion.FirewallAllowed(ctx)
+			}
+		}
+		a.post(func() {
+			switch {
+			case err != nil:
+				log.Printf("companion: firewall: %v", err)
+				a.comp.fw = fwUnknown
+			case ok:
+				a.comp.fw = fwAllowed
+			default:
+				a.comp.fw = fwBlocked
+			}
+			if allowErr != nil {
+				log.Printf("companion: allow through the firewall: %v", allowErr)
+				a.toast = "没有放行 Windows 防火墙：" + allowErr.Error()
+			}
+		})
+	}()
 }
 
 func (a *app) stopCompanion() {
@@ -230,7 +281,7 @@ func (a *app) companionRows(c *ui.Context, row func(label, note string, control 
 	row("客厅伴侣服务", "让同一局域网的 MyDouyin 电视版同步这台电脑的订阅、登录和观看记录，并代算 YouTube、抖音、TikTok 签名", func() {
 		on := a.comp.on
 		if ui.Switch(c.Key("companion"), &on).Label(tl("客厅伴侣服务开关")).Changed() {
-			a.setCompanion(on)
+			a.setCompanion(on, true)
 		}
 	})
 	if a.comp.err != "" {
@@ -239,6 +290,16 @@ func (a *app) companionRows(c *ui.Context, row func(label, note string, control 
 	srv := a.comp.srv
 	if srv == nil {
 		return
+	}
+	switch a.comp.fw {
+	case fwAsking:
+		row("正在请求放行 Windows 防火墙", "在弹出的「用户账户控制」窗口里点「是」", nil)
+	case fwBlocked:
+		row("Windows 防火墙没有放行客厅伴侣", "电视会找不到这台电脑；点「放行」，再在弹出的窗口里点「是」", func() {
+			if ui.Button(c.Key("companion-firewall"), tl("放行")).Clicked() {
+				a.checkCompanionFirewall(true)
+			}
+		})
 	}
 	note := "在电视侧边栏的「桌面伴侣」里输入，5 分钟内有效"
 	code := a.comp.code

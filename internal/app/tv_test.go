@@ -730,31 +730,43 @@ func TestTVHubProviderAndOpenItem(t *testing.T) {
 	}
 }
 
-// A player picked with 选择程序, as a portable mpv detection misses, becomes
-// the one 外部播放 uses and stays after a restart; once its file is gone it
-// drops out.
-func TestTVCustomExternalPlayer(t *testing.T) {
+// #319: MyTV's 外部播放 opens the player 设置 → 通用 chose, though it was
+// chosen before MyTV opened and MyTV's own old choice says IINA.
+func TestTVUsesTheExternalPlayerSettingsChose(t *testing.T) {
 	t.Parallel()
-	svc := newFakeTVService()
-	a, _, _ := newTVTestApp(t, svc)
+	a, tt, _ := newTVTestApp(t, newFakeTVService())
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA"}, {ID: "mpv", Name: "mpv"}}, true
+	a.ext.id = "mpv"
+	a.ensureTV().state.ExternalPlayerID = "iina"
 	a.switchMode(modeTVBox)
-	bin := filepath.Join(t.TempDir(), "mpv.exe")
-	os.WriteFile(bin, nil, 0o755)
-	a.tvUseCustomPlayer(bin)
-	if got := a.tvHandoffLabel(); got != "用 mpv（自选） 打开" {
+	tvFrames(a, tt, 1)
+	if got := a.tvHandoffLabel(); got != "用 mpv 打开" {
 		t.Fatalf("label = %q", got)
 	}
-	if p, _ := a.tv.tvExternalPlayer(); p.Path != bin {
-		t.Fatalf("player = %+v", p)
+	if a.ext.id != "mpv" {
+		t.Fatalf("MyTV's old choice overrode 设置's: %q", a.ext.id)
 	}
-	if ps := tvbox.DetectExternalPlayers(a.tv.state.CustomPlayerPath); len(ps) == 0 || ps[0].Path != bin {
-		t.Fatalf("saved custom player not found again: %+v", ps)
+}
+
+// A player chosen in MyTV before 设置 → 通用 held the one choice carries over
+// once: 清空 in 设置 afterwards does not bring it back.
+func TestTVOldExternalPlayerChoiceCarriesOver(t *testing.T) {
+	t.Parallel()
+	a, tt, _ := newTVTestApp(t, newFakeTVService())
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA"}, {ID: "mpv", Name: "mpv"}}, true
+	a.ensureTV().state.ExternalPlayerID = "mpv"
+	a.switchMode(modeTVBox)
+	tvFrames(a, tt, 1)
+	if a.ext.id != "mpv" || a.tvHandoffLabel() != "用 mpv 打开" {
+		t.Fatalf("id %q, label %q", a.ext.id, a.tvHandoffLabel())
 	}
-	os.Remove(bin)
-	for _, p := range tvbox.DetectExternalPlayers(bin) {
-		if p.ID == tvbox.CustomPlayerID {
-			t.Fatalf("a deleted custom player is still listed: %+v", p)
-		}
+	if st := tvbox.NewStore(a.tvDir()).LoadState(); st.ExternalPlayerID != "" {
+		t.Fatalf("MyTV still keeps %q", st.ExternalPlayerID)
+	}
+	a.ext.id = ""
+	tvFrames(a, tt, 1)
+	if a.ext.id != "" {
+		t.Fatalf("the old choice came back: %q", a.ext.id)
 	}
 }
 
@@ -796,14 +808,14 @@ func TestTVExternalPlayerHandoff(t *testing.T) {
 	oldCopy := copyText
 	copyText = func(s string) error { copied = append(copied, s); return nil }
 	defer func() { copyText = oldCopy }()
-	a.tv.extPlayers = nil
+	a.ext.players, a.ext.scanned = nil, true
 	a.tvHandoff(tp, false)
 	if len(copied) != 1 || copied[0] != svc.play.URL {
 		t.Fatalf("copied = %v", copied)
 	}
 
-	a.tv.extPlayers = []tvbox.ExternalPlayer{{ID: "mpv", Name: "mpv"}, {ID: "iina", Name: "IINA"}}
-	a.tvSetExternalPlayer("iina")
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "mpv", Name: "mpv"}, {ID: "iina", Name: "IINA"}}, true
+	a.ext.id = "iina"
 	if a.tvHandoffLabel() != "用 IINA 打开" {
 		t.Fatalf("label = %q", a.tvHandoffLabel())
 	}
@@ -847,7 +859,7 @@ func TestTVDefaultExternalPlayer(t *testing.T) {
 	a.switchMode(modeTVBox)
 	a.tvAddSubscription("", "http://nas/t4/tok")
 	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
-	a.tv.extPlayers = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA"}}
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA"}}, true
 	a.openSettings(settingsGeneral)
 	a.settingsExtAdvOpen = true
 	tvFrames(a, tt, 1)
@@ -920,7 +932,7 @@ func TestTVDefaultExternalPlayerFallback(t *testing.T) {
 	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
 	a.tvToggleDefaultExternal()
 
-	a.tv.extPlayers = nil
+	a.ext.players, a.ext.scanned = nil, true
 	a.tvOpenVod(tvbox.Vod{SiteKey: "alist", ID: "v1"})
 	waitTV(t, a, tt, "no player: built-in", func() bool { return a.tv.player != nil && a.tv.player.pl.vp != nil })
 	tp := a.tv.player
@@ -928,7 +940,7 @@ func TestTVDefaultExternalPlayerFallback(t *testing.T) {
 		t.Fatalf("texts %v ext=%d", tt.Texts(), tp.ext)
 	}
 
-	a.tv.extPlayers = []tvbox.ExternalPlayer{{ID: "mpv", Name: "mpv"}}
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "mpv", Name: "mpv"}}, true
 	a.tvPlayEpisode(0, 1, 0)
 	waitTV(t, a, tt, "launching ep2", func() bool { return tp.loading && tp.pl.vp == nil && tp.res != nil })
 	opens := len(opened.urls)
@@ -1103,7 +1115,7 @@ func TestTVRealEndToEndAlistT4Flow(t *testing.T) {
 	// Real external player handoff through media.ExposeProxy serving silent.mp4 without caller needing Referer.
 	var handedURL string
 	var handMu sync.Mutex
-	a.tv.extPlayers = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA", Path: "/Applications/IINA.app"}}
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA", Path: "/Applications/IINA.app"}}, true
 	a.launchExternalPlayer = func(_ tvbox.ExternalPlayer, u, _ string, _ map[string]string) error {
 		handMu.Lock()
 		handedURL = u
@@ -2948,7 +2960,7 @@ func TestTVNeedsExternalPlayerAutoHandoff(t *testing.T) {
 	a.switchMode(modeTVBox)
 	a.tvAddSubscription("", "http://nas/t4/tok")
 	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
-	a.tv.extPlayers = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA"}}
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA"}}, true
 
 	// With an external player available, ErrNeedsExternalPlayer hands off automatically.
 	a.tvOpenVod(tvbox.Vod{SiteKey: "alist", ID: "v1", Title: "蓝光原盘"})
@@ -2958,7 +2970,7 @@ func TestTVNeedsExternalPlayerAutoHandoff(t *testing.T) {
 	}
 
 	// Without an external player (or after switching back to built-in), it shows a clear hint instead of looping.
-	a.tv.extPlayers = nil
+	a.ext.players, a.ext.scanned = nil, true
 	a.tvUseBuiltIn(a.tv.player)
 	waitTV(t, a, tt, "error hint", func() bool { return a.tv.player.errMsg != "" })
 	if !strings.Contains(a.tv.player.errMsg, "A_TRUEHD") || !strings.Contains(a.tv.player.errMsg, "外部播放器") {
@@ -3122,8 +3134,8 @@ func TestTVManualExternalPlayerFailureKeepsPlaying(t *testing.T) {
 	a.tvOpenVod(tvbox.Vod{SiteKey: "alist", ID: "v1", Title: "测试"})
 	waitTV(t, a, tt, "playing", func() bool { return a.tv.player != nil && a.tv.player.pl.vp != nil })
 	_, _, _, fp := opened.last()
-	a.tv.extPlayers = []tvbox.ExternalPlayer{{ID: "mpv", Name: "mpv", Path: "/usr/bin/mpv"}}
-	a.tvSetExternalPlayer("mpv")
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "mpv", Name: "mpv", Path: "/usr/bin/mpv"}}, true
+	a.ext.id = "mpv"
 
 	a.tvHandoff(a.tv.player, false)
 	select {

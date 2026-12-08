@@ -1124,7 +1124,7 @@ func (a *app) tvFinishStream(tp *tvPlayer, gen int, ctx context.Context, cancel 
 			return
 		}
 		if !tp.live && errors.Is(err, media.ErrNeedsExternalPlayer) {
-			if _, ok := t.tvExternalPlayer(); ok && tp.ext != tvExtBuiltIn {
+			if _, ok := a.extPlayer(); ok && tp.ext != tvExtBuiltIn {
 				tp.resume = max(0, resume)
 				a.tvHandoff(tp, true)
 				return
@@ -1534,15 +1534,13 @@ func tvSubChoice(c *ui.Context, i int, name string, nth int, on bool) ui.Element
 // --- External player handoff ---
 
 func (a *app) tvHandoffLabel() string {
-	if a.tv != nil {
-		if p, ok := a.tv.tvExternalPlayer(); ok {
-			return "用 " + p.Name + " 打开"
-		}
+	if p, ok := a.extPlayer(); ok {
+		return "用 " + p.Name + " 打开"
 	}
 	return "外部播放"
 }
 
-// tvHandoff opens tp's stream in the chosen external player, through the
+// tvHandoff opens tp's stream in the player 设置 → 通用 chose, through the
 // loopback proxy when the stream needs headers. By hand it pauses the
 // built-in player, and without an external one copies the address. When auto
 // (默认使用外部播放器打开) the episode belongs to the external player: the
@@ -1558,7 +1556,7 @@ func (a *app) tvHandoff(tp *tvPlayer, auto bool) {
 		a.toast = "还没有可交给外部播放器的地址"
 		return
 	}
-	player, ok := t.tvExternalPlayer()
+	player, ok := a.extPlayer()
 	if !ok {
 		if auto {
 			a.toast = "没有找到外部播放器，已改用内置播放器"
@@ -1791,6 +1789,7 @@ func (a *app) tvStage(c *ui.Context, t *tvApp, tp *tvPlayer) {
 		pinned := tp.paused || tp.dragging || tp.loading || tp.errMsg != "" || tp.detailErr != "" ||
 			tp.menuOpen() || overBar || tp.hud.overlayHovered
 		wantControls, hideIn := tp.hud.want(tp.stageKey(), c.Now(), px, py, over, pinned)
+		a.clearStage = true
 		if hideIn > 0 {
 			c.After(hideIn)
 		}

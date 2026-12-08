@@ -28,8 +28,8 @@ func TestCompanionServiceServesAPairedTV(t *testing.T) {
 	os.WriteFile(sess, []byte(`{"SESSDATA":"desk"}`), 0o600)
 
 	a := &app{settingsFile: filepath.Join(root, "Douyin", "settings.json")}
-	a.setCompanion(true)
-	defer a.setCompanion(false)
+	a.setCompanion(true, false)
+	defer a.setCompanion(false, false)
 	if a.comp.srv == nil || !a.current().Companion {
 		t.Fatalf("service not on: %q", a.comp.err)
 	}
@@ -46,7 +46,7 @@ func TestCompanionServiceServesAPairedTV(t *testing.T) {
 	if len(exp.Files) != 1 || exp.Files[0].Path != "Douyin/bilibili-session.json" || string(exp.Files[0].Data) != `{"SESSDATA":"desk"}` {
 		t.Fatalf("export = %+v", exp.Files)
 	}
-	a.setCompanion(false)
+	a.setCompanion(false, false)
 	if a.comp.srv != nil || a.current().Companion {
 		t.Fatal("service still on")
 	}

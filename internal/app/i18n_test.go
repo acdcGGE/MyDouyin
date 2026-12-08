@@ -116,7 +116,7 @@ func TestEnglishLanguageSetting(t *testing.T) {
 }
 
 // In English the choices still do what they do in Chinese, and save the
-// same values: 评论区位置 and 切走窗口时.
+// same values: 互动面板位置 and 切走窗口时.
 func TestEnglishKeepsChoicesWorking(t *testing.T) {
 	setUILang(langEnglish)
 	defer setUILang("")

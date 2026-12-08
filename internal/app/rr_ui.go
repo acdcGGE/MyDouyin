@@ -57,7 +57,7 @@ func (a *app) rrView(c *ui.Context) {
 		a.topRight(c)
 		ui.Column(c.Key("rr-shell")).Fill().Children(func() {
 			a.rrTopBar(c, r)
-			ui.Column(c.Key("rr-main-body")).Grow(1).MinHeight(0).PaddingStart(contentLeft).Children(func() {
+			ui.Column(c.Key("rr-main-body")).Grow(1).MinHeight(0).PaddingStart(a.pageLeft()).Children(func() {
 				if top := r.top(); top != nil {
 					switch top.kind {
 					case rrPageSearch:

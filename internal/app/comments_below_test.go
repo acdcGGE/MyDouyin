@@ -3,10 +3,12 @@ package app
 import (
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"douyin/internal/dy"
 )
 
-// #207: 评论区位置 下方, chosen in 设置, opens 抖音's comments under the video
+// #207: 互动面板位置 下方, chosen in 设置, opens 抖音's comments under the video
 // across the window; the divider between them sizes them and is kept, the
 // wheel over them scrolls them rather than going to the next video, and
 // closing them gives the video its room back.
@@ -23,11 +25,11 @@ func TestCommentsBelowTheVideo(t *testing.T) {
 		tt.Frame()
 	}
 	click("设置")
-	click("评论区位置选择")
+	click("互动面板位置选择")
 	click("下方")
 	click("关闭设置")
 	if !a.commentsBelow {
-		t.Fatal("评论区位置 下方 not chosen")
+		t.Fatal("互动面板位置 下方 not chosen")
 	}
 
 	items := make([]dy.Comment, 30)
@@ -40,7 +42,7 @@ func TestCommentsBelowTheVideo(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	shot(t, tt, "comments-below.png")
-	split, ok := tt.Access("评论区分隔条")
+	split, ok := tt.Access("互动面板分隔条")
 	divY := split.Bounds.Y + split.Bounds.H - a.commentsH - 6 // the divider, in the gap over the comments
 	first, ok2 := tt.Find("第一条评论")
 	if !ok || !ok2 || first.Y <= divY {
@@ -83,7 +85,7 @@ func TestCommentsBelowTheVideo(t *testing.T) {
 	}
 
 	click("关闭评论")
-	if _, ok := tt.Access("评论区分隔条"); ok || a.sheet != nil {
+	if _, ok := tt.Access("互动面板分隔条"); ok || a.sheet != nil {
 		t.Fatal("closed, the comments still split the room")
 	}
 }
@@ -152,7 +154,7 @@ func TestBiliPanelBelowTheVideo(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	shot(t, tt, "bili-below.png")
-	split, ok := tt.Access("评论区分隔条")
+	split, ok := tt.Access("互动面板分隔条")
 	divY := split.Bounds.Y + split.Bounds.H - a.commentsH - 6
 	stage, ok2 := tt.Access("bili-stage")
 	tabs, ok3 := tt.Find("相关推荐")
@@ -162,7 +164,7 @@ func TestBiliPanelBelowTheVideo(t *testing.T) {
 	_, _ = stage, ok2
 	a.bili.player.drawerOpen = false
 	tt.Frame()
-	if _, ok := tt.Access("评论区分隔条"); ok {
+	if _, ok := tt.Access("互动面板分隔条"); ok {
 		t.Fatal("the panel closed, the room is still split")
 	}
 }
@@ -183,14 +185,70 @@ func TestCommentsBelowClosedFromTheRail(t *testing.T) {
 		r := railButton(t, tt, "评论")
 		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 		tt.Frame()
-		if _, ok := tt.Access("评论区分隔条"); a.sheet == nil || !ok {
+		if _, ok := tt.Access("互动面板分隔条"); a.sheet == nil || !ok {
 			t.Fatalf("theater %v: 评论 left sheet=%v, split %v; want the comments under the video", theater, a.sheet != nil, ok)
 		}
 		r = railButton(t, tt, "评论")
 		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 		tt.Frame()
-		if _, ok := tt.Access("评论区分隔条"); a.sheet != nil || ok {
+		if _, ok := tt.Access("互动面板分隔条"); a.sheet != nil || ok {
 			t.Fatalf("theater %v: 评论 again left sheet=%v, split %v; want them closed", theater, a.sheet != nil, ok)
 		}
+	}
+}
+
+// B 站's side panel: X opens and closes it (#349), and its left edge drags
+// it wider, kept apart from 抖音's comments' width; a double click puts
+// back the default.
+func TestBiliDrawerKeyAndWidth(t *testing.T) {
+	t.Parallel()
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	a.settingsFile = t.TempDir() + "/settings.json"
+	tt.SetSize(1500, 900)
+	a.setFullScreen(true) // 网页全屏: the panel beside the video, at the window's right
+	tt.Frame()
+	bp := a.bili.player
+	open := bp.drawerOpen
+	tt.Key(0, ui.KeyX)
+	tt.Frame()
+	if bp.drawerOpen == open {
+		t.Fatal("X left the side panel as it was")
+	}
+	if !bp.drawerOpen {
+		tt.Key(0, ui.KeyX)
+		tt.Frame()
+	}
+	edgeX := func() float32 {
+		t.Helper()
+		edge, ok := tt.Access("侧栏宽度分隔条")
+		if !ok {
+			t.Fatalf("no edge to drag: %q", tt.Texts())
+		}
+		return edge.Bounds.X
+	}
+	x0 := edgeX() // inside the panel's 1 px border
+	if got := 1500 - 16 - x0 + 1; got != sideW(1500) {
+		t.Fatalf("the panel opens %v wide, want sideW's %v", got, sideW(1500))
+	}
+	tt.Press(x0+4, 400)
+	tt.Move(x0-60, 400)
+	tt.Move(x0-150, 400)
+	tt.Release(x0-150, 400)
+	tt.Frame()
+	if got := 1500 - 16 - edgeX() + 1; (got < sideW(1500)+140 || got > sideW(1500)+155) || a.biliDrawerW != got || a.commentsW != 0 {
+		t.Fatalf("dragged 150 px left: the panel %v wide, kept %v (抖音's %v)", got, a.biliDrawerW, a.commentsW)
+	}
+	flushTestSettings(t, a)
+	next := &app{}
+	next.loadSettings(a.settingsFile)
+	if next.biliDrawerW != a.biliDrawerW {
+		t.Fatalf("read back width %v, want %v", next.biliDrawerW, a.biliDrawerW)
+	}
+	x := edgeX() + 4
+	tt.ClickAt(x, 400)
+	tt.ClickAt(x, 400)
+	tt.Frame()
+	if a.biliDrawerW != 0 || edgeX() != x0 {
+		t.Fatalf("double click: kept %v, the edge at %v, want %v", a.biliDrawerW, edgeX(), x0)
 	}
 }

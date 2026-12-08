@@ -271,6 +271,7 @@ func newLive(vp *ui.VideoPlayer, release func(), vod bool, opts StreamOptions) *
 	if l.normEnabled {
 		l.applyVolumeLocked()
 	}
+	noteLiveOpen()
 	VideoDiagf("player open vod=%v", vod)
 	return l
 }
@@ -583,6 +584,7 @@ func (l *Live) Close() error {
 		return nil
 	}
 	l.closed = true
+	noteLiveClose()
 	vp := l.vp
 	l.vp = nil
 	rel := l.release

@@ -1,5 +1,47 @@
 # PROGRESS
 
+## 第三波桌面跨平台修复与窗口体验的已知局限（2026-12-08，#363 #300 #329 #350 #362 #345 #310 #347）
+
+- **macOS 视频宿主层遮挡网页鼠标移动（#363、#300，`3821ced`）**：播放视频后 `internal/media/layer_darwin.go` 的全窗宿主 `NSView` 即使隐藏画面仍响应 `hitTest:`，导致 WebKit `WKMouseTrackingObserver` 丢弃全部 `mousemove` / `pointermove`，仅放行点击，触发抖音验证码 `[5014][502]`。现改用 `MyDouyinVideoHostView`（`hitTest:` 返回 `0`），未采用 JS 合成事件。`macbox` 实测播视频后弹验证面板 `isTrusted` `mousemove/pointermove` 从 `0/0` 恢复为 `20/20`，原生控件遮挡区不穿透。**尚未在真实字节验证码上复测**；后台隐藏透明签名页本就收不到真实鼠标移动，不在本次修复范围内。
+- **Windows 标题栏三键圆角背板与清屏自动隐藏（#329、#350，mygo `92140d46`、`21c74fb5`，MyDouyin `22d3740`）**：三键悬停/按下背板改为 36×28 DIP 圆角矩形（圆角 6 DIP，关闭键保留系统红色）；`Window.SetWindowButtonsAutoHide(true)` 在清屏且当前帧显示了播放器（抖音/TikTok、红果、B 站点播与直播、人人、TV）时把三键绘制为 `alpha 1` 透明像素，鼠标移入右上角立即显形。纯函数像素单测与 `TestClearScreenHidesWindowButtonsOverPlayers` 通过，**尚未在 Windows 真机核验深浅色/高 DPI 观感与 Snap Layout 悬停菜单**。
+- **最小化缩到托盘与托盘继续播放（#362，`76c0be5`）**：外观与窗口新增「最小化窗口时缩到托盘」（`minimizeToTray`）和「缩到托盘时继续播放」（`trayPlaying`）；进入托盘后「切走窗口时」自动让路，复用后台跟进计时器维持循环与连播。`macbox` 实测 `⌘M` 收进托盘继续播放并正常还原，**尚未在 Windows 真机复测托盘长时循环音频**。
+- **Wayland 长按 `→` 不进 2 倍速（#345，mygo `ea071092`）**：mygo Linux 画布此前拿到键盘焦点就调用 `gtk_im_context_focus_in`，Wayland `im-wayland` 启用 `zwp_text_input_v3` 后 Fcitx 5 把长按重复键拆成「松开 + 按下」，`ShortcutRepeated()` 恒为 `false`。现改为仅在「有键盘焦点 + 聚焦文本输入框 + 未禁输入法」时给输入法焦点。WSL Ubuntu 单测通过，**尚未在真实 Wayland + Fcitx 5 桌面实测**。
+- **Windows Media Foundation 忽略跳转与位置卡死（#310，mygo `a220c48b`）**：MSI（Windows 11 22621）上用无 Range 的流复现了 `SetCurrentTime` 返回 `S_OK` 却不跳转、不发 `SEEKED`、`Position()` 永远卡在目标秒数的同款症状。现改为在「有新画面且引擎未处于 seeking」或 `SetCurrentTime` 失败时释放卡住的目标时间，并记录 `HRESULT`、实际位置、`ready/network state`、`seekable` 范围与 `source flags`。**提报者 Windows 11 26300 上各平台源为何不可跳仍待升级后日志确认**。
+- **红果长暂停后续播头两秒无声诊断（#347，`560565e`）**：代码侧无法区分「mygo 空闲 5 秒关闭 WASAPI 输出后声卡唤醒吞字」与「暂停期预读挤出拆轨 2 MB 音频块导致重连 CDN」。拆轨暂停 10 秒以上续播 2 秒后记录一行 `split: resumed after … the picture moved … and the sound …, the sound sought N times`，待提报者复现日志定位。
+
+## MyBili 一批体验改进的已知局限（2026-12-08，#351 #359 #360 #361 #349）
+
+- **做了什么**：F5 刷新当前列表（#351）；分享一点即复制链接，右键复制 BV 号（#359）；普通视频按本机时间线续播到上次的分 P 和秒数（#360）；画面右键单击/双击可映射到开关评论区、返回上一页、回到首页（#361）；#349 里的首页封面常驻、弹幕滑块、同色括号计数、弹幕占上方黑边、X 开关侧栏与拖拽侧栏宽度。
+- **验证到哪一步**：每项都有行为单测（多数在旧代码上先红后绿），全仓 `go test -short . ./internal/...`、`go vet`、Windows amd64 交叉编译通过；弹幕设置面板、两种合并样式、600 px 侧栏在 headless 渲染里看过。没在真窗口、真 B 站账号下点过，深色/英文界面也没逐项看。
+- **已知局限**：
+  - #360 只读本机时间线（hub），不读登录后 `/x/player/wbi/v2` 的 `last_play_time`：在手机或网页上看到一半，回到这里不会接上。本次之前记下的多 P 视频记录没有分 P（`Ref` 为 0），会在第 1 P 的那个秒数续播，看过一次后就对了。10 秒内、离结尾 5 秒内不续播。
+  - #361 设了双击动作时，单击要等 500 ms（取系统默认双击时间）才执行；系统双击时间调得更长的人，两次点击间隔在 500 ms 以上时会先执行单击再执行双击。只接了点播画面，直播间画面没接。
+  - #349 同色括号只换计数的样式，不像 pakku 那样按重复次数放大字号；默认仍是彩色角标。占上方黑边只对 B 站、人人和分屏副栏生效，下方黑边始终留空。侧栏宽度只有点播页能拖，直播间侧栏仍随窗口。首页封面缓存加到 200 张 / 80 MB（GPU 纹理为主），没在低显存机器上量过。
+  - #349 第 5 项「分 P 下载 / 全部下载」没做：`internal/media` 的 DASH 计划已有纯 Go 的音视频合流（`buildDASHMuxedInit`、`muxDASHSegmentToFMP4`），可以照 `DownloadSABR` 写一个 `DownloadDASH`，任务接进 `dyDownloadJob` 的下载列表（像红果的 `platformHongguo`）；但它是一整个功能（每任务重新取流、地址约 2 小时过期、Referer、画质随登录、分 P 批量、断点续传），要用真实 B 站 CDN 验证，留作单独一批。
+
+## 番茄小说（MyFanqie）功能全量补齐的已知局限（2026-12-08，#323 #353 #354 #355）
+
+- **做法与合入范围**：
+  - **免登录直读与口径收尾（#323，`2a5d67a`、`da50847`、`c4a4ea7`）**：`Service.Chapter` 与 `Service.Directory` 默认优先走匿名 App 通道，自动失效旧 `fanqie-web` 目录快照，失败或付费章节回退网页通道；付费章节/短篇/出版物仍保持锁定。同步更新应用内文案、英文 `i18n`、角标（`番茄正文`/`试读` vs `网页正文`/`网页试读`）、`ROADMAP.md` 与 `#323` 评论，修复 `saveProfileLocked` 建目录顺序与 `app_reader.go` `errors.Is`。
+  - **基础增强（`2635eba`）**：修复分屏副栏阅读器抢占主栏快捷键（未放大时不注册窗口快捷键）；#353 安全子集接入 SSRF 防护 URL 书源导入（复用 `publicClient` DNS+dial 校验、禁 HTTPS 降级、限重定向与 4 MiB 上限，继续显式拒绝 Legado JS 书源）；WebDAV 备份可选同步 `mydouyin-fanqie-shelf.json` 与 `mydouyin-fanqie-sources.json`（合并恢复、404 向后兼容、不被动触发 `ensureFQ` 与钥匙串）；`appClient` 补齐只读 `BookDetail` 与 `Search` 回退（MIT `openfanqie` 端点）。
+  - **听书 TTS MVP（#355，`7e33934`）**：新增 `internal/fq/tts` 与 `internal/app/fq_tts.go`，支持系统离线语音（macOS `/usr/bin/say` WAV、Windows 零 CGO 隐藏 PowerShell SAPI WAV）与 OpenAI 兼容 `/v1/audio/speech`（WAV/MP3，API Key 仅存系统钥匙串，配置页明示第三方音色提示）、失败自动降级系统语音、独立 LRU 磁盘音频缓存（默认 200 MiB，WebDAV `keepLocal` 隔离本机 `cacheDir`）、段落高亮与自动滚动/翻页、下一段预合成、自动切章、`mygo/audio` 0.5x–2.0x 保调变速与 `mygo.NowPlaying`。引入纯 Go `go-mp3`（Apache-2.0），未引入 LGPL `mygo/audio/aac`。
+  - **云端书架同步（#354，`4e7de21`）**：经 `ego-browser` 实测 `fanqienovel.com` 已登录网页书架读写接口（`bookshelf/info/v:version/`、`api/bookshelf/multidetail`、`api/book/simple/info`、`bookshelf/add/v:version`、`bookshelf/delete/v:version`），clean-room 实现 `internal/fq/cloud_shelf.go` 与 `internal/app/fq_shelf_sync.go`。严格只同步内置 `fanqie` 源（自定义书源与全部书签完全隔离），保留本地阅读进度与历史，乐观增删失败回滚，顶栏显示「同步」与「上次同步：HH:MM」，报错显式提示不静默吞错。顺手修复 `auth.go` `/api/reader/user/info` 漏解析 `data.id`。
+  - **整书节流缓存、TXT 导出与阅读快捷键（`30dbde1`）**：新增 `internal/fq/batch.go` 与 `internal/app/fq_batch.go`（默认 `1.0s + 0~600ms` 抖动、每 20 章休 6s、可随时取消、连错 5 次熔断、跳过锁定与已缓存章节、原子 `.part` 导出 UTF-8 TXT）；在 `shortcuts.go` 新增 `scopeFanqie` 与 8 项可自定义阅读快捷键（默认 `[`、`]`、`PageUp`、`PageDown`、`G`、`B`、`R`、`Cmd+F`），并修复副栏放大时 `playerKeys`/`playPause` 抢键及关闭查找栏后焦点残留。
+  - **文档（`9a02581`）**：新增透明底 `docs/fanqie-icon.png`，更新 `README.md` 与 `README.en.md` 至八模式。
+- **已知局限与未验证项**：
+  - **#355 官方听书音色**：`ego-browser` 核查确认 `fanqienovel.com` 网页端无官方听书/TTS 接口（`BookShelf.js` 直接显示「浏览器暂不支持听书」）；官方服务端音色待后续协议抓包或 Sidecar 扩展。Linux 系统离线 TTS 返回 `ErrUnavailable`（可改配 OpenAI 兼容服务）。
+  - **#354 云书架实测缺口**：`ego-browser` 禁用 CDP `Network.getCookies`，未能枚举 HttpOnly Cookie，需用 Go 侧仅带 `allowedFanqieCookies` 的真实登录态复测一次；实测 `multidetail` 与 `simple/info` 均省略 `author`，新同步书籍在打开详情/目录前不显示作者；云端阅读进度（`/api/reader/book/progress`）与分组/置顶字段未纳入本次范围（测试账号为空书架/空进度）。若官网后续启用 `x-secsdk-csrf-token`，需补 `HEAD /ttwid/check/` 握手（`csrf_session_id` 已入白名单）。
+  - **出版物付费判定**：`app_reader.go` 仍保守将 `sale_type == "publication"` 判为 `paidPublication = true`；网页探测发现 `三体I`（`7475670062314032152`）在 `bookPayInfo["0"]` 为 VIP 而在 `bookPayInfo["1967"]` 免费。
+  - **目录回退缓存**：`app_catalog.go` 失败回退写入 `fanqie-web` 快照后，`Service.Directory` 下次仍跳过 24h TTL 重试 App 通道。
+  - **未做项**：`#353` Legado（阅读）JS 书源不计划内置；EPUB 导出、`docs/index.html` 官网页、MyFanqie 实机截图、`FQ_LIVE_TEST=1` 本轮复跑与 Android 平板端未做。
+
+## Windows 长时间连播内存与线程增长的已知局限（2026-12-08，#342）
+
+- **查到什么**：MSI（Windows 11 22621，Intel Arc + RTX 4070 Laptop）桌面会话实测，原先 `mygo/ui/video` 每打开一集视频都新建一套独立的 `ID3D11Device`、`ID3D11DeviceContext` 与 `IMFDXGIDeviceManager`。`IMFMediaEngine::Shutdown()` 与 `Release()` 同步返回那一刻，Media Foundation 后台异步队列仍持有 `mgr=7, ctx=3, dev=27` 个 COM 引用，而 `e.notify` 用假引用计数（恒返回 1）当场调 `CoTaskMemFree`，压测重用该内存块时触发崩溃。对照实验确认：仅残留 1 个 `ID3D11Device` 引用就会钉死 `+17.2` 个驱动工作线程、`+40.0 MiB` 私有内存、`+110` 个句柄；残留整套引擎与设备为 `+18.2~25` 线程、`+65~90 MiB` 私有内存、`+180` 句柄，按红果每分钟切 1 集算，120 分钟正好对应报告的 `2934 线程 / 22167 句柄 / 12.4 GB`。
+- **改了什么**：① `mygo/ui/video/mf_windows.go` 改为全进程共享单个视频 `ID3D11Device` 与 `IMFDXGIDeviceManager`（仅在 `GetDeviceRemovedReason != 0` 时退役重建），关闭引擎释放环形纹理后冲洗上下文；② `e.notify` 改为真实原子 COM 引用计数，等 Media Foundation 最后一个异步引用 `Release` 归零再 `CoTaskMemFree`；③ `mygo/internal/gpu/d3d11` 给共享视频纹理与 NV12 纹理补齐弱引用，窗口最小化空闲 `TrimIdleImages` 与周期 `sweep` 在源表面被 GC 回收后立即释放共享纹理；④ `MyDouyin`「复制诊断信息」新增 `进程资源` 行（Windows 私有内存、线程、句柄，以及各平台 Go 堆、协程、播放器活跃/累计打开数）。
+- **验证到哪一步**：MSI 桌面会话实跑 `mygo` 的 `ui/video` 与 `internal/gpu/d3d11` 单测全过（除原本即失败的 `TestOpenDataContainers`）；`MyDouyin` 接入新 `mygo` 后，双路 1080P CENC 视频（HEVC + H.264）同帧分屏并发硬解正常出画（总线程 47），连续 30 集 `1080×1920` HEVC CENC 预热 + MP4 拆轨 + 响度均衡切集后收尾 `PM=204.6 MiB`、`Threads=46`、`LiveCounts 活跃 0 / 累计 33`。
+- **没覆盖的**：MSI 是 Windows 11 22621，没有报告者的 Windows 11 Pro for Workstations Dev（`10.0.29716`）环境，未在 `29716` 上实跑 2 小时红果自动连播。若 `29716` 的 `mfmediaengine.dll` 自身还有独立于 D3D11 设备的后台线程泄漏，升级后复跑 20 分钟点一次「复制诊断信息」即可从 `进程资源` 行直接确认。
+
 ## Windows 红果拖进度条无效（#310）、切回前台画面卡（#313）没复现（2026-12-07）
 
 - **测了什么**：MSI（Windows 11 22621，Intel Arc + RTX 4070 Laptop）上：① 窗口里用 Media Engine 播 ffmpeg 造的 CENC 加密 MP4、真实红果一集（1080P hvc1，本机放和直连红果 CDN 两种），走 #223 的 MP4 拆轨，拖到 20 s / 40%、+5 s、−10 s、2 倍速，0.1 s 内落到目标，`split sound to` 跟着走；② 编出本仓库的真 App（单独的 APPDATA，复制 Mac 上的红果设备与会话），打开真实剧集，走 `hgSeek` 和 V/方向键同一条 `seekBy`，开着 AI 字幕自动启用，都正常；③ 同进程开一个更大的窗口盖住播放窗口并抢走焦点 10 s，再切回，帧率约 58/s 不掉、画面位置一直走。

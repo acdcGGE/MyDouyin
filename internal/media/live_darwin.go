@@ -312,6 +312,7 @@ func openAsset(asset objc.ID, vod, pixels bool) (*Live, error) {
 		// Start with the first decodable segment. AVPlayer still handles rebuffering.
 		l.player.Send(sel("playImmediatelyAtRate:"), l.speed)
 	}
+	noteLiveOpen()
 	return l, nil
 }
 
@@ -765,6 +766,7 @@ func (l *Live) Close() error {
 		return nil
 	}
 	l.closed = true
+	noteLiveClose()
 	rel := l.release
 	l.release = nil
 	l.player.Send(sel("pause"))

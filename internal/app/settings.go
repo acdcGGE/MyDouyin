@@ -28,66 +28,73 @@ import (
 // (连播, the bullet comments, the definition, the volume). They live beside
 // the login's cookies.
 type settings struct {
-	AutoNext       bool          `json:"autoNext"`
-	ReverseNext    bool          `json:"reverseNext,omitempty"`  // 倒序连播 in an author's works or a 合集 (#229)
-	FollowLatest   bool          `json:"followLatest,omitempty"` // 关注 sorted 最新, the newest videos first (#227)
-	SkipLive       bool          `json:"skipLive,omitempty"`
-	SkipAds        bool          `json:"skipAds,omitempty"`      // 推荐 skips what Douyin marks an ad, 带货 among them (#183)
-	LoudnessNorm   bool          `json:"loudnessNorm,omitempty"` // 音量均衡
-	Danmaku        bool          `json:"danmaku"`
-	DanmakuSpeed   float64       `json:"danmakuSpeed,omitempty"`
-	DanmakuSize    float32       `json:"danmakuSize,omitempty"`
-	DanmakuWeight  int           `json:"danmakuWeight,omitempty"`
-	DanmakuStroke  string        `json:"danmakuStroke,omitempty"`
-	DanmakuOpacity float32       `json:"danmakuOpacity,omitempty"`
-	DanmakuArea    float32       `json:"danmakuArea,omitempty"`
-	DanmakuMerge   *bool         `json:"danmakuMerge,omitempty"` // nil or true folds repeats into one, as 来了×12
-	DanmakuBlock   []string      `json:"danmakuBlock,omitempty"` // words whose bullet comments are not shown
-	Quality        string        `json:"quality"`                // "" or 智能 for Douyin's pick
-	LiveQuality    string        `json:"liveQuality,omitempty"`  // "" or 智能 for live default
-	Volume         float64       `json:"volume"`
-	PlaybackSpeed  float64       `json:"playbackSpeed"`
-	SpeedStep      float64       `json:"speedStep,omitempty"` // 调速步进 of the speed keys
-	Muted          bool          `json:"muted"`
-	AutoUpdate     bool          `json:"autoUpdate"`
-	Theme          string        `json:"theme,omitempty"` // "", "light", or "dark"
-	Mode           string        `json:"mode,omitempty"`
-	StartPage      string        `json:"startPage,omitempty"`   // 抖音's launch page: "" for 引力场, "picks" or "feed" (#257)
-	ModeOrder      []string      `json:"modeOrder,omitempty"`   // the modes' order in the lists, by appMode.String; nil for appMode's (#197)
-	HiddenModes    []string      `json:"hiddenModes,omitempty"` // the modes the lists leave out
-	EdgeDockOff    bool          `json:"edgeDockOff,omitempty"` // the window's left edge brings no mode dock out
-	HGDirect       *bool         `json:"hgDirect,omitempty"`
-	HGSignerURL    string        `json:"hgSignerURL,omitempty"`
-	HGSignerToken  string        `json:"hgSignerToken,omitempty"`
-	HGFeedScope    string        `json:"hgFeedScope,omitempty"`    // what 红果刷剧 plays: "" for all, 真人剧 or 漫剧
-	HGFeedEpisodes bool          `json:"hgFeedEpisodes,omitempty"` // 刷剧's wheel and ↑/↓ go to the next episode, not drama
-	HGNextSeason   *bool         `json:"hgNextSeason,omitempty"`   // nil or true: a season's last episode goes on to the next season's first (#189)
-	HGSourceReader bool          `json:"hgSourceReader,omitempty"` // Media Engine here rejected 红果's HEVC (#52)
-	HGDenseGrid    bool          `json:"hgDenseGrid,omitempty"`    // 红果's series grids show smaller cards, more to a screen (#199)
-	ExtPlayer      string        `json:"extPlayer,omitempty"`      // 外部播放器's ID, "" for the first found (#185)
-	ExtPlayerPath  string        `json:"extPlayerPath,omitempty"`  // the player program picked by hand
-	ExtPlayerArgs  string        `json:"extPlayerArgs,omitempty"`  // the options it starts with: 超分, 插帧
-	ProxyURL       string        `json:"proxyUrl,omitempty"`       // TikTok's proxy, http(s):// or socks5://; "" finds the system's
-	TikTokRegion   string        `json:"tiktokRegion,omitempty"`   // e.g. "US", "JP", "GB"
-	Subtitles      *bool         `json:"subtitles,omitempty"`      // nil or true shows WebVTT subtitles on TikTok
-	SubTranslate   *bool         `json:"subTranslate,omitempty"`   // nil or true translates non-Chinese subtitles to Chinese
-	SubtitleSize   float32       `json:"subtitleSize,omitempty"`   // 字幕大小, a scale of subSizes; 0 for 标准
-	SeeThrough     float64       `json:"seeThrough,omitempty"`     // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
-	CloseToTray    bool          `json:"closeToTray,omitempty"`    // 关闭窗口时缩到托盘 rather than quit
-	BlurAction     string        `json:"blurAction,omitempty"`     // 切走窗口时: "", "pause" or "pip" (#220)
-	KeepOverlays   bool          `json:"keepOverlays,omitempty"`   // 沉浸播放 off: Douyin's overlays stay while it plays (#143)
-	ClearScreen    bool          `json:"clearScreen,omitempty"`    // 清屏模式: video alone, no title/rail/danmaku or bar flash on switch (#247)
-	CommentsBelow  bool          `json:"commentsBelow,omitempty"`  // 评论区位置 下方: 抖音's and B 站's comments open under the video (#207)
-	CommentsHeight float32       `json:"commentsHeight,omitempty"` // their height there, as the divider left it; 0 for the default
-	CommentsWidth  float32       `json:"commentsWidth,omitempty"`  // 抖音's comments' width beside the video, as its divider left it; 0 for the default (#226)
-	DockLabels     bool          `json:"dockLabels,omitempty"`     // 侧栏显示文字: each dock entry's name under its icon (#151)
-	Companion      bool          `json:"companion,omitempty"`      // 客厅伴侣服务: serve paired MyDouyin TVs on the LAN
-	UIScale        float32       `json:"uiScale,omitempty"`        // 界面大小, one of uiScales; 0 for 100%
-	YTQuality      int           `json:"ytQuality,omitempty"`      // MyYouTube's 固定画质, a height of ytQualities; 0 for 自动 (#128)
-	YTTheater      bool          `json:"ytTheater,omitempty"`      // MyYouTube opens videos in 剧场 (#130)
-	AISub          *aisub.Config `json:"aiSub,omitempty"`          // AI 实时字幕用户自填接口配置
-	AISubAuto      bool          `json:"aiSubAuto,omitempty"`      // 无自带字幕时自动启用 AI 字幕
-	Lang           string        `json:"lang,omitempty"`           // 界面语言: "" for Chinese, "en" for English (#228)
+	AutoNext         bool          `json:"autoNext"`
+	ReverseNext      bool          `json:"reverseNext,omitempty"`  // 倒序连播 in an author's works or a 合集 (#229)
+	FollowLatest     bool          `json:"followLatest,omitempty"` // 关注 sorted 最新, the newest videos first (#227)
+	SearchVideos     bool          `json:"searchVideos,omitempty"` // 抖音 searches 视频 only, not 综合 (#358)
+	SkipLive         bool          `json:"skipLive,omitempty"`
+	SkipAds          bool          `json:"skipAds,omitempty"`      // 推荐 skips what Douyin marks an ad, 带货 among them (#183)
+	LoudnessNorm     bool          `json:"loudnessNorm,omitempty"` // 音量均衡
+	Danmaku          bool          `json:"danmaku"`
+	DanmakuSpeed     float64       `json:"danmakuSpeed,omitempty"`
+	DanmakuSize      float32       `json:"danmakuSize,omitempty"`
+	DanmakuWeight    int           `json:"danmakuWeight,omitempty"`
+	DanmakuStroke    string        `json:"danmakuStroke,omitempty"`
+	DanmakuOpacity   float32       `json:"danmakuOpacity,omitempty"`
+	DanmakuArea      float32       `json:"danmakuArea,omitempty"`
+	DanmakuMerge     *bool         `json:"danmakuMerge,omitempty"`     // nil or true folds repeats into one, as 来了×12
+	DanmakuMergeText bool          `json:"danmakuMergeText,omitempty"` // the count as 来了(12) in the comment's white (#349)
+	DanmakuOverBars  bool          `json:"danmakuOverBars,omitempty"`  // comments take the black bar above the picture (#349)
+	DanmakuBlock     []string      `json:"danmakuBlock,omitempty"`     // words whose bullet comments are not shown
+	Quality          string        `json:"quality"`                    // "" or 智能 for Douyin's pick
+	LiveQuality      string        `json:"liveQuality,omitempty"`      // "" or 智能 for live default
+	Volume           float64       `json:"volume"`
+	PlaybackSpeed    float64       `json:"playbackSpeed"`
+	SpeedStep        float64       `json:"speedStep,omitempty"` // 调速步进 of the speed keys
+	Muted            bool          `json:"muted"`
+	AutoUpdate       bool          `json:"autoUpdate"`
+	Theme            string        `json:"theme,omitempty"` // "", "light", or "dark"
+	Mode             string        `json:"mode,omitempty"`
+	StartPage        string        `json:"startPage,omitempty"`   // 抖音's launch page: "" for 引力场, "picks" or "feed" (#257)
+	ModeOrder        []string      `json:"modeOrder,omitempty"`   // the modes' order in the lists, by appMode.String; nil for appMode's (#197)
+	HiddenModes      []string      `json:"hiddenModes,omitempty"` // the modes the lists leave out
+	EdgeDockOff      bool          `json:"edgeDockOff,omitempty"` // the window's left edge brings no mode dock out
+	HGDirect         *bool         `json:"hgDirect,omitempty"`
+	HGSignerURL      string        `json:"hgSignerURL,omitempty"`
+	HGSignerToken    string        `json:"hgSignerToken,omitempty"`
+	HGFeedScope      string        `json:"hgFeedScope,omitempty"`     // what 红果刷剧 plays: "" for all, 真人剧 or 漫剧
+	HGFeedEpisodes   bool          `json:"hgFeedEpisodes,omitempty"`  // 刷剧's wheel and ↑/↓ go to the next episode, not drama
+	HGNextSeason     *bool         `json:"hgNextSeason,omitempty"`    // nil or true: a season's last episode goes on to the next season's first (#189)
+	HGSourceReader   bool          `json:"hgSourceReader,omitempty"`  // Media Engine here rejected 红果's HEVC (#52)
+	HGDenseGrid      bool          `json:"hgDenseGrid,omitempty"`     // 红果's series grids show smaller cards, more to a screen (#199)
+	ExtPlayer        string        `json:"extPlayer,omitempty"`       // 外部播放器's ID, "" for the first found (#185)
+	ExtPlayerPath    string        `json:"extPlayerPath,omitempty"`   // the player program picked by hand
+	ExtPlayerArgs    string        `json:"extPlayerArgs,omitempty"`   // the options it starts with: 超分, 插帧
+	ProxyURL         string        `json:"proxyUrl,omitempty"`        // TikTok's proxy, http(s):// or socks5://; "" finds the system's
+	TikTokRegion     string        `json:"tiktokRegion,omitempty"`    // e.g. "US", "JP", "GB"
+	Subtitles        *bool         `json:"subtitles,omitempty"`       // nil or true shows WebVTT subtitles on TikTok
+	SubTranslate     *bool         `json:"subTranslate,omitempty"`    // nil or true translates non-Chinese subtitles to Chinese
+	SubtitleSize     float32       `json:"subtitleSize,omitempty"`    // 字幕大小, a scale of subSizes; 0 for 标准
+	SeeThrough       float64       `json:"seeThrough,omitempty"`      // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
+	CloseToTray      bool          `json:"closeToTray,omitempty"`     // 关闭窗口时缩到托盘 rather than quit
+	MinimizeToTray   bool          `json:"minimizeToTray,omitempty"`  // 最小化窗口时缩到托盘 (#362)
+	TrayKeepsPlaying bool          `json:"trayPlaying,omitempty"`     // 缩到托盘时继续播放 rather than pause (#362)
+	BlurAction       string        `json:"blurAction,omitempty"`      // 切走窗口时: "", "pause" or "pip" (#220)
+	KeepOverlays     bool          `json:"keepOverlays,omitempty"`    // 沉浸播放 off: Douyin's overlays stay while it plays (#143)
+	ClearScreen      bool          `json:"clearScreen,omitempty"`     // 清屏模式: video alone, no title/rail/danmaku or bar flash on switch (#247)
+	CommentsBelow    bool          `json:"commentsBelow,omitempty"`   // 互动面板位置 下方: every mode's comments and live chat open under the video (#207, #325)
+	CommentsHeight   float32       `json:"commentsHeight,omitempty"`  // their height there, as the divider left it; 0 for the default
+	CommentsWidth    float32       `json:"commentsWidth,omitempty"`   // 抖音's comments' width beside the video, as its divider left it; 0 for the default (#226)
+	BiliDrawerWidth  float32       `json:"biliDrawerWidth,omitempty"` // MyBili video's side panel's, as its edge left it; 0 for the default (#349)
+	DockLabels       bool          `json:"dockLabels,omitempty"`      // 侧栏显示文字: each dock entry's name under its icon (#151)
+	DockAway         bool          `json:"dockAway,omitempty"`        // 播放时隐藏侧栏: the dock out of the way while a video plays (#331)
+	Companion        bool          `json:"companion,omitempty"`       // 客厅伴侣服务: serve paired MyDouyin TVs on the LAN
+	UIScale          float32       `json:"uiScale,omitempty"`         // 界面大小, one of uiScales; 0 for 100%
+	YTQuality        int           `json:"ytQuality,omitempty"`       // MyYouTube's 固定画质, a height of ytQualities; 0 for 自动 (#128)
+	YTTheater        bool          `json:"ytTheater,omitempty"`       // MyYouTube opens videos in 剧场 (#130)
+	AISub            *aisub.Config `json:"aiSub,omitempty"`           // AI 实时字幕用户自填接口配置
+	AISubAuto        bool          `json:"aiSubAuto,omitempty"`       // 无自带字幕时自动启用 AI 字幕
+	Lang             string        `json:"lang,omitempty"`            // 界面语言: "" for Chinese, "en" for English (#228)
 
 	// AcfunLater is MyAcFun's 稍后再看, newest first.
 	AcfunLater []acfun.Video `json:"acfunLater,omitempty"`
@@ -103,6 +110,8 @@ type settings struct {
 	AcfunLikeScanAt int64  `json:"acfunLikeScanAt,omitempty"`
 	BiliGridDensity string `json:"biliGridDensity,omitempty"` // MyBili feed card density: "", "medium", or "compact"
 	BiliWatchLayout string `json:"biliWatchLayout,omitempty"` // MyBili watch page layout: "" (classic wide) or "immersive"
+	BiliRightClick  string `json:"biliRightClick,omitempty"`  // a right click on the picture: a biliRightAction, "" for none (#361)
+	BiliRightDouble string `json:"biliRightDouble,omitempty"` // a right double click on it
 
 	// 空降助手 (#278): off with no server until the user fills one in, and
 	// each category's policy where not its default.
@@ -121,6 +130,8 @@ type settings struct {
 	FQSidecarURL         string `json:"fqSidecarURL,omitempty"`
 	FQSidecarAllowRemote bool   `json:"fqSidecarAllowRemote,omitempty"`
 	FQSidecarChapterPath string `json:"fqSidecarChapterPath,omitempty"`
+
+	FQTTS *fqTTSSettingsJSON `json:"fqTTS,omitempty"`
 
 	// KeyBindings are the shortcuts bound to other keys than their defaults,
 	// by keyAction id, as "speedUp": "Shift+Period"; "" for none.
@@ -172,6 +183,7 @@ func (s settings) equal(other settings) bool {
 	return s.AutoNext == other.AutoNext &&
 		s.ReverseNext == other.ReverseNext &&
 		s.FollowLatest == other.FollowLatest &&
+		s.SearchVideos == other.SearchVideos &&
 		s.SkipLive == other.SkipLive &&
 		s.SkipAds == other.SkipAds &&
 		s.LoudnessNorm == other.LoudnessNorm &&
@@ -183,6 +195,8 @@ func (s settings) equal(other settings) bool {
 		s.DanmakuOpacity == other.DanmakuOpacity &&
 		s.DanmakuArea == other.DanmakuArea &&
 		eqBoolPtr(s.DanmakuMerge, other.DanmakuMerge, true) &&
+		s.DanmakuMergeText == other.DanmakuMergeText &&
+		s.DanmakuOverBars == other.DanmakuOverBars &&
 		slices.Equal(s.DanmakuBlock, other.DanmakuBlock) &&
 		s.Quality == other.Quality &&
 		s.LiveQuality == other.LiveQuality &&
@@ -214,13 +228,19 @@ func (s settings) equal(other settings) bool {
 		s.SubtitleSize == other.SubtitleSize &&
 		s.SeeThrough == other.SeeThrough &&
 		s.CloseToTray == other.CloseToTray &&
+		s.MinimizeToTray == other.MinimizeToTray &&
+		s.TrayKeepsPlaying == other.TrayKeepsPlaying &&
 		s.BlurAction == other.BlurAction &&
+		s.BiliRightClick == other.BiliRightClick &&
+		s.BiliRightDouble == other.BiliRightDouble &&
 		s.KeepOverlays == other.KeepOverlays &&
 		s.ClearScreen == other.ClearScreen &&
 		s.CommentsBelow == other.CommentsBelow &&
 		s.CommentsHeight == other.CommentsHeight &&
 		s.CommentsWidth == other.CommentsWidth &&
+		s.BiliDrawerWidth == other.BiliDrawerWidth &&
 		s.DockLabels == other.DockLabels &&
+		s.DockAway == other.DockAway &&
 		s.Companion == other.Companion &&
 		s.UIScale == other.UIScale &&
 		s.YTQuality == other.YTQuality &&
@@ -251,6 +271,7 @@ func (s settings) equal(other settings) bool {
 		strings.TrimSpace(s.FQSidecarURL) == strings.TrimSpace(other.FQSidecarURL) &&
 		s.FQSidecarAllowRemote == other.FQSidecarAllowRemote &&
 		strings.TrimSpace(s.FQSidecarChapterPath) == strings.TrimSpace(other.FQSidecarChapterPath) &&
+		eqFQTTSSettings(s.FQTTS, other.FQTTS) &&
 		maps.Equal(s.KeyBindings, other.KeyBindings)
 }
 
@@ -283,7 +304,7 @@ func (a *app) loadSettings(file string) {
 		hgDirect = *s.HGDirect
 	}
 	a.autoNext, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, !s.Danmaku, s.Quality, s.LiveQuality, s.AutoUpdate
-	a.reverseNext, a.followLatest = s.ReverseNext, s.FollowLatest
+	a.reverseNext, a.followLatest, a.searchVideos = s.ReverseNext, s.FollowLatest, s.SearchVideos
 	a.setSkipLive(s.SkipLive)
 	a.setSkipAds(s.SkipAds)
 	a.setDanmakuStyle(danmakuStyle{
@@ -295,6 +316,8 @@ func (a *app) loadSettings(file string) {
 		Area:    s.DanmakuArea,
 	})
 	a.dmMergeOff = s.DanmakuMerge != nil && !*s.DanmakuMerge
+	a.dmMergeText = s.DanmakuMergeText
+	a.dmOverBars = s.DanmakuOverBars
 	a.setDanmakuBlock(s.DanmakuBlock)
 	a.orbit.theme = s.Theme
 	a.mode = parseAppMode(s.Mode)
@@ -333,13 +356,16 @@ func (a *app) loadSettings(file string) {
 	a.subSize = s.SubtitleSize
 	a.seeThrough = min(maxSeeThrough, max(0, s.SeeThrough))
 	a.closeToTray = s.CloseToTray
+	a.minimizeToTray, a.trayKeepsPlaying = s.MinimizeToTray, s.TrayKeepsPlaying
 	if slices.ContainsFunc(blurActions, func(b struct{ value, label string }) bool { return b.value == s.BlurAction }) {
 		a.blurAction = s.BlurAction
 	}
+	a.biliRight = [2]biliRightAction{parseBiliRightAction(s.BiliRightClick), parseBiliRightAction(s.BiliRightDouble)}
 	a.keepOverlay = s.KeepOverlays
 	a.setClear(s.ClearScreen)
 	a.commentsBelow, a.commentsH, a.commentsW = s.CommentsBelow, max(0, s.CommentsHeight), max(0, s.CommentsWidth)
-	a.dockLabels = s.DockLabels
+	a.biliDrawerW = max(0, s.BiliDrawerWidth)
+	a.dockLabels, a.dockAwayWhilePlaying = s.DockLabels, s.DockAway
 	a.comp.on = s.Companion // started once the hub's log is open (Run)
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
@@ -379,6 +405,7 @@ func (a *app) loadSettings(file string) {
 	a.fqSidecarURL = strings.TrimSpace(s.FQSidecarURL)
 	a.fqSidecarAllowRemote = s.FQSidecarAllowRemote
 	a.fqSidecarChapterPath = strings.TrimSpace(s.FQSidecarChapterPath)
+	a.applyFQTTSSettings(s.FQTTS)
 	a.applyTikTokRegion(s.TikTokRegion)
 	if s.ProxyURL != "" {
 		if err := a.applyProxySetting(s.ProxyURL); err != nil {
@@ -438,6 +465,7 @@ func (a *app) current() settings {
 		AutoNext:          a.autoNext,
 		ReverseNext:       a.reverseNext,
 		FollowLatest:      a.followLatest,
+		SearchVideos:      a.searchVideos,
 		SkipLive:          a.skipLive,
 		SkipAds:           a.skipAds,
 		LoudnessNorm:      a.loudnessNorm,
@@ -449,6 +477,8 @@ func (a *app) current() settings {
 		DanmakuOpacity:    dm.Opacity,
 		DanmakuArea:       dm.Area,
 		DanmakuMerge:      dmMerge,
+		DanmakuMergeText:  a.dmMergeText,
+		DanmakuOverBars:   a.dmOverBars,
 		DanmakuBlock:      a.dmBlock,
 		Quality:           a.quality,
 		LiveQuality:       a.liveQuality,
@@ -482,13 +512,19 @@ func (a *app) current() settings {
 		SubtitleSize:      a.subSize,
 		SeeThrough:        a.seeThrough,
 		CloseToTray:       a.closeToTray,
+		MinimizeToTray:    a.minimizeToTray,
+		TrayKeepsPlaying:  a.trayKeepsPlaying,
 		BlurAction:        a.blurAction,
+		BiliRightClick:    string(a.biliRight[0]),
+		BiliRightDouble:   string(a.biliRight[1]),
 		KeepOverlays:      a.keepOverlay,
 		ClearScreen:       a.clear,
 		CommentsBelow:     a.commentsBelow,
 		CommentsHeight:    a.commentsH,
 		CommentsWidth:     a.commentsW,
+		BiliDrawerWidth:   a.biliDrawerW,
 		DockLabels:        a.dockLabels,
+		DockAway:          a.dockAwayWhilePlaying,
 		Companion:         a.comp.on,
 		UIScale:           onOff(a.uiScale == 1, 0, a.uiScale),
 		AcfunLater:        a.acfunLater,
@@ -521,6 +557,7 @@ func (a *app) current() settings {
 		FQSidecarURL:         strings.TrimSpace(a.fqSidecarURL),
 		FQSidecarAllowRemote: a.fqSidecarAllowRemote,
 		FQSidecarChapterPath: strings.TrimSpace(a.fqSidecarChapterPath),
+		FQTTS:                a.exportFQTTSSettings(),
 	}
 }
 
@@ -916,9 +953,9 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.keepOverlay = !on
 				}
 			})
-			row("评论区位置", "抖音与 B 站评论展开位置，下方支持拖动调高", func() {
+			row("互动面板位置", "评论区和直播互动展开的位置，下方支持拖动调高", func() {
 				cur := onOff(a.commentsBelow, "下方", "右侧")
-				seg("commentsBelow", "评论区位置选择", cur, []string{"右侧", "下方"}, func(v string) {
+				seg("commentsBelow", "互动面板位置选择", cur, []string{"右侧", "下方"}, func(v string) {
 					a.commentsBelow = v == "下方"
 				})
 			})
@@ -953,6 +990,13 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.dmMergeOff = !merge
 				}
 			})
+			if merge {
+				row("合并计数样式", "彩色角标「来了×12」，或同色括号「来了(12)」", func() {
+					seg("dmMergeText", "合并计数样式", onOff(a.dmMergeText, "同色括号", "彩色角标"), []string{"彩色角标", "同色括号"}, func(v string) {
+						a.dmMergeText = v == "同色括号"
+					})
+				})
+			}
 			row("弹幕屏蔽词", "含以下词的弹幕不显示，仅保存在本机", func() {
 				ui.Row(c.Key("dmBlock-wrap")).Width(210).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
 					Background(pal.searchTint).Border(1, onOff(c.Focused(a.dmBlockBox), pal.focusBorder, pal.searchBorder)).Children(func() {
@@ -1027,6 +1071,9 @@ func (a *app) settingsBody(c *ui.Context) {
 			row("侧栏显示文字", "左侧栏图标下方常驻名称，宽度不变", func() {
 				ui.Switch(c.Key("dockLabels"), &a.dockLabels).Label(tl("侧栏显示文字开关"))
 			})
+			row("播放时隐藏侧栏", "播放视频时左侧栏收起，画面用满宽度；鼠标移到窗口左边缘时滑出", func() {
+				ui.Switch(c.Key("dockAway"), &a.dockAwayWhilePlaying).Label(tl("播放时隐藏侧栏开关"))
+			})
 		})
 
 		group("窗口行为", func() {
@@ -1042,8 +1089,14 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.blurAction, a.blurResume, a.blurPip = blurActions[slices.Index(labels, v)].value, nil, false
 				})
 			})
-			row("关闭窗口时缩到托盘", "暂停视频并保留托盘图标，右键托盘退出", func() {
+			row("关闭窗口时缩到托盘", "保留托盘图标，点图标回到窗口，右键托盘退出", func() {
 				ui.Switch(c.Key("closeToTray"), &a.closeToTray).Label(tl("关闭窗口时缩到托盘"))
+			})
+			row("最小化窗口时缩到托盘", "最小化时也收进托盘；在托盘里不再按「切走窗口时」处理", func() {
+				ui.Switch(c.Key("minimizeToTray"), &a.minimizeToTray).Label(tl("最小化窗口时缩到托盘"))
+			})
+			row("缩到托盘时继续播放", "关闭或最小化到托盘后不暂停，适合听音乐", func() {
+				ui.Switch(c.Key("trayKeepsPlaying"), &a.trayKeepsPlaying).Label(tl("缩到托盘时继续播放"))
 			})
 			row("透明度", "窗口置顶和小窗时生效，也可按 "+seeThroughKeyName+" 或右键置顶按钮", func() {
 				tenths := math.Round(a.seeThrough * 10) // whole steps: a step of 0.1 snaps 0.7 down to 0.6
@@ -1069,6 +1122,23 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.hgNextSeasonOff = !nextSeason
 				}
 			})
+			for i, what := range [2]struct{ key, title, note string }{
+				{"biliRightClick", "B 站画面右键单击", "在 B 站视频画面上按一下鼠标右键"},
+				{"biliRightDouble", "B 站画面右键双击", "设了双击时，单击会稍等片刻确认不是双击"},
+			} {
+				row(what.title, what.note, func() {
+					labels, cur := make([]string, len(biliRightActions)), ""
+					for j, r := range biliRightActions {
+						labels[j] = r.label
+						if r.value == a.biliRight[i] {
+							cur = r.label
+						}
+					}
+					seg(what.key, what.title, cur, labels, func(v string) {
+						a.biliRight[i] = biliRightActions[slices.Index(labels, v)].value
+					})
+				})
+			}
 			sponsorPill := onOff(a.sponsor.ready(), "已开启", "未开启")
 			disclosure("sponsor", "B 站空降助手", "按社区标注跳过广告、片头片尾，兼容 SponsorBlock 协议", sponsorPill, a.sponsor.ready(), &a.settingsSponsorOpen, func() {
 				a.sponsorRows(c, row, seg)
@@ -1124,7 +1194,7 @@ func (a *app) settingsBody(c *ui.Context) {
 				a.tvAdvancedSettings(c, &rows)
 			})
 		})
-		a.fqSettingsSection(c, group, row, seg)
+		a.fqSettingsSection(c, group, row, seg, disclosure)
 
 	case settingsKeys:
 		ui.Row(c.Key("keys-search-wrap")).Height(34).PaddingX(12).Gap(8).Radius(9).Margin(0, 0, 12, 0).AlignItems(ui.Center).
@@ -1213,7 +1283,7 @@ func (a *app) settingsBody(c *ui.Context) {
 							a.keyRec = nil
 						}
 						if r.other == actNone {
-							pill(rec, "按下新的快捷键，Esc 取消，⌫ 清除", pal.accent)
+							pill(rec, "按下新的快捷键或鼠标侧键，Esc 取消，⌫ 清除", pal.accent)
 							return
 						}
 						rec.Children(func() {

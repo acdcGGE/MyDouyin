@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/media"
@@ -1119,6 +1120,24 @@ func TestYTSignInRefusalOffersVerify(t *testing.T) {
 	}
 }
 
+// Google's verification page sits over the main pane, so it counts as a
+// YouTube dialog: the video under it hides and player keys stop (#339).
+func TestYTModalOpenCountsVerify(t *testing.T) {
+	t.Parallel()
+	a := &app{mode: modeYouTube, yt: &ytApp{verify: &mygo.WebView{}}}
+	if !a.ytModalOpen() {
+		t.Fatal("ytModalOpen() = false with the verification page open")
+	}
+	a.mode = modeBili
+	if a.ytModalOpen() {
+		t.Fatal("ytModalOpen() = true outside YouTube mode")
+	}
+	a.mode, a.yt.verify = modeYouTube, nil
+	if a.ytModalOpen() {
+		t.Fatal("ytModalOpen() = true with no YouTube dialog open")
+	}
+}
+
 // A seek that waits for its data shows a spinner until the video plays on;
 // a video waiting for its first picture shows none (its cover shows).
 func TestYTSeekShowsSpinnerUntilVideoPlaysOn(t *testing.T) {
@@ -1622,6 +1641,35 @@ func TestYTDefaultTheaterOpensWithoutSidePanel(t *testing.T) {
 	ytOpenAndWait(t, a, tt, "second")
 	if a.theater {
 		t.Fatal("with the default off a video opens in the regular layout")
+	}
+}
+
+// 清屏, kept from another mode or the settings, leaves MyYouTube's play bar
+// to the pointer as the other players do: 剧场 hides the Dock and the top
+// bar, so without it nothing shows and nothing leads out (#318).
+func TestYTClearScreenKeepsBarOnHover(t *testing.T) {
+	t.Parallel()
+	for _, theater := range []bool{false, true} {
+		a, tt, _ := ytPlayerHarness(t, filepath.Join(t.TempDir(), "settings.json"), nil, nil)
+		a.ytTheater = theater
+		a.setClear(true)
+		ytOpenAndWait(t, a, tt, "first")
+		tt.Advance(10 * time.Second)
+		tt.Frame()
+		if _, ok := tt.Find("进度"); ok {
+			t.Fatalf("theater %v: 清屏 should start with the bar hidden", theater)
+		}
+		tt.Move(500, 400)
+		tt.Frame()
+		tt.Move(520, 410)
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		for _, want := range []string{"进度", "倍速", onOff(theater, "退出剧场", "剧场")} {
+			if _, ok := tt.Find(want); !ok {
+				t.Fatalf("theater %v: moving the pointer in 清屏 should show %q, texts %q", theater, want, tt.Texts())
+			}
+		}
 	}
 }
 

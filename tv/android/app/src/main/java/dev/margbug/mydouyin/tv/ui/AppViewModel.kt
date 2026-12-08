@@ -118,9 +118,15 @@ data class PlaybackQueue(val cards: List<MediaCard>, val index: Int, val feedKey
     }
 }
 
-/** Live channels the player can step through with CH+/CH- or the channel list. */
+/** Live channels the player can step through with ↑↓, CH± or the channel list. */
 data class LiveList(val groups: List<Pair<String, List<MediaCard>>>, val index: Int) {
     val flat: List<MediaCard> get() = groups.flatMap { it.second }
+
+    /** The channel [delta] away, round past either end as a TV's channels go; null with no other channel. */
+    fun step(delta: Int): Int? {
+        val n = flat.size
+        return if (n < 2) null else ((index + delta) % n + n) % n
+    }
 }
 
 enum class KeyboardLayout { T9, LETTERS }
@@ -897,11 +903,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         resolve(requestFor(card))
     }
 
+    /** ↑↓, CH± or a swipe on live (#352): the channel's name shows at once, before its stream resolves. */
     private fun liveStep(delta: Int) {
         val l = liveList ?: return
-        val n = l.flat.size
-        if (n == 0) return
-        playLiveChannel(((l.index + delta) % n + n) % n)
+        val i = l.step(delta) ?: return showToast("没有别的直播可以切换")
+        val card = l.flat[i]
+        showToast("${i + 1}/${l.flat.size}  " + listOf(card.author, card.title).filter { it.isNotEmpty() }.joinToString(" · "))
+        playLiveChannel(i)
     }
 
     /** MyTV live channels become cards so every live source shares one player path. */

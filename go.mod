@@ -24,6 +24,7 @@ require (
 	github.com/Workiva/go-datastructures v1.1.5 // indirect
 	github.com/cloudflare/circl v1.6.2 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
+	github.com/hajimehoshi/go-mp3 v0.3.4 // indirect
 	github.com/klauspost/compress v1.18.7 // indirect
 	github.com/orzogc/fastws v1.0.5-0.20230809182400-6c9094d8c52e // indirect
 	github.com/segmentio/asm v1.2.0 // indirect
@@ -49,4 +50,4 @@ tool github.com/egoist/mygo/cmd/mygo
 // them.
 replace github.com/beilunyang/openhongguo => github.com/margbug01/openhongguo v0.4.2-0.20261203031615-37a904767800
 
-replace github.com/egoist/mygo => github.com/acdcGGE/mygo v0.11.2-0.20261207135255-6fee5774ffa3
+replace github.com/egoist/mygo => github.com/acdcGGE/mygo v0.11.2-20261208062129-c4ee33cea9ae

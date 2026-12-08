@@ -16,7 +16,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -196,8 +195,6 @@ type tvApp struct {
 	diagDismissed bool
 	pendingOpen   *tvOpenReq
 
-	extPlayers      []tvbox.ExternalPlayer
-	extDetected     bool
 	extProxyRelease func()
 
 	// DLNA 投屏: renderers found on the LAN, kept across players.
@@ -305,8 +302,7 @@ type tvApp struct {
 	// tvLongPressDelay searches its title, as TVBox on Android does.
 	posterPress tvLongPress
 
-	playerPicking bool // the 选择程序 dialog is open
-	configCardGen int  // cancels stale config-center detail callbacks (#200)
+	configCardGen int // cancels stale config-center detail callbacks (#200)
 
 	// Download link and file chooser state on the Android engine settings card.
 	compFilePicking     bool
@@ -574,17 +570,17 @@ func (a *app) tvEnsureActiveLoaded() {
 	if t.svc == nil {
 		return
 	}
-	if !t.extDetected {
-		t.extDetected = true
-		custom := t.state.CustomPlayerPath
-		go func() {
-			ps := tvbox.DetectExternalPlayers(custom)
-			a.post(func() {
-				if a.tv == t && len(t.extPlayers) == 0 {
-					t.extPlayers = ps
-				}
-			})
-		}()
+	// MyTV kept a 外部播放器 of its own before 设置 → 通用 held the one
+	// choice (#319): one chosen there carries over once, unless 设置 has one.
+	if t.state.ExternalPlayerID != "" || t.state.CustomPlayerPath != "" {
+		if a.ext.id == "" {
+			a.ext.id = t.state.ExternalPlayerID
+			if p := t.state.CustomPlayerPath; p != "" {
+				a.ext.path, a.ext.scanned = p, false
+			}
+		}
+		t.state.ExternalPlayerID, t.state.CustomPlayerPath = "", ""
+		t.saveState()
 	}
 	if t.loaded == nil && !t.configLoading && t.configErr == "" {
 		if sub, ok := t.initialSub(); ok {
@@ -2490,68 +2486,11 @@ func (t *tvApp) liveChannels() []tvbox.LiveChannel {
 
 // --- External players ---
 
-// tvExternalPlayer is the player handoff uses: the one chosen in 我的, else the
-// first found on this machine.
-func (t *tvApp) tvExternalPlayer() (tvbox.ExternalPlayer, bool) {
-	for _, p := range t.extPlayers {
-		if p.ID == t.state.ExternalPlayerID {
-			return p, true
-		}
-	}
-	if len(t.extPlayers) > 0 {
-		return t.extPlayers[0], true
-	}
-	return tvbox.ExternalPlayer{}, false
-}
-
-func (a *app) tvSetExternalPlayer(id string) {
-	t := a.ensureTV()
-	t.state.ExternalPlayerID = id
-	t.saveState()
-}
-
 func (a *app) tvToggleDefaultExternal() {
 	t := a.ensureTV()
 	t.state.DefaultExternalPlayer = !t.state.DefaultExternalPlayer
 	t.saveState()
 	a.toast = onOff(t.state.DefaultExternalPlayer, "点播影片会直接用外部播放器打开，直播仍用内置播放器", "已改回内置播放器播放")
-}
-
-// tvPickExternalPlayer lets the user point at a player installed where
-// detection does not look, as a portable mpv, and makes it the one used.
-func (a *app) tvPickExternalPlayer() {
-	t := a.ensureTV()
-	if t.playerPicking {
-		return
-	}
-	t.playerPicking = true
-	opts := mygo.OpenDialogOptions{Parent: a.win, Title: tl("选择外部播放器")}
-	if runtime.GOOS == "windows" {
-		opts.Filters = []mygo.FileFilter{{Name: "播放器程序", Extensions: []string{"exe"}}}
-	} else if runtime.GOOS == "darwin" {
-		opts.Filters = []mygo.FileFilter{{Name: "应用程序", Extensions: []string{"app"}}}
-	}
-	go func() {
-		paths, err := mygo.Dialog.Open(opts)
-		a.post(func() {
-			t.playerPicking = false
-			if err != nil || len(paths) == 0 || a.tv != t {
-				return
-			}
-			a.tvUseCustomPlayer(paths[0])
-		})
-	}()
-}
-
-// tvUseCustomPlayer saves path as the external player and selects it.
-func (a *app) tvUseCustomPlayer(path string) {
-	t := a.ensureTV()
-	t.state.CustomPlayerPath, t.state.ExternalPlayerID = path, tvbox.CustomPlayerID
-	t.saveState()
-	t.extPlayers = tvbox.DetectExternalPlayers(path)
-	if p, ok := t.tvExternalPlayer(); ok && p.ID == tvbox.CustomPlayerID {
-		a.toast = "「外部播放」会用 " + p.Name + " 打开"
-	}
 }
 
 // tvErrorText is a calm Chinese message for the client's known errors.

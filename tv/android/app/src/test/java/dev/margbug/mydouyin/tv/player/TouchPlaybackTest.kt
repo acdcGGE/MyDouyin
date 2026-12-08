@@ -32,10 +32,10 @@ class TouchPlaybackTest {
 
     @Test
     fun swipeUpAdvancesAndSwipeDownGoesBack() {
-        assertEquals(1, shortFeedSwipeStep(-92f, 40f))
-        assertEquals(-1, shortFeedSwipeStep(92f, 40f))
-        assertNull(shortFeedSwipeStep(-21f, 40f))
-        assertNull(shortFeedSwipeStep(21f, 40f))
+        assertEquals(1, swipeStep(-92f, 40f))
+        assertEquals(-1, swipeStep(92f, 40f))
+        assertNull(swipeStep(-21f, 40f))
+        assertNull(swipeStep(21f, 40f))
     }
 
     @Test
@@ -43,6 +43,22 @@ class TouchPlaybackTest {
         assertEquals(15_251L, touchSeekPosition(0.25f, 61_004L))
         assertEquals(0L, touchSeekPosition(-0.1f, 61_004L))
         assertEquals(61_004L, touchSeekPosition(1.1f, 61_004L))
+    }
+
+    @Test
+    fun aPressOnTheSeekBarLandsWhereItIsAlongTheTrack() {
+        // The TV bar has no inset: a press a quarter across is a quarter in (#365).
+        assertEquals(15_251L, seekBarPosition(250f, 1_000f, 0f, 61_004L))
+        assertEquals(0L, seekBarPosition(-12f, 1_000f, 0f, 61_004L))
+        assertEquals(61_004L, seekBarPosition(1_030f, 1_000f, 0f, 61_004L))
+        // The touch bar's track starts and ends 16 px in, under its thumb.
+        assertEquals(0L, seekBarPosition(10f, 1_032f, 16f, 60_000L))
+        assertEquals(30_000L, seekBarPosition(516f, 1_032f, 16f, 60_000L))
+        assertEquals(60_000L, seekBarPosition(1_020f, 1_032f, 16f, 60_000L))
+        // A stream with no length, or a bar not laid out yet, seeks nowhere and never divides by zero.
+        assertEquals(0L, seekBarPosition(500f, 1_000f, 0f, 0L))
+        assertEquals(0L, seekBarPosition(500f, 1_000f, 0f, -1L))
+        assertEquals(0L, seekBarPosition(0f, 0f, 0f, 60_000L))
     }
 
     @Test

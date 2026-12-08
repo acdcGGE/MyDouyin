@@ -1559,6 +1559,11 @@ func (a *app) rrPlayerView(c *ui.Context, r *rrApp, pg *rrPage) {
 	}
 	rp.drawerFull.follow(a.theater, &rp.drawerOpen)
 
+	below := a.commentsBelow && rp.drawerOpen // 互动面板位置 下方: the panel under the video (#325)
+	if a.theater && below {
+		a.theaterBelow(c, "rr-theater-below", func() { a.rrStage(c, r, rp, false) }, func() { a.rrDrawer(c, r, rp, winW-32) })
+		return
+	}
 	if a.theater {
 		ui.Row(c.Key("rr-player-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {
 			a.rrStage(c, r, rp, false)
@@ -1570,7 +1575,7 @@ func (a *app) rrPlayerView(c *ui.Context, r *rrApp, pg *rrPage) {
 	}
 
 	inset := rrPageInset(winW)
-	ui.Row(c.Key("rr-player-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(18).AlignItems(ui.Stretch).Children(func() {
+	watchMain := func() {
 		ui.Column(c.Key("rr-watch-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			a.rrWatchHeader(c, r, rp)
 			if rp.detail.AuthorityRestricted > 1 {
@@ -1580,6 +1585,15 @@ func (a *app) rrPlayerView(c *ui.Context, r *rrApp, pg *rrPage) {
 			a.rrDanmakuFooterBar(c, r, rp)
 			a.rrWatchToolbarAndDesc(c, rp, winH)
 		})
+	}
+	if below {
+		ui.Column(c.Key("rr-player-below")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Children(func() {
+			a.belowSplit(c, "rr-below", 360, watchMain, func() { a.rrDrawer(c, r, rp, winW-2*inset) })
+		})
+		return
+	}
+	ui.Row(c.Key("rr-player-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(18).AlignItems(ui.Stretch).Children(func() {
+		watchMain()
 		if rp.drawerOpen {
 			a.rrDrawer(c, r, rp, sideW(winW))
 		}
@@ -1729,7 +1743,8 @@ func (a *app) rrDanmakuFooterBar(c *ui.Context, r *rrApp, rp *rrPlayer) {
 }
 
 func (a *app) rrWatchToolbarAndDesc(c *ui.Context, rp *rrPlayer, winH float32) {
-	ui.Scroll(c.Key("rr-watch-foot:"+rp.drama.ID)).MaxHeight(watchFootMaxHeight(winH, rp.descOpen)).Shrink(0).FillWidth().
+	shrink := onOff[float32](a.commentsBelow && rp.drawerOpen, 1, 0) // over the panel, it gives the video room and scrolls (#325)
+	ui.Scroll(c.Key("rr-watch-foot:"+rp.drama.ID)).MaxHeight(watchFootMaxHeight(winH, rp.descOpen)).Shrink(shrink).MinHeight(0).FillWidth().
 		AlignItems(ui.Stretch).Padding(14, 2, 0, 2).Gap(12).TrackScroll(&rp.footScroll).Children(func() {
 		intro := strings.TrimSpace(rrFirstNonEmpty(rp.detail.Intro, rp.drama.Brief))
 		var text func(int) ui.Element
@@ -1819,6 +1834,7 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 		pinned := rp.paused || rp.dragging || rp.loading || rp.errMsg != "" ||
 			rp.qualityOpen || rp.speedOpen || rp.volumeOpen || rp.subtitleOpen || rp.dmSettingsOpen || overBar || overOverlay
 		wantControls, hideIn := rp.hud.want(rp.stageKey(), now, px, py, over, pinned)
+		a.clearStage = true
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
@@ -1851,7 +1867,7 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 		a.rrTick(rp, at, dur)
 
 		if !a.clear && !rp.playingTrailer {
-			top, height := biliPictureBand(rp.pl.vp, bounds)
+			top, height := a.danmakuBand(rp.pl.vp, bounds)
 			ui.Box(c.Key("rr-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, "rr-danmaku-layer", !rp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
 					if overBar || rp.hud.overlayHovered {
@@ -1995,7 +2011,7 @@ func (a *app) rrControls(c *ui.Context, r *rrApp, rp *rrPlayer, at, dur time.Dur
 	hasMulti := len(rp.detail.Episodes) > 1 && !rp.playingTrailer
 	hasQuality := len(rp.pb.Qualities) > 0 || rp.pb.Quality != ""
 	winW, _ := a.roomSize(c)
-	fit := a.fitFor(c, rp.pl.vp, w, rrPlayerBarBase, sidePanel(&rp.drawerOpen, sideW(winW)))
+	fit := a.fitFor(c, rp.pl.vp, w, rrPlayerBarBase, a.drawerPanel(&rp.drawerOpen, sideW(winW)))
 	show := fitBar(w-fit.width(), rrPlayerBarBase, []float32{
 		rrPlayerBarDrawer:     61,
 		rrPlayerBarNav:        onOff(hasMulti, float32(70), 0),
@@ -2358,7 +2374,7 @@ func (a *app) rrVolumeButton(c *ui.Context, rp *rrPlayer) {
 
 func (a *app) rrDrawer(c *ui.Context, r *rrApp, rp *rrPlayer, width float32) {
 	rp.drawerW = width
-	ui.Column(c.Key("rr-drawer")).Width(width).MinHeight(0).Radius(12).Clip().
+	a.panelWidth(ui.Column(c.Key("rr-drawer")), width).MinHeight(0).Radius(12).Clip().
 		Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		// Drama summary header card.
 		ui.Row(c.Key("rr-drawer-head")).Padding(12, 12, 12, 16).Gap(10).AlignItems(ui.Center).Children(func() {

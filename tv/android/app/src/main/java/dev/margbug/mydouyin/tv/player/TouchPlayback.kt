@@ -48,6 +48,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -56,6 +58,7 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
@@ -124,10 +127,46 @@ internal fun TouchPlayerHeader(title: String, visible: Boolean, modifier: Modifi
 internal fun touchSeekPosition(fraction: Float, durationMs: Long): Long =
     (fraction.coerceIn(0f, 1f).toDouble() * durationMs.coerceAtLeast(0)).roundToLong()
 
+/** Where a press [x] px across a seek bar [width] px wide lands, its track [inset] px in from each end. */
+internal fun seekBarPosition(x: Float, width: Float, inset: Float, durationMs: Long): Long =
+    touchSeekPosition((x - inset) / (width - 2 * inset).coerceAtLeast(1f), durationMs)
+
+/**
+ * A seek bar under a finger or a pointer (#365): a press anywhere jumps there, and a drag follows
+ * it. [onPreview] gets where the press is until it lifts, then null; [onSeek] gets where it lifted.
+ * The press is taken even with no duration to seek in, so it never reaches the picture behind; a
+ * mouse's other buttons pass through, as [dev.margbug.mydouyin.tv.ui.tvPointerClick] lets them.
+ */
+@Composable
+internal fun Modifier.seekBarInput(durationMs: Long, inset: Dp, onPreview: (Long?) -> Unit, onSeek: (Long) -> Unit): Modifier {
+    val preview by rememberUpdatedState(onPreview)
+    val seek by rememberUpdatedState(onSeek)
+    return pointerInput(durationMs) {
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            if (down.type == PointerType.Mouse && !currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
+            down.consume()
+            if (durationMs <= 0) return@awaitEachGesture
+            fun positionAt(x: Float) = seekBarPosition(x, size.width.toFloat(), inset.toPx(), durationMs)
+            var at = positionAt(down.position.x)
+            preview(at)
+            try {
+                if (horizontalDrag(down.id) { change ->
+                        at = positionAt(change.position.x)
+                        preview(at)
+                        change.consume()
+                    }
+                ) seek(at)
+            } finally {
+                preview(null)
+            }
+        }
+    }
+}
+
 @Composable
 internal fun TouchSeekBar(positionMs: Long, durationMs: Long, onSeek: (Long) -> Unit) {
     var previewMs by remember { mutableStateOf<Long?>(null) }
-    val seek by rememberUpdatedState(onSeek)
     val displayMs = previewMs ?: positionMs
     val fraction = (displayMs.toFloat() / durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
     val accent = LocalAccent.current
@@ -141,24 +180,7 @@ internal fun TouchSeekBar(positionMs: Long, durationMs: Long, onSeek: (Long) -> 
                     true
                 }
             }
-            .then(if (durationMs > 0) Modifier.pointerInput(durationMs) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    down.consume()
-                    val inset = 8.dp.toPx()
-                    fun positionAt(x: Float) = touchSeekPosition((x - inset) / (size.width - 2 * inset).coerceAtLeast(1f), durationMs)
-                    previewMs = positionAt(down.position.x)
-                    try {
-                        if (horizontalDrag(down.id) { change ->
-                                previewMs = positionAt(change.position.x)
-                                change.consume()
-                            }
-                        ) previewMs?.let(seek)
-                    } finally {
-                        previewMs = null
-                    }
-                }
-            } else Modifier),
+            .seekBarInput(durationMs, 8.dp, { previewMs = it }, onSeek),
     ) {
         val inset = 8.dp.toPx()
         val start = Offset(inset, center.y)
@@ -240,10 +262,25 @@ internal fun BoxScope.TouchLockLayer(lock: TouchLock, controlsShown: Boolean, on
     }
 }
 
-internal fun shortFeedSwipeStep(dragPx: Float, thresholdPx: Float): Int? = when {
+/** A swipe up of [thresholdPx] or more is the next item (+1), down the one before (-1). */
+internal fun swipeStep(dragPx: Float, thresholdPx: Float): Int? = when {
     dragPx <= -thresholdPx -> 1
     dragPx >= thresholdPx -> -1
     else -> null
+}
+
+/** Vertical swipes as [swipeStep]s: the short feed's videos, live channels (#352). */
+@Composable
+internal fun Modifier.verticalSwipeSteps(key: Any?, onStep: (Int) -> Unit): Modifier {
+    val step by rememberUpdatedState(onStep)
+    return pointerInput(key) {
+        var distance = 0f
+        val threshold = 40.dp.toPx()
+        detectVerticalDragGestures(
+            onDragStart = { distance = 0f },
+            onDragEnd = { swipeStep(distance, threshold)?.let(step) },
+        ) { _, delta -> distance += delta }
+    }
 }
 
 @Composable
@@ -254,15 +291,7 @@ internal fun Modifier.shortFeedTouchGestures(
     onStep: (Int) -> Unit,
 ): Modifier {
     val tap by rememberUpdatedState(onTap)
-    val step by rememberUpdatedState(onStep)
-    return pointerInput(sessionId) {
-        var distance = 0f
-        val threshold = 40.dp.toPx()
-        detectVerticalDragGestures(
-            onDragStart = { distance = 0f },
-            onDragEnd = { shortFeedSwipeStep(distance, threshold)?.let(step) },
-        ) { _, delta -> distance += delta }
-    }.pointerInput(pb, sessionId) {
+    return verticalSwipeSteps(sessionId, onStep).pointerInput(pb, sessionId) {
         var boosted = false
         detectTapGestures(
             onTap = { tap() },

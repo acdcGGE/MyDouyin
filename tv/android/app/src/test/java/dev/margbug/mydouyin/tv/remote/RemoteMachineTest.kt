@@ -139,13 +139,29 @@ class RemoteMachineTest {
 
     @Test
     fun livePlayerKeepsChannelListAndChannelStep() {
-        val live = Driver(RemoteState.LongPlayer(true, RemoteState.BrowseContent)).down(CHANNEL_DOWN).down(OK)
+        val live = Driver(RemoteState.LongPlayer(true, RemoteState.BrowseContent)).down(CHANNEL_DOWN).tap(OK)
         assertEquals(LongPhase.ChannelList, (live.state as RemoteState.LongPlayer).phase)
         live.intent(UiIntent.PickedFromList)
         assertEquals(LongPhase.Playing, (live.state as RemoteState.LongPlayer).phase)
         live.down(RIGHT)
         assertEquals("live has no seek", LongPhase.ChannelList, (live.state as RemoteState.LongPlayer).phase)
         assertEquals(listOf(Effect.ChannelStep(1)), live.effects)
+    }
+
+    @Test
+    fun liveUpDownChangeChannelOncePerPressAndHeldOkOpensSettings() {
+        val live = Driver(RemoteState.LongPlayer(true, RemoteState.BrowseContent))
+        live.down(DOWN).down(DOWN, repeat = 1).up(DOWN).tap(UP)
+        assertEquals(LongPhase.Playing, (live.state as RemoteState.LongPlayer).phase)
+        assertEquals(listOf(Effect.ChannelStep(1), Effect.ChannelStep(-1)), live.effects)
+
+        live.down(OK).down(OK, repeat = 1).up(OK)
+        assertEquals(LongPhase.BottomDrawer, (live.state as RemoteState.LongPlayer).phase)
+        listOf(UP, DOWN).forEach { live.down(it); assertFalse("settings keep ${it.name}", live.lastConsumed) }
+        live.tap(BACK).tap(OK)
+        assertEquals(LongPhase.ChannelList, (live.state as RemoteState.LongPlayer).phase)
+        listOf(UP, DOWN).forEach { live.down(it); assertFalse("channel list keeps ${it.name}", live.lastConsumed) }
+        assertEquals("no step while a panel is open", 2, live.effects.size)
     }
 
     @Test

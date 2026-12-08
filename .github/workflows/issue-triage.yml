@@ -43,6 +43,7 @@ jobs:
               "mode:youtube": { color: "ff0000", description: "YouTube 模式" },
               "mode:renren": { color: "1e88e5", description: "人人视频模式" },
               "mode:mytv": { color: "7c4dff", description: "影视 / TVBox 模式" },
+              "mode:fanqie": { color: "ff6b35", description: "番茄小说模式" },
             };
 
             function parseSections(md) {
@@ -87,6 +88,7 @@ jobs:
             if (/YouTube/i.test(modeField)) toAdd.add("mode:youtube");
             if (/人人|MyRenren/i.test(modeField)) toAdd.add("mode:renren");
             if (/MyTV|TVBox|影视/i.test(modeField)) toAdd.add("mode:mytv");
+            if (/番茄|MyFanqie/i.test(modeField)) toAdd.add("mode:fanqie");
 
             const missing = [];
             const compactTitle = title.replace(/\s+/g, "");

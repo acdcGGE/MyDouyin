@@ -7,6 +7,8 @@ body:
       value: |
         谢谢你来反馈！为了能一次定位到问题，下面带 * 的都要填。
         同时遇到好几个问题，请分开提，一个 issue 一件事。
+
+        > ⚠️ 别运行评论里陌生人贴的 PowerShell（`iex`、`irm`）或 `curl … | sh` 命令。维护者从不让你粘贴运行远程脚本。
   - type: checkboxes
     id: preflight
     attributes:
@@ -56,6 +58,7 @@ body:
         - YouTube（MyYouTube）
         - 人人视频（MyRenren）
         - 影视（MyTV / TVBox）
+        - 番茄小说（MyFanqie）
         - 不分模式（窗口、设置、更新、快捷键等）
     validations:
       required: true

@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"path/filepath"
 	"runtime"
 	"sync/atomic"
 	"testing"
@@ -407,5 +408,37 @@ func TestNewDefaultsYieldToCustomKeys(t *testing.T) {
 	}
 	if b := resolveKeys(map[string]string{"like": "T"}); b[actLike].name != "T" || len(b[actSplit].combos) != 0 { // #288
 		t.Fatalf("T bound to 点赞 before 分屏 had it: 点赞 %q 分屏 %q", b[actLike].name, b[actSplit].name)
+	}
+}
+
+// #331: a mouse's side button binds in 快捷键 as a key does, and then does
+// its action rather than going back; the settings read it back.
+func TestMouseSideButtonBinds(t *testing.T) {
+	t.Parallel()
+	a, tt, _ := newPlayingShortVideo(t)
+	a.settingsFile = filepath.Join(t.TempDir(), "settings.json")
+	a.pages = append(a.pages, stub("@作者", 1))
+	a.pages[1].list = a.pages[0].list
+	a.openSettings(settingsKeys)
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "修改打开/关闭评论的快捷键")
+	tt.Frame()
+	tt.Key(0, ui.KeyBack)
+	tt.Frame()
+	if a.keyRec != nil || !a.settingsOpen || a.bound(actComments).name != "鼠标侧键（后退）" {
+		t.Fatalf("side button while recording: recording %v, 设置 open %v, 评论 %q", a.keyRec, a.settingsOpen, a.bound(actComments).name)
+	}
+	a.settingsOpen = false
+	tt.Frame()
+	tt.Key(0, ui.KeyBack)
+	tt.Frame()
+	if a.sheet == nil || len(a.pages) != 2 {
+		t.Fatalf("side button bound to 评论: comments open %v, %d pages; want them open, nothing gone back", a.sheet != nil, len(a.pages))
+	}
+	flushTestSettings(t, a)
+	next := &app{}
+	next.loadSettings(a.settingsFile)
+	if next.bound(actComments).name != "鼠标侧键（后退）" {
+		t.Fatalf("read back: %v", next.keyOverrides)
 	}
 }

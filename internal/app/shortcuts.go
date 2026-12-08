@@ -30,12 +30,20 @@ const (
 	scopeDouyin                     // 抖音 and TikTok's short videos
 	scopeDouyinOnly                 // 抖音 only
 	scopeHG                         // 红果短剧's episodes
+	scopeBili                       // MyBili's videos and live rooms
+	scopeFanqie                     // 番茄小说阅读
 	scopeWindow                     // the window, whatever it shows: 循环切换模式
 	scopeGlobal                     // system wide, the app focused or not: 老板键
 )
 
 func (s keyScope) overlaps(o keyScope) bool {
-	return s == o || s == scopePlayer || o == scopePlayer || s == scopeGlobal || o == scopeGlobal || s == scopeWindow || o == scopeWindow ||
+	if s == o || s == scopeGlobal || o == scopeGlobal || s == scopeWindow || o == scopeWindow {
+		return true
+	}
+	if s == scopeFanqie || o == scopeFanqie {
+		return false
+	}
+	return s == scopePlayer || o == scopePlayer ||
 		s == scopeDouyin && o == scopeDouyinOnly || s == scopeDouyinOnly && o == scopeDouyin
 }
 
@@ -77,6 +85,15 @@ const (
 	actLocalTrash
 	actSplit
 	actHGDownload
+	actBiliDrawer
+	actFQPrevChapter
+	actFQNextChapter
+	actFQPrevPage
+	actFQNextPage
+	actFQTOC
+	actFQBookmark
+	actFQTTSToggle
+	actFQFind
 	actCount
 	actNone keyActionID = -1
 )
@@ -179,6 +196,17 @@ var keyActions = [actCount]keyAction{
 	actHGSeason:   {"hgSeason", scopeHG, "选季：换到下一季", []keyCombo{{ui.Shift, ui.KeyE}}, func(a *app, _ *slot) { a.hgNextSeason(a.hg.player) }},
 	actHGDownload: {"hgDownload", scopeHG, "下载这一集到「下载」", key1(ui.KeyV), func(a *app, _ *slot) { a.hgDownload(a.hg.player, a.hg.player.epIdx) }},
 
+	actBiliDrawer: {"biliDrawer", scopeBili, "打开/收起侧栏（评论、选集等）", key1(ui.KeyX), func(a *app, _ *slot) { a.biliToggleDrawer() }},
+
+	actFQPrevChapter: {"fq_prev_chapter", scopeFanqie, "上一章", key1(ui.KeyBracketLeft), nil},
+	actFQNextChapter: {"fq_next_chapter", scopeFanqie, "下一章", key1(ui.KeyBracketRight), nil},
+	actFQPrevPage:    {"fq_prev_page", scopeFanqie, "上一页", key1(ui.KeyPageUp), nil},
+	actFQNextPage:    {"fq_next_page", scopeFanqie, "下一页", key1(ui.KeyPageDown), nil},
+	actFQTOC:         {"fq_toc", scopeFanqie, "打开/收起目录", key1(ui.KeyG), nil},
+	actFQBookmark:    {"fq_bookmark", scopeFanqie, "添加/移除快速书签", key1(ui.KeyB), nil},
+	actFQTTSToggle:   {"fq_tts_toggle", scopeFanqie, "听书播放/暂停", key1(ui.KeyR), nil},
+	actFQFind:        {"fq_find", scopeFanqie, "书内查找", []keyCombo{{ui.Cmd, ui.KeyF}}, nil},
+
 	actCycleMode: {"cycleMode", scopeWindow, "循环切换模式", key1(ui.KeyM), nil},
 	actSplit:     {"split", scopeWindow, "分屏：打开；主栏在播长视频时固定到分屏，否则退出分屏", key1(ui.KeyT), nil},
 
@@ -243,6 +271,8 @@ var keyGroups = []struct {
 	{"抖音 / TikTok", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
 	{"本地视频", nil, []keyActionID{actLocalCategory, actLocalTrash}},
 	{"红果短剧", nil, []keyActionID{actHGComments, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actHGDownload}},
+	{"哔哩哔哩", []fixedKey{{"F5", "刷新首页、动态等当前列表或搜索结果"}}, []keyActionID{actBiliDrawer}},
+	{"番茄小说阅读", nil, []keyActionID{actFQPrevChapter, actFQNextChapter, actFQPrevPage, actFQNextPage, actFQTOC, actFQBookmark, actFQTTSToggle, actFQFind}},
 	{"窗口", []fixedKey{
 		{onOff(runtime.GOOS == "darwin", "⌘1 / ⌘2 / ⌘3 / ⌘4 / ⌘5 / ⌘6 / ⌘7 / ⌘8", "Ctrl + 1 / 2 / 3 / 4 / 5 / 6 / 7 / 8"), "切换抖音 / 红果短剧 / TikTok / 哔哩哔哩 / YouTube / 人人视频 / MyTV / 番茄小说"},
 		{pinKeyName, "窗口置顶"},
@@ -290,6 +320,8 @@ var keyNames = func() []keyName {
 		{ui.KeySlash, "Slash", "/"}, {ui.KeySemicolon, "Semicolon", ";"}, {ui.KeyQuote, "Quote", "'"},
 		{ui.KeyBracketLeft, "BracketLeft", "["}, {ui.KeyBracketRight, "BracketRight", "]"},
 		{ui.KeyBackslash, "Backslash", "\\"}, {ui.KeyBackquote, "Backquote", "`"},
+		// A mouse's side buttons, which mygo sends as Back and Forward (#331).
+		{ui.KeyBack, "MouseBack", "鼠标侧键（后退）"}, {ui.KeyForward, "MouseForward", "鼠标侧键（前进）"},
 	}
 	for k := ui.KeyA; k <= ui.KeyZ; k++ {
 		s := string(rune('A' + k - ui.KeyA))
@@ -416,7 +448,13 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		b[id] = bind(combos)
 	}
 	// Existing custom bindings take precedence over defaults added later.
-	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actCycleMode, actDownload, actLocalCategory, actLocalTrash, actSplit, actHGDownload} {
+	for _, id := range []keyActionID{
+		actNotInterested, actRecommend, actRotateVideo, actResetRotation,
+		actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason,
+		actCycleMode, actDownload, actLocalCategory, actLocalTrash, actSplit, actHGDownload,
+		actFQPrevChapter, actFQNextChapter, actFQPrevPage, actFQNextPage,
+		actFQTOC, actFQBookmark, actFQTTSToggle, actFQFind,
+	} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured && len(keyOwners(&b, id, actNone, act.keys[0])) > 0 {
 			b[id] = bind([]keyCombo{})
@@ -433,6 +471,20 @@ func (a *app) bound(id keyActionID) *boundKeys {
 		return &defaultBindings[id]
 	}
 	return &a.keys[id]
+}
+
+var fqKeyActionIDs = []keyActionID{
+	actFQPrevChapter, actFQNextChapter, actFQPrevPage, actFQNextPage,
+	actFQTOC, actFQBookmark, actFQTTSToggle, actFQFind,
+}
+
+func (a *app) fqShortcutBound(k keyCombo) bool {
+	for _, id := range fqKeyActionIDs {
+		if slices.Contains(a.bound(id).combos, k) {
+			return true
+		}
+	}
+	return false
 }
 
 // setKeyBindings puts b in place, and keeps the keys that are not the
@@ -660,7 +712,7 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 		}
 		a.fwd.held = false
 	}
-	if blocked {
+	if blocked || (a.fqBeside() && a.split.zoomed) {
 		return
 	}
 	scope := scopePlayer // the players without keys of their own
@@ -672,6 +724,7 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 	case a.rrPlaying() && a.rr.player != nil:
 	case (a.tvPlaying() || a.tvLivePlaying()) && a.tv.player != nil:
 	case a.biliPlaying() || a.biliLivePlaying():
+		scope = scopeBili
 	case s != nil:
 		scope = scopeDouyin
 	default:
@@ -742,6 +795,9 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 // playPause is what the 播放/暂停 keys do in the player showing, nil without
 // one that takes them now.
 func (a *app) playPause(blocked, shortVideoBlocked bool) func() {
+	if a.fqBeside() && a.split.zoomed {
+		return nil
+	}
 	switch {
 	case a.isShortVideo():
 		if !shortVideoBlocked {

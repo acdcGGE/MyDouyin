@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -274,6 +275,103 @@ func TestBiliHandoffHandsTheDASHTracksFromWhereItPlays(t *testing.T) {
 	}
 }
 
+// sdrOnlyBili is B 站 as on Windows: the built-in player shows SDR only,
+// and HDRPlayURL fetches 真彩 HDR for 外部播放.
+type sdrOnlyBili struct {
+	*stubBiliService
+	hdrFn    func(ctx context.Context) (bili.Playback, error)
+	hdrCalls []string
+}
+
+func (s *sdrOnlyBili) SDROnly() bool { return true }
+
+func (s *sdrOnlyBili) HDRPlayURL(ctx context.Context, bvid string, epID, cid int64) (bili.Playback, error) {
+	s.mu.Lock()
+	s.hdrCalls = append(s.hdrCalls, fmt.Sprintf("%s/%d/%d", bvid, epID, cid))
+	s.mu.Unlock()
+	return s.hdrFn(ctx)
+}
+
+// #334: where the built-in player shows SDR only, 外部播放 hands a 大会员 on
+// 自动 the video's 真彩 HDR, and the 4K SDR it plays when the video has no
+// HDR, the request fails, or 720P was picked by hand. A second click while
+// HDR is being fetched hands nothing more over.
+func TestBiliHandoffUpgradesToHDRWhereBuiltInIsSDROnly(t *testing.T) {
+	t.Parallel()
+	hdrPB := bili.Playback{
+		Quality: 125, Duration: 3 * time.Minute,
+		DASH: &bili.DASHStream{
+			Video: bili.DASHMedia{ID: 125, URLs: []string{"https://upos.bilivideo.com/hdr125.m4s"}, InitRange: "0-999", IndexRange: "1000-1500", Codecs: "hvc1.2.4.L153.90", Width: 3840, Height: 2160},
+			Audio: &bili.DASHMedia{ID: 30280, URLs: []string{"https://upos.bilivideo.com/a192.m4s"}, InitRange: "0-600", IndexRange: "601-900", Codecs: "mp4a.40.2"},
+		},
+		MediaHeaders: map[string]string{"Referer": "https://www.bilibili.com/video/BV1uV4y1d7K2/"},
+	}
+	for _, tc := range []struct {
+		name     string
+		hdr      func(context.Context) (bili.Playback, error)
+		wantQN   int
+		wantSrc  string
+		wantCall bool
+	}{
+		{"hdr", func(context.Context) (bili.Playback, error) { return hdrPB, nil }, 0, "https://upos.bilivideo.com/hdr125.m4s", true},
+		{"no hdr", func(context.Context) (bili.Playback, error) { return bili.Playback{}, bili.ErrNoHDR }, 0, "https://upos.bilivideo.com/4k.m4s", true},
+		{"error", func(context.Context) (bili.Playback, error) { return bili.Playback{}, errors.New("HTTP 412") }, 0, "https://upos.bilivideo.com/4k.m4s", true},
+		{"720P by hand", func(context.Context) (bili.Playback, error) { return hdrPB, nil }, 64, "https://upos.bilivideo.com/4k.m4s", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stub := &stubBiliService{loggedIn: true, account: bili.Account{MID: 77, VIPType: 2}}
+			stub.playURLFn = func(_ context.Context, bvid string, cid int64, _ int) (bili.Playback, error) {
+				return bili.Playback{
+					BVID: bvid, CID: cid, Quality: 120, URL: "https://upos.bilivideo.com/4k.m4s", Duration: 3 * time.Minute,
+					DASH: &bili.DASHStream{
+						Video: bili.DASHMedia{ID: 120, URLs: []string{"https://upos.bilivideo.com/4k.m4s"}, InitRange: "0-999", IndexRange: "1000-1500", Codecs: "avc1.640033", Width: 3840, Height: 2160},
+						Audio: &bili.DASHMedia{ID: 30280, URLs: []string{"https://upos.bilivideo.com/a192.m4s"}, InitRange: "0-600", IndexRange: "601-900", Codecs: "mp4a.40.2"},
+					},
+				}, nil
+			}
+			gate := make(chan struct{})
+			svc := &sdrOnlyBili{stubBiliService: stub, hdrFn: func(ctx context.Context) (bili.Playback, error) {
+				<-gate
+				return tc.hdr(ctx)
+			}}
+			a, tt, opened := newBiliTestApp(t, svc)
+			h := recordHandoffs(a)
+			a.switchMode(modeBili)
+			a.biliOpenVideo(bili.Video{AID: 200, BVID: "BV1uV4y1d7K2", CID: 2001, Title: "HDR 测试片"})
+			waitUntil(t, a, tt, "video playing", func() bool { return a.bili.player != nil && a.bili.player.pl.vp != nil && !a.bili.player.loading })
+			opened.at(0).setPos(30 * time.Second)
+			a.bili.player.wantQN = tc.wantQN
+
+			a.biliHandoff()
+			a.biliHandoff() // a double click, while HDR is on its way
+			close(gate)
+			waitUntil(t, a, tt, "mpv launched", func() bool {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return len(h.calls) == 1 && h.calls[0].args != nil && !a.ext.handing
+			})
+			got := h.call(0)
+			if got.src != tc.wantSrc || got.opts.DASH == nil || got.opts.DASH.Video.URLs[0] != tc.wantSrc || got.opts.DASH.Audio == nil {
+				t.Fatalf("handed over %q DASH %+v, want %s", got.src, got.opts.DASH, tc.wantSrc)
+			}
+			if tc.wantSrc == hdrPB.DASH.Video.URLs[0] && got.opts.Headers["Referer"] != hdrPB.MediaHeaders["Referer"] {
+				t.Fatalf("HDR stream went over with headers %v", got.opts.Headers)
+			}
+			wantMpv(t, got.args, "30", "HDR 测试片", "http://127.0.0.1:5000/s/tok0/stream.m3u8")
+			svc.mu.Lock()
+			calls := svc.hdrCalls
+			svc.mu.Unlock()
+			if tc.wantCall != (len(calls) == 1) || len(calls) > 1 || (tc.wantCall && calls[0] != "BV1uV4y1d7K2/0/2001") {
+				t.Fatalf("HDR requests %q, want one: %v", calls, tc.wantCall)
+			}
+			if a.bili.player.pb.Quality != 120 {
+				t.Fatalf("the built-in player moved to qn=%d", a.bili.player.pb.Quality)
+			}
+		})
+	}
+}
+
 // #201: a B 站 live room goes to mpv at the address the built-in player
 // opened, as a live stream, with no start: mpv joins at the head.
 func TestBiliLiveHandoffJoinsAtTheHead(t *testing.T) {
@@ -415,9 +513,40 @@ func TestRRHandoffHandsTheEpisodeWithItsHeaders(t *testing.T) {
 	}
 }
 
-// extFits lays the player out from wide to narrow: 外部播放 shows on the
-// widest bar, and wherever it shows it keeps clear of the time, which keeps
-// its width, and of the buttons beside it that always show.
+// #332: a program picked with 选择程序, the only one in the list, goes with
+// 设置 → 通用's 清空, and the settings forget it.
+func TestExtPlayerClearDropsTheProgramPickedByHand(t *testing.T) {
+	t.Parallel()
+	bin := filepath.Join(t.TempDir(), "mpvnet.exe")
+	if err := os.WriteFile(bin, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 16)})
+	a.loadSettings(filepath.Join(t.TempDir(), "settings.json"))
+	a.ext.id, a.ext.path = tvbox.CustomPlayerID, bin // as 选择程序 leaves them
+	tt := newTester(a)
+	a.openSettings(settingsGeneral)
+	tt.Frame()
+	shot(t, tt, "ext-custom.png")
+	if !tt.HasText("mpvnet（自选）") || a.saved.ExtPlayerPath != bin {
+		t.Fatalf("picked program not shown or kept (%q): %q", a.saved.ExtPlayerPath, tt.Texts())
+	}
+	if err := tt.Click("清空"); err != nil {
+		t.Fatalf("清空: %v; %q", err, tt.Texts())
+	}
+	tt.Frame()
+	shot(t, tt, "ext-cleared.png")
+	if tt.HasText("mpvnet（自选）") || tt.HasText("清空") {
+		t.Fatalf("still shows the picked program: %q", tt.Texts())
+	}
+	if p, ok := a.extPlayer(); ok && p.ID == tvbox.CustomPlayerID {
+		t.Fatalf("外部播放 still opens %+v", p)
+	}
+	if a.saved.ExtPlayer != "" || a.saved.ExtPlayerPath != "" {
+		t.Fatalf("settings keep %q at %q", a.saved.ExtPlayer, a.saved.ExtPlayerPath)
+	}
+}
+
 // extFits lays the player out from wide to narrow: 外部播放 shows on the
 // widest bar, and wherever it shows it keeps clear of the time, which keeps
 // its width (a live bar, timed false, has none), and of the buttons beside it

@@ -39,7 +39,7 @@ func (a *app) tvView(c *ui.Context) {
 		a.topRight(c)
 		ui.Column(c.Key("tv-shell")).Fill().Children(func() {
 			a.tvTopBar(c, t)
-			ui.Column(c.Key("tv-main-body")).Grow(1).MinHeight(0).PaddingStart(contentLeft).Children(func() {
+			ui.Column(c.Key("tv-main-body")).Grow(1).MinHeight(0).PaddingStart(a.pageLeft()).Children(func() {
 				if top := t.top(); top != nil {
 					if top.kind == tvPageSearch {
 						a.tvSearchView(c, t, top.search)

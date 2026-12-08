@@ -168,10 +168,13 @@ object RemoteMachine {
 
     private fun longPlayer(state: RemoteState.LongPlayer, input: KeyInput): Transition {
         val key = input.key
-        if (!state.live && state.phase == LongPhase.Playing && key == RemoteKey.OK) {
+        // A tap of OK pauses, or on live opens the channel list; held, it opens the playback settings,
+        // which live reached by ↓ before ↑↓ changed channels (#352).
+        if (state.phase == LongPhase.Playing && key == RemoteKey.OK) {
             return when {
                 input.phase == KeyPhase.UP && state.pendingOk ->
-                    Transition(state.copy(pendingOk = false), listOf(Effect.TogglePlayPause))
+                    if (state.live) Transition(state.copy(phase = LongPhase.ChannelList, pendingOk = false))
+                    else Transition(state.copy(pendingOk = false), listOf(Effect.TogglePlayPause))
                 input.phase == KeyPhase.UP -> pass(state)
                 input.repeat > 0 && state.pendingOk ->
                     Transition(state.copy(phase = LongPhase.BottomDrawer, pendingOk = false))
@@ -185,13 +188,10 @@ object RemoteMachine {
                     RemoteKey.LEFT, RemoteKey.RIGHT ->
                         if (state.live) Transition(state.copy(phase = LongPhase.ChannelList))
                         else Transition(state.copy(phase = LongPhase.SeekPreview(direction(key) * SEEK_STEP_SEC, key), pendingOk = false))
-                    RemoteKey.UP, RemoteKey.DOWN -> when {
-                        state.live -> Transition(state.copy(phase = if (key == RemoteKey.UP) LongPhase.ChannelList else LongPhase.BottomDrawer))
-                        input.repeat > 0 -> Transition(state)
-                        else -> Transition(state, listOf(Effect.VideoStep(if (key == RemoteKey.UP) -1 else 1)))
-                    }
+                    RemoteKey.UP, RemoteKey.DOWN ->
+                        Transition(state, if (input.repeat == 0) listOf(step(state.live, if (key == RemoteKey.UP) -1 else 1)) else emptyList())
                     RemoteKey.MENU -> Transition(state.copy(phase = LongPhase.BottomDrawer, pendingOk = false))
-                    RemoteKey.OK -> Transition(state.copy(phase = LongPhase.ChannelList))
+                    RemoteKey.OK -> Transition(state) // handled above
                     RemoteKey.PLAY_PAUSE -> Transition(state, listOf(Effect.TogglePlayPause))
                     RemoteKey.PLAY -> Transition(state, listOf(Effect.SetPlaying(true)))
                     RemoteKey.PAUSE -> Transition(state, listOf(Effect.SetPlaying(false)))

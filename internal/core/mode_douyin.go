@@ -146,7 +146,7 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 }
 
 func (m *dyMode) Search(ctx context.Context, q, cursor string) (SearchSection, error) {
-	vs, next, err := m.pages.page(ctx, "search:"+q, cursor, func() dy.Pager[dy.Video] { return m.c.Search(q) })
+	vs, next, err := m.pages.page(ctx, "search:"+q, cursor, func() dy.Pager[dy.Video] { return m.c.SearchGeneralElseVideos(q) })
 	if err != nil {
 		return SearchSection{}, dyErr(err)
 	}

@@ -14,13 +14,15 @@
   <img src="docs/renren-icon.png" width="80" height="80" alt="MyRenren desktop mode icon">
   &nbsp;&nbsp;&nbsp;&nbsp;
   <img src="docs/tvbox-icon.png" width="80" height="80" alt="MyTV (TVBox) desktop mode icon">
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="docs/fanqie-icon.png" width="80" height="80" alt="MyFanqie (Fanqie Novel) desktop mode icon">
 </p>
 
-# MyDouyin · MyHongguo · MyTikTok · MyBili · MyYouTube · MyRenren · MyTV
+# MyDouyin · MyHongguo · MyTikTok · MyBili · MyYouTube · MyRenren · MyTV · MyFanqie
 
-**Open-source native 7-in-1 video desktop client (macOS / Windows)**
+**Open-source native 8-in-1 video & novel desktop client (macOS / Windows)**
 
-**MyDouyin** is a lightweight native desktop application built with Go and [MyGo](https://github.com/egoist/mygo) for **macOS 13 Ventura or later (Apple Silicon / Intel)** and **Windows 10/11 (x64)**. It combines **MyDouyin** (Douyin), **MyHongguo** (Hongguo Short Dramas), **MyTikTok** (TikTok), **MyBili** (bilibili), **MyYouTube** (YouTube), **MyRenren** (Renren Video), and **MyTV** (TVBox subscriptions, OpenList / WebDAV drives, and live TV that you add yourself) inside one window without Electron, Android emulators, FFmpeg binaries, or Node/Deno/yt-dlp. Domestic platforms connect directly, and overseas platforms go through a separate proxy.
+**MyDouyin** is a lightweight native desktop application built with Go and [MyGo](https://github.com/egoist/mygo) for **macOS 13 Ventura or later (Apple Silicon / Intel)** and **Windows 10/11 (x64)**. It combines **MyDouyin** (Douyin), **MyHongguo** (Hongguo Short Dramas), **MyTikTok** (TikTok), **MyBili** (bilibili), **MyYouTube** (YouTube), **MyRenren** (Renren Video), **MyTV** (TVBox subscriptions, OpenList / WebDAV drives, and live TV that you add yourself), and **MyFanqie** (Fanqie Novel desktop reader with direct free-chapter reading, read-aloud TTS, split side-pane reading, and declarative custom book sources) inside one window without Electron, Android emulators, FFmpeg binaries, or Node/Deno/yt-dlp. Domestic platforms connect directly, and overseas platforms go through a separate proxy.
 
 [简体中文](README.md) · **English**
 
@@ -28,7 +30,7 @@
 
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/mydouyin)
 
-**[Download Latest Release](https://github.com/margbug01/MyDouyin/releases/latest)** · [What It Is](#what-is-mydouyin) · [Comparison](#why-use-mydouyin-instead-of-web-electron-or-android-emulators) · [Douyin](#mydouyin-mode-orbit-native-playback-live-rooms-and-comments) · [Hongguo](#myhongguo-mode-desktop-short-dramas-and-animated-dramas-without-login) · [TikTok](#mytiktok-mode-for-you-multilingual-subtitles-live-rooms-and-overseas-proxy) · [bilibili](#mybili-mode-videos-anime-segmented-danmaku-live-rooms-and-qr-sign-in) · [YouTube](#myyoutube-mode-pure-go-sabr-playback-bilingual-subtitles-and-one-click-oauth) · [Renren Video](#myrenren-mode-global-tv-series-movies-danmaku-and-native-resume) · [MyTV](#mytv-mode-tvbox-subscriptions-network-drives-live-tv-and-casting) · [Benchmarks](#measured-performance-and-resource-usage) · [Install](#installation-and-updates) · [Roadmap](ROADMAP.md) · [FAQ](#faq)
+**[Download Latest Release](https://github.com/margbug01/MyDouyin/releases/latest)** · [What It Is](#what-is-mydouyin) · [Comparison](#why-use-mydouyin-instead-of-web-electron-or-android-emulators) · [Douyin](#mydouyin-mode-orbit-native-playback-live-rooms-and-comments) · [Hongguo](#myhongguo-mode-desktop-short-dramas-and-animated-dramas-without-login) · [TikTok](#mytiktok-mode-for-you-multilingual-subtitles-live-rooms-and-overseas-proxy) · [bilibili](#mybili-mode-videos-anime-segmented-danmaku-live-rooms-and-qr-sign-in) · [YouTube](#myyoutube-mode-pure-go-sabr-playback-bilingual-subtitles-and-one-click-oauth) · [Renren Video](#myrenren-mode-global-tv-series-movies-danmaku-and-native-resume) · [MyTV](#mytv-mode-tvbox-subscriptions-network-drives-live-tv-and-casting) · [MyFanqie](#myfanqie-mode-direct-free-novel-reading-tts-split-pane-reader-and-custom-sources) · [Benchmarks](#measured-performance-and-resource-usage) · [Install](#installation-and-updates) · [Roadmap](ROADMAP.md) · [FAQ](#faq)
 
 <br>
 
@@ -37,46 +39,49 @@
 </div>
 
 > [!IMPORTANT]
-> MyDouyin is an independent open-source project and is not affiliated with Douyin, Hongguo, TikTok, ByteDance, bilibili, YouTube / Google, or Renren Video. All data stays locally on your machine with zero telemetry or analytics. Use only with your own account and follow each platform's terms of service.
+> MyDouyin is an independent open-source project and is not affiliated with Douyin, Hongguo, Fanqie Novel (番茄小说), TikTok, ByteDance, bilibili, YouTube / Google, or Renren Video. All data stays locally on your machine with zero telemetry or analytics. Use only with your own account and follow each platform's terms of service.
 >
 > MyTV does not include, provide, or recommend any content source. All movies, drive files, and live channels come from subscriptions and servers that you add yourself. Make sure that you have the right to use them.
+>
+> MyFanqie reads free chapters directly; paid chapters, paid stories, and paid publications remain locked and paid authentication is never bypassed. Custom book sources and the optional external HTTP Sidecar are user-supplied—make sure that you have the right to use them.
 
 ## What is MyDouyin?
 
-**MyDouyin** is an open-source native desktop client for **macOS 13 Ventura or later (Apple Silicon / Intel)** and **Windows 10/11 (x64)** that integrates **Douyin**, **Hongguo Short Dramas** (红果短剧), **TikTok**, **bilibili**, **YouTube**, **Renren Video** (人人视频), and **TVBox** sources inside one lightweight window. Built with Go and [MyGo](https://github.com/egoist/mygo), it draws its UI natively and decodes video through OS hardware pipelines instead of wrapping Chromium/Electron, running Android emulators, or shelling out to external tools.
+**MyDouyin** is an open-source native desktop client for **macOS 13 Ventura or later (Apple Silicon / Intel)** and **Windows 10/11 (x64)** that integrates **Douyin**, **Hongguo Short Dramas** (红果短剧), **TikTok**, **bilibili**, **YouTube**, **Renren Video** (人人视频), **TVBox** sources, and **Fanqie Novel** (番茄小说) inside one lightweight window. Built with Go and [MyGo](https://github.com/egoist/mygo), it draws its UI natively, decodes video through OS hardware pipelines, and renders novels with native typography and read-aloud TTS instead of wrapping Chromium/Electron, running Android emulators, or shelling out to external tools.
 
 | Property | Specification |
 | --- | --- |
-| **Seven modes in one** | `MyDouyin` (`Cmd+1`), `MyHongguo` (`Cmd+2`), `MyTikTok` (`Cmd+3`), `MyBili` (`Cmd+4`), `MyYouTube` (`Cmd+5`), `MyRenren` (`Cmd+6`), and `MyTV` (`Cmd+7`), switching cleanly with isolated state |
-| **Supported platforms** | macOS 13 or later (Apple Silicon / arm64 and Intel / x86_64), Windows 10 / 11 (x64) |
-| **Playback and streaming** | Native AVFoundation on macOS (zero persistent disk cache); native Media Foundation + D3D11 GPU textures on Windows (no FFmpeg); built-in Hongguo streaming CENC decryption, bilibili DASH-to-HLS local bridge, pure-Go YouTube SABR adaptive streaming (no Node/Deno/yt-dlp), Renren Video direct Alibaba Cloud CDN preference with automatic failover, and MyTV pure-Go MKV / TS remuxing with m3u8 ad filtering |
+| **Eight modes in one** | `MyDouyin` (`Cmd+1`), `MyHongguo` (`Cmd+2`), `MyTikTok` (`Cmd+3`), `MyBili` (`Cmd+4`), `MyYouTube` (`Cmd+5`), `MyRenren` (`Cmd+6`), `MyTV` (`Cmd+7`), and `MyFanqie` (`Cmd+8`), switching cleanly with isolated state |
+| **Supported platforms** | macOS 13 or later (Apple Silicon / arm64 and Intel / x86_64), Windows 10 / 11 (x64); MyFanqie is desktop-only (not on Android TV) |
+| **Playback and streaming** | Across the seven video modes: native AVFoundation on macOS (zero persistent disk cache); native Media Foundation + D3D11 GPU textures on Windows (no FFmpeg); built-in Hongguo streaming CENC decryption, bilibili DASH-to-HLS local bridge, pure-Go YouTube SABR adaptive streaming (no Node/Deno/yt-dlp), Renren Video direct Alibaba Cloud CDN preference with automatic failover, and MyTV pure-Go MKV / TS remuxing with m3u8 ad filtering |
 | **Subtitles and danmaku** | TikTok WebVTT subtitle overlay with automatic Chinese translation, YouTube bilingual subtitles and chapters, bilibili segmented long-video danmaku and AI subtitles, Douyin and Hongguo live danmaku, Renren Video all/curated danmaku list with timestamp jump, and MyTV same-name SRT / ASS subtitles from drives plus online subtitle search |
-| **Proxy isolation** | TikTok, YouTube, and MyTV share the overseas proxy (TikTok and YouTube auto-detect the OS system proxy when it is blank; you can also enter `http://` / `socks5://`). MyTV video streams try a direct connection first and use the proxy only when that fails. LAN and Tailscale addresses always connect directly. Douyin, Hongguo, bilibili, and Renren Video connect directly without proxy conflicts |
-| **Accounts and privacy** | MyHongguo and MyTV need no account; MyDouyin, MyBili, MyYouTube, and MyRenren browse public feeds without login; every mode keeps isolated local session files alongside cross-mode watch history and signed in-app delta updates |
+| **Novel reading and TTS** | MyFanqie reads free Fanqie chapters directly without login (paid content stays locked), with 5 paper themes, scroll and paged modes, split side-pane reading, Hongguo drama cross-links, WOFF/TTF fallback fonts, offline caching and TXT export, declarative JSON custom book sources, and offline system or OpenAI-compatible `/v1/audio/speech` read-aloud TTS |
+| **Proxy isolation** | TikTok, YouTube, and MyTV share the overseas proxy (TikTok and YouTube auto-detect the OS system proxy when it is blank; you can also enter `http://` / `socks5://`). MyTV video streams try a direct connection first and use the proxy only when that fails. LAN and Tailscale addresses always connect directly. Douyin, Hongguo, bilibili, Renren Video, and Fanqie Novel connect directly without overseas proxy conflicts |
+| **Accounts and privacy** | MyHongguo and MyTV need no account; MyFanqie reads free chapters without sign-in (optional web login keeps credentials in the OS keychain); MyDouyin, MyBili, MyYouTube, and MyRenren browse public feeds without login; every mode keeps isolated local session files alongside cross-mode watch/reading history and signed in-app delta updates |
 
 ## Why use MyDouyin instead of web, Electron, or Android emulators?
 
-Watching multiple domestic and international video platforms on desktop usually means leaking browser memory, bloated Electron background processes, running Android emulators for Hongguo, and fighting global proxy switches. MyDouyin replaces those workarounds with one native binary.
+Watching multiple domestic and international video platforms or reading web novels on desktop usually means leaking browser memory, bloated Electron background processes, running Android emulators for Hongguo or mobile novel apps, and fighting global proxy switches. MyDouyin replaces those workarounds with one native binary.
 
-| Dimension | MyDouyin (7-Mode Native Desktop) | Web Browser | Electron App / Android Emulator |
+| Dimension | MyDouyin (8-Mode Native Desktop) | Web Browser | Electron App / Android Emulator |
 | --- | --- | --- | --- |
-| **Platform coverage** | Douyin, Hongguo Short Dramas, TikTok, bilibili, YouTube, Renren Video, and TVBox subscriptions in one window with shortcut switching, cross-source search, and unified local history | Scattered across browser tabs; Hongguo has no full desktop web app; TVBox subscriptions have no web version | Usually single-platform; Hongguo and TVBox require running a full Android VM |
+| **Platform coverage** | Douyin, Hongguo Short Dramas, TikTok, bilibili, YouTube, Renren Video, TVBox subscriptions, and Fanqie Novel (plus custom book sources) in one window with shortcut switching, cross-source search, unified local history, and split side-pane reading | Scattered across browser tabs; Hongguo has no full desktop web app; TVBox subscriptions have no web version | Usually single-platform; Hongguo, TVBox, or mobile-only novel features require running a full Android VM |
 | **Launch experience** | Opens to an Orbit canvas backed by local snapshots; untouched modes stay lazily uninitialized with zero background traffic | Autoplays feeds across open tabs immediately | Slow cold start with multiple resident background processes |
 | **Decode and dependencies** | AVFoundation zero-disk-cache decode on macOS; Media Foundation on Windows; no FFmpeg, yt-dlp, or Node/Deno | Continuous browser media caching across tabs | Heavy virtualization or Chromium overhead, fan noise, and disk writes |
-| **Proxy isolation** | TikTok, YouTube, and MyTV share one overseas proxy setting (system-proxy auto-detect or manual), MyTV streams try direct first, and Douyin, Hongguo, bilibili, and Renren Video connect directly | Relies on global browser proxy or PAC extensions | Often forces one global proxy across domestic and overseas platforms |
+| **Proxy isolation** | TikTok, YouTube, and MyTV share one overseas proxy setting (system-proxy auto-detect or manual), MyTV streams try direct first, and Douyin, Hongguo, bilibili, Renren Video, and Fanqie Novel connect directly | Relies on global browser proxy or PAC extensions | Often forces one global proxy across domestic and overseas platforms |
 | **Memory footprint** | ~**65 MB** 1080p native decoder on macOS; on-demand Douyin/YouTube helper pages free automatically when idle | Climbs to hundreds of MB or multiple GB over long sessions | Typically 500 MB to 2 GB+ resident memory |
 | **Desktop updates** | Signed in-app delta updates via top-right pill | Web-only | Full installer downloads |
 
-## How to switch across all seven modes
+## How to switch across all eight modes
 
-Click the top-left brand switcher pill, or press `Cmd+1` through `Cmd+7` on macOS (`Ctrl+1` through `Ctrl+7` on Windows), to switch directly among **MyDouyin**, **MyHongguo**, **MyTikTok**, **MyBili**, **MyYouTube**, **MyRenren**, and **MyTV**.
+Click the top-left brand switcher pill, or press `Cmd+1` through `Cmd+8` on macOS (`Ctrl+1` through `Ctrl+8` on Windows), to switch directly among **MyDouyin**, **MyHongguo**, **MyTikTok**, **MyBili**, **MyYouTube**, **MyRenren**, **MyTV**, and **MyFanqie**.
 
-- All seven modes share the Porcelain White and Pure Black grounds with dedicated brand icons, accent colors, window titles, floating navigation rails, and unified top-bar alignment across macOS and Windows.
-- The top of the floating left rail opens unified cross-mode **History** (`hub.json`) to resume any recent title in its source mode. Every mode's search dropdown shares recent searches (with single-item delete and clear all) and cross-source search across all seven modes.
+- All eight modes share the Porcelain White and Pure Black grounds with dedicated brand icons, accent colors, window titles, floating navigation rails, and unified top-bar alignment across macOS and Windows.
+- Unified cross-mode **History** (`hub.json`, opened from the top of the floating left rail in the video modes) merges local watch and reading history across all eight modes to resume any recent title in its source mode. Every mode's search dropdown shares recent searches (with single-item delete and clear all) and cross-source search across all eight modes.
 - A shared **Always on Top** pin button in the top-right bar works in every mode, highlights in the active mode's accent color, stays session-only, and toggles anytime (including web fullscreen) with `Cmd+Shift+T` (macOS) or `Ctrl+Shift+T` (Windows/Linux).
 - Web fullscreen supports narrow windows: when a window is too narrow for side-by-side layout, comment, episode, and related-video panels float over the right edge instead of squeezing the video. Douyin, Hongguo, and bilibili also include a one-click **贴合视频 / 去黑边 (Fit to video)** action.
-- Switching modes automatically saves watch progress and releases the outgoing media player so no background audio or duplicate decoder lingers, while keeping each mode's page stack and login session independent.
-- Hongguo, TikTok, bilibili, YouTube, Renren Video, and MyTV services initialize lazily on first entry, so staying in one mode produces zero network traffic for the others.
+- Switching modes automatically saves watch or reading progress and releases the outgoing media player (or stops active MyFanqie TTS playback) so no background audio or duplicate decoder lingers, while keeping each mode's page stack and login session independent.
+- Hongguo, TikTok, bilibili, YouTube, Renren Video, MyTV, and MyFanqie services initialize lazily on first entry, so staying in one mode produces zero network traffic for the others and never touches the OS keychain passively at startup.
 
 ## MyDouyin mode: Orbit, native playback, live rooms, and comments
 
@@ -140,7 +145,7 @@ MyTikTok is the third top-level mode in the brand switcher (`Cmd+3` / `Ctrl+3`),
 | **For You and channels** | Browse For You, Following, Search, Creator Profiles, and TikTok Live on the same Orbit, Skip Live, and native player interface, while keeping page stacks and accounts completely separate from MyDouyin. |
 | **WebVTT subtitles and caption translation** | Renders native WebVTT multilingual subtitles over video and automatically translates non-Chinese subtitles to Chinese by default, plus inline caption translation toggles (`Settings → Playback → Subtitles`). |
 | **Comments and interactions** | Read comment threads and replies, like, bookmark, follow creators, and post comments with built-in X-Bogus signing. |
-| **Overseas proxy and region** | Automatically follows OS system proxy settings when left blank (macOS network proxy via `scutil`, Windows Internet Options, reacting within 5 seconds), or configure a dedicated `http://` / `socks5://` overseas proxy (shared with MyYouTube) and TikTok region. Proxy settings apply **only to overseas modes**, leaving Douyin, Hongguo, bilibili, and Renren Video untouched. |
+| **Overseas proxy and region** | Automatically follows OS system proxy settings when left blank (macOS network proxy via `scutil`, Windows Internet Options, reacting within 5 seconds), or configure a dedicated `http://` / `socks5://` overseas proxy (shared with MyYouTube) and TikTok region. Proxy settings apply **only to overseas modes**, leaving Douyin, Hongguo, bilibili, Renren Video, and Fanqie Novel untouched. |
 | **Flexible sign-in and session isolation** | Supports in-app web, QR, and email sign-in, plus clipboard cURL / Cookie-Editor JSON import for external browser passkey logins. Cookies persist separately from Douyin. |
 
 ## MyBili mode: videos, anime, segmented danmaku, live rooms, and QR sign-in
@@ -166,7 +171,7 @@ MyYouTube is the fifth mode in the brand switcher (`Cmd+5` / `Ctrl+5`), bringing
 | **Pure-Go SABR hardware playback** | Built-in pure-Go YouTube SABR (Server ABR) adaptive streaming decoded natively by AVFoundation on macOS and Media Foundation on Windows (auto-selecting hardware-compatible AV1 / H.264 tracks) with **no Node, Deno, yt-dlp, or FFmpeg required**. An on-demand hidden WebView only handles BotGuard PoToken minting and signature solving, then destroys itself after 3 minutes idle. Supports quality selection, speed, theater mode, and fullscreen. |
 | **Bilingual subtitles and watch drawer** | Fetches multilingual captions with translation support, letting you toggle **Bilingual (Original + Chinese) / Translation Only / Off** directly in the player menu. The side drawer combines nested comments, video chapters with seek, and related videos. |
 | **One-click OAuth2 sign-in and actions** | Uses YouTube TV OAuth2 device authorization: click **One-click browser sign-in** (copies the code and opens the pre-filled activation page) or scan the QR code on your phone. Sessions save locally to `youtube-session.json`, syncing Home, Subscriptions, History, Watch Later, Liked videos, Likes, Channel Subscriptions, and Save to Watch Later. |
-| **Overseas proxy and live notes** | Shares the overseas proxy setting with MyTikTok (auto-detects OS proxy when blank, or manual `http://` / `socks5://`) without affecting the four domestic modes. YouTube Live plays natively on macOS; on Windows, live streams are not yet supported by the SABR bridge and prompt to open in a browser. |
+| **Overseas proxy and live notes** | Shares the overseas proxy setting with MyTikTok (auto-detects OS proxy when blank, or manual `http://` / `socks5://`) without affecting the five domestic modes. YouTube Live plays natively on macOS; on Windows, live streams are not yet supported by the SABR bridge and prompt to open in a browser. |
 
 ## MyRenren mode: global TV series, movies, danmaku, and native resume
 
@@ -199,6 +204,22 @@ MyTV ships with no content. On first entry, open **片源管理 (Sources)** and 
 | **Drive QR sign-in** | When a drive spider in the subscription asks for a QR login, the code shows inside the app. If the subscription has a config site, **重新扫码 (Scan again)** opens that drive's login page on the config site and replays the video after you close the login window. |
 | **Optional Android source engine** | Android JAR and script sites (type 3) need the optional Android source engine. Plain subscriptions, drives, and live TV do not. Click **一键安装 (Install)** under **Settings → MyTV**, or **安装安卓源引擎** in the source notice. The package brings its own Java, so you install nothing else (about 110 MB on macOS and 210 MB on Windows, where it also carries Python, Node, and PHP runtimes). The engine runs as a separate process, is based on the GPL-3.0 [xiugou-tv](https://github.com/qfw66/xiugou-tv), and is not bundled with MyDouyin. To build it yourself, run `./scripts/build-tvbox-engine.sh` and enter the local `.zip` path under **手动配置 (Manual setup)**. The engine starts only when needed and exits with the app. On Windows it prefers `javaw.exe`, so no console window opens. |
 
+## MyFanqie mode: direct free novel reading, TTS, split-pane reader, and custom sources
+
+MyFanqie is the eighth mode in the brand switcher (`Cmd+8` / `Ctrl+8`). It targets the **macOS 13+ (Apple Silicon / Intel)** and **Windows 10/11 (x64)** desktop client (not included on Android TV). The floating left rail provides **Shelf, Store, Charts, and History** (`书架、书城、榜单、历史`), while reading records and search also integrate with unified cross-mode Hub history and search.
+
+MyFanqie reads free chapters directly; paid chapters, paid stories, and paid publications remain locked and paid authentication is never bypassed. Custom book sources and the optional external HTTP Sidecar are supplied by the user.
+
+| Module | Capabilities |
+| --- | --- |
+| **Direct free-chapter reading** | Reads directories and free chapter text directly without QR sign-in or an Android emulator, falling back to web endpoints when needed. Paid chapters, paid stories, and paid publications stay locked and paid authentication is never bypassed. |
+| **Browsing, discovery, and cross-links** | Covers **Shelf**, **Store** (`Recommend / Popular / Published / Genres`), **Charts** (rankings), **Search** (with read-only fallback), and local reading **History**, plus unified cross-mode Hub search ("Search across all sources") and history (`hub.json`). Links back and forth with MyHongguo dramas (**Read original** / `阅读原著`, **Find short dramas** / `搜改编短剧`, **Find comic dramas** / `搜改编漫剧`). |
+| **Native reader and split side-pane** | Adjust font size (`13–32 px`), line height (`1.30–2.40×`), page width (`520–1200 px`), first-line indent, 5 paper themes (`Follow / Paper / Sepia / Sage / Night` — `跟随 / 素纸 / 羊皮 / 护眼 / 夜间`), and **Scroll / Paged** modes. Includes next-chapter prefetch, bookmarks, in-chapter and cached-book search, WOFF/TTF fallback fonts (unpacking WOFF to TTF locally), and **split side-pane reading** (read novels alongside videos in the main pane; unzoomed side-pane window shortcuts stay guarded so they never steal keys from the main video player). |
+| **Read-aloud TTS** | Click **Listen** (`听书`) in the reader toolbar for a floating playback bar with active paragraph highlighting, scroll follow, automatic next-chapter advance (stops on locked chapters), pitch-preserving `0.5x–2.0x` speed (`mygo/audio`), and OS media controls (`mygo.NowPlaying`). Uses built-in **offline system TTS** on macOS and Windows by default, plus an optional user-configured **OpenAI-compatible `/v1/audio/speech`** endpoint (API key stored strictly in the OS keychain, with an explicit third-party voice notice and automatic fallback to offline system TTS) and an independent bounded LRU disk audio cache (default `200 MiB`). Note: official Fanqie server-side TTS voices are not included yet. |
+| **Account, backup, and WebDAV sync** | Optional web account sign-in (credentials stored strictly in the OS keychain) enables fallback reads, your own purchased / SVIP content, and cloud bookshelf sync **for the built-in `fanqie` source only**—local custom-source books stay strictly local and separate. Supports JSON bookshelf and bookmark export/import (merge restore), plus optional WebDAV backup/sync for bookshelf/bookmarks and custom sources alongside settings backups. |
+| **Sidecar and custom book sources** | Optional user-supplied external HTTP Sidecar (bearer token stored in the OS keychain). Supports declarative, JS-free JSON/regex custom book sources imported via local file, paste, or SSRF-guarded URL; Legado JS book sources are explicitly rejected and not supported. |
+| **Offline cache, TXT export, and shortcuts** | Bounded local LRU disk cache under `cache/` (default `100 MiB`, configurable or set to `0` to disable). Supports optional throttled whole-book chapter caching (skipping already-cached and locked chapters) and atomic UTF-8 TXT export (cached readable chapters only). Reader shortcuts can be customized independently under **Settings → Shortcuts**. |
+
 ## Measured performance and resource usage
 
 All figures come from measurements recorded in this repository (see [PERFORMANCE.md](PERFORMANCE.md) and [CHANGELOG.md](CHANGELOG.md)):
@@ -226,7 +247,7 @@ xattr -dr com.apple.quarantine /Applications/MyDouyin.app
 ### Windows 10 / 11 (x64)
 
 1. Download `mydouyin-setup-<version>-amd64.exe` (or the portable archive `mydouyin-<version>-windows-amd64.tar.gz`) from [GitHub Releases](https://github.com/margbug01/MyDouyin/releases/latest).
-2. Run directly to play videos across all seven modes and render HEIC covers with **no FFmpeg, yt-dlp, or Windows Store HEIF extension required**. Hongguo serves HEVC (H.265) video only; on a PC without an HEVC decoder, click **一键安装** (One-click install) in the player to add Microsoft's free HEVC Video Extension. Windows N and KN editions need the **Media Feature Pack** under **Settings › Apps › Optional features**.
+2. Run directly to play videos across all seven video modes and render HEIC covers with **no FFmpeg, yt-dlp, or Windows Store HEIF extension required** (MyFanqie handles novel reading natively without extra codecs). Hongguo serves HEVC (H.265) video only; on a PC without an HEVC decoder, click **一键安装** (One-click install) in the player to add Microsoft's free HEVC Video Extension. Windows N and KN editions need the **Media Feature Pack** under **Settings › Apps › Optional features**.
 3. If Windows SmartScreen warns on first launch, choose **More info › Run anyway** and verify checksums against `SHA256SUMS` if desired.
 
 ### Keyboard shortcuts
@@ -240,6 +261,8 @@ xattr -dr com.apple.quarantine /Applications/MyDouyin.app
 | Switch to MyYouTube mode | `Cmd+5` (macOS) / `Ctrl+5` (Windows) |
 | Switch to MyRenren mode | `Cmd+6` (macOS) / `Ctrl+6` (Windows) |
 | Switch to MyTV mode | `Cmd+7` (macOS) / `Ctrl+7` (Windows) |
+| Switch to MyFanqie mode | `Cmd+8` (macOS) / `Ctrl+8` (Windows) |
+| MyFanqie reader shortcuts (chapters, pages, TOC, bookmarks, TTS, find) | Customizable under **Settings → Shortcuts** |
 | Toggle Always on Top (also works in web fullscreen) | `Cmd+Shift+T` (macOS) / `Ctrl+Shift+T` (Windows/Linux) |
 | Play or pause current video or episode | `Space` |
 | Previous or next video or episode | `Up` / `Down` or `W` / `S` |
@@ -277,7 +300,7 @@ Yes. MyDouyin includes a native **MyHongguo** mode that runs directly on macOS (
 
 ### What works without signing in?
 
-**MyHongguo** runs completely anonymously with local favorites and resume progress. **MyTV** has no account at all. You only add sources, and some drive sources ask you to scan a QR code to sign in to that drive. **MyDouyin**, **MyBili**, **MyYouTube**, and **MyRenren** let you browse public recommendations, categories, search, and creator or channel pages and play public videos or episodes without signing in. Sign-in is only required for personalized feeds, subscriptions, likes, saves, comments, danmaku posting, bilibili AI subtitles, or Renren Video HD quality and cloud history/favorites sync.
+**MyHongguo** runs completely anonymously with local favorites and resume progress. **MyTV** has no account at all. You only add sources, and some drive sources ask you to scan a QR code to sign in to that drive. **MyFanqie** reads free chapters directly without signing in, keeping your local shelf, bookmarks, offline cache, and read-aloud TTS working offline/locally; optional web login is only needed for fallback reads, your own purchased / SVIP content, or cloud bookshelf sync for the built-in `fanqie` source. **MyDouyin**, **MyBili**, **MyYouTube**, and **MyRenren** let you browse public recommendations, categories, search, and creator or channel pages and play public videos or episodes without signing in. Sign-in is only required for personalized feeds, subscriptions, likes, saves, comments, danmaku posting, bilibili AI subtitles, or Renren Video HD quality and cloud history/favorites sync.
 
 ### Do I need FFmpeg, yt-dlp, or Microsoft Store HEIF/HEVC extensions on Windows?
 
@@ -295,9 +318,9 @@ No. MyDouyin sets `AVURLAssetUsesNoPersistentCacheKey` on macOS AVFoundation str
 
 Open **Settings** in the top-right corner and check the **MyHongguo** section. Direct connection (bypassing system proxy) is enabled by default. Click **Reset anonymous device** if an anonymous profile is rate-limited, or optionally configure a custom remote signer URL and token.
 
-### How do I configure a proxy for MyTikTok and MyYouTube, and does it affect Douyin, Hongguo, bilibili, or Renren Video?
+### How do I configure a proxy for MyTikTok and MyYouTube, and does it affect Douyin, Hongguo, bilibili, Renren Video, or Fanqie Novel?
 
-No. When entering **MyTikTok** (`Cmd+3` / `Ctrl+3`) or **MyYouTube** (`Cmd+5` / `Ctrl+5`), overseas API requests, media streaming, and subtitle translation automatically follow your OS system proxy (macOS network proxy settings or Windows Internet Options, picking up changes within 5 seconds). You can also enter a manual `http://` or `socks5://` proxy under **Settings › 海外网络代理（TikTok / YouTube 共用） (Overseas proxy)**. It applies only to TikTok, YouTube, and MyTV while Douyin, Hongguo, bilibili, and Renren Video connect directly.
+No. When entering **MyTikTok** (`Cmd+3` / `Ctrl+3`) or **MyYouTube** (`Cmd+5` / `Ctrl+5`), overseas API requests, media streaming, and subtitle translation automatically follow your OS system proxy (macOS network proxy settings or Windows Internet Options, picking up changes within 5 seconds). You can also enter a manual `http://` or `socks5://` proxy under **Settings › 海外网络代理（TikTok / YouTube 共用） (Overseas proxy)**. It applies only to TikTok, YouTube, and MyTV while Douyin, Hongguo, bilibili, Renren Video, and Fanqie Novel connect directly.
 
 MyTV uses this proxy for subscription and site API requests. Video streams try a direct connection first, so domestic CDNs do not reject them for coming through an overseas proxy. When the direct connection fails, MyTV uses the proxy and remembers that host for 30 minutes. LAN, `.local`, and Tailscale (`100.64.0.0/10`) addresses always connect directly, so drives on a NAS are not affected.
 
@@ -317,7 +340,7 @@ Drag **MyDouyin.app** into `/Applications`, click **Open Anyway** under **System
 
 ### Where are login sessions, tracking lists, and settings stored?
 
-All personal data stays in standard local OS configuration directories (`~/Library/Application Support/Douyin`, `~/Library/Application Support/TikTok`, and `~/Library/Application Support/mydouyin` on macOS, or `%APPDATA%` on Windows), including `bilibili-session.json`, `youtube-session.json`, `renren-session.json` (`0600` permissions), and cross-mode history in `hub.json`. MyTV keeps its sources, favorites, and watch history in `tvbox-state.json`, `tvbox-favorites.json`, and `tvbox-history.json` under `Douyin/tvbox/`, and the Android source engine installs to `Douyin/tvbox/engine` by default. Manual upgrades and in-app delta updates preserve all sessions, tracking lists, and preferences.
+All personal data stays in standard local OS configuration directories (`~/Library/Application Support/Douyin`, `~/Library/Application Support/TikTok`, and `~/Library/Application Support/mydouyin` on macOS, or `%APPDATA%` on Windows), including `bilibili-session.json`, `youtube-session.json`, `renren-session.json` (`0600` permissions), and cross-mode history in `hub.json`. MyTV keeps its sources, favorites, and watch history in `tvbox-state.json`, `tvbox-favorites.json`, and `tvbox-history.json` under `Douyin/tvbox/`, and the Android source engine installs to `Douyin/tvbox/engine` by default. MyFanqie stores its local shelf, reading progress, and bookmarks in `Douyin/fanqie/fanqie-shelf.json`, custom book sources in `Douyin/fanqie/fanqie-sources.json` (`0600` permissions), chapter/directory/font LRU cache in `Douyin/fanqie/cache/` (default `100 MiB`), and TTS audio LRU cache in `Douyin/fanqie/tts-cache/` (default `200 MiB`); optional web account cookies, Sidecar bearer token, and OpenAI-compatible TTS API key are stored strictly in the OS keychain and never written to `settings.json`. Manual upgrades and in-app delta updates preserve all sessions, tracking lists, reading progress, and preferences.
 
 ## Reporting issues and contributing
 

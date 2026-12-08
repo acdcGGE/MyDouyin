@@ -463,3 +463,30 @@ func TestSplitOpenFromIdleHongguoPicksAnotherMode(t *testing.T) {
 		t.Fatalf("splitOpen from idle 红果: on=%v main=%v side=%v", a.split.on, a.mode, a.split.side)
 	}
 }
+
+// #339: the side's picture sits above the window's web views, so a dialog of
+// the main pane's mode, 红果's login say, hides it while open.
+func TestSplitSideHidesUnderMainPaneDialogs(t *testing.T) {
+	t.Parallel()
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	a.splitOpen()
+	tt.Frame()
+	if !a.split.on || a.split.side != modeBili {
+		t.Fatalf("setup: on %v, side %v, main %v", a.split.on, a.split.side, a.mode)
+	}
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	if a.splitVideo.off {
+		t.Fatal("the side's picture is hidden with no dialog over it")
+	}
+	a.hg.auth.loginOpen = true
+	tt.Frame()
+	if !a.splitVideo.off {
+		t.Fatal("红果's login over the main pane left the side's picture showing")
+	}
+	a.hgCloseLogin()
+	tt.Frame()
+	if a.splitVideo.off {
+		t.Fatal("the side's picture stayed hidden after the login closed")
+	}
+}
