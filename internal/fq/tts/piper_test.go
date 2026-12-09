@@ -55,6 +55,9 @@ printf 'RIFFxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxWAVE' > "$out"
 	if !strings.Contains(joined, "--data-dir /tmp/voices") {
 		t.Errorf("data-dir arg missing: %q", joined)
 	}
+	if !strings.Contains(joined, "--extra-models-dir /tmp/voices") {
+		t.Errorf("extra-models-dir arg missing: %q", joined)
+	}
 	if !strings.Contains(joined, "-f ") {
 		t.Errorf("output arg missing: %q", joined)
 	}
@@ -64,5 +67,21 @@ func TestPiperProviderRequiresModel(t *testing.T) {
 	p := NewPiperProvider(PiperConfig{Bin: "/bin/false"})
 	if _, err := p.Synthesize(context.Background(), "hi", ""); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("empty model: %v", err)
+	}
+}
+
+func TestExpandHome(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	if got := expandHome("~/piper"); got != filepath.Join(home, "piper") {
+		t.Fatalf("expandHome = %q", got)
+	}
+	if got := expandHome("~"); got != home {
+		t.Fatalf("expandHome(~) = %q", got)
+	}
+	if got := expandHome("/abs/path"); got != "/abs/path" {
+		t.Fatalf("expandHome(abs) = %q", got)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -50,7 +51,7 @@ func (p *PiperProvider) ListVoices(context.Context) ([]Voice, error) {
 }
 
 func (p *PiperProvider) command() ([]string, error) {
-	if bin := strings.TrimSpace(p.cfg.Bin); bin != "" {
+	if bin := expandHome(strings.TrimSpace(p.cfg.Bin)); bin != "" {
 		return []string{bin}, nil
 	}
 	if path, err := exec.LookPath("piper"); err == nil {
@@ -68,7 +69,7 @@ func (p *PiperProvider) Synthesize(ctx context.Context, text string, voice strin
 	if norm == "" {
 		return AudioClip{}, ErrEmptyText
 	}
-	model := strings.TrimSpace(p.cfg.Model)
+	model := expandHome(strings.TrimSpace(p.cfg.Model))
 	if model == "" {
 		return AudioClip{}, fmt.Errorf("%w: Piper 模型未填写（推荐 %s）", ErrInvalidConfig, DefaultPiperVoice)
 	}
@@ -89,8 +90,12 @@ func (p *PiperProvider) Synthesize(ctx context.Context, text string, voice strin
 
 	args := append([]string{}, base[1:]...)
 	args = append(args, "-m", model, "-f", tmpPath)
-	if dir := strings.TrimSpace(p.cfg.DataDir); dir != "" {
+	if dir := expandHome(strings.TrimSpace(p.cfg.DataDir)); dir != "" {
 		args = append(args, "--data-dir", dir)
+		// Chinese voices fetch the g2pW model next to the voice, not in the
+		// app's working directory (which may be read-only when launched from
+		// a desktop menu).
+		args = append(args, "--extra-models-dir", dir)
 	}
 
 	timeout := p.cfg.Timeout
@@ -137,4 +142,20 @@ func (p *PiperProvider) Synthesize(ctx context.Context, text string, voice strin
 		return AudioClip{}, fmt.Errorf("tts: piper produced empty audio")
 	}
 	return AudioClip{Data: data, Format: FormatWAV}, nil
+}
+
+// expandHome resolves a leading "~" because config paths are passed to piper
+// as argv, where the shell never expands them.
+func expandHome(p string) string {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	return filepath.Join(home, p[2:])
 }
