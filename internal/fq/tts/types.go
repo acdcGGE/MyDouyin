@@ -18,6 +18,7 @@ const (
 	ProviderSystem = "system"
 	ProviderOpenAI = "openai"
 	ProviderAzure  = "azure"
+	ProviderPiper  = "piper"
 
 	FormatWAV = "wav"
 	FormatMP3 = "mp3"
@@ -36,6 +37,8 @@ const (
 
 	DefaultAzureVoice  = "zh-CN-XiaoxiaoNeural"
 	DefaultAzureFormat = FormatMP3
+
+	DefaultPiperVoice = "zh_CN-huayan-medium"
 )
 
 // SpeedPresets lists the playback rates offered in the reader bar and settings.
@@ -102,6 +105,8 @@ func NormalizeProvider(s string) string {
 		return ProviderOpenAI
 	case ProviderAzure:
 		return ProviderAzure
+	case ProviderPiper:
+		return ProviderPiper
 	default:
 		return ProviderSystem
 	}
