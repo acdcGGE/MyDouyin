@@ -52,7 +52,7 @@ func (s *splitState) setSide(m appMode) {
 }
 
 // modeNone is no mode: the side pane before one is put there.
-const modeNone appMode = 255
+const modeNone appMode = 0xffff
 
 // splitHorizontal reports whether the main and side panes sit side-by-side
 // (main on the left, side at the window's top-right).
@@ -99,12 +99,12 @@ func (a *app) defaultSplitSide() appMode {
 	return modeNone
 }
 
-// sideModes are the modes the side pane can show, in the mode menu's order.
+// sideModes are the built-in modes the side pane can show, in the mode menu's order.
 var sideModes = []appMode{modeHongguo, modeBili, modeYouTube, modeRenren, modeTVBox, modeFanqie, modeLive}
 
 // sideable reports whether m can show in the side pane.
 func sideable(m appMode) bool {
-	return slices.Contains(sideModes, m)
+	return m.isPlugin() || slices.Contains(sideModes, m)
 }
 
 // movable reports whether the main pane's m moves beside as it is: a
@@ -198,6 +198,10 @@ func (a *app) redrawerMode(m appMode) {
 		a.rr.player.drawerInit = false
 	case m == modeTVBox && a.tv != nil && a.tv.player != nil:
 		a.tv.player.drawerInit = false
+	case m.isPlugin():
+		if p := a.pluginOfMode(m); p != nil && p.player != nil {
+			p.player.drawerInit = false
+		}
 	}
 }
 
@@ -277,7 +281,7 @@ func (a *app) splitPin() {
 		return
 	}
 	if !a.movable(pin) {
-		a.toast = modeTitle(pin) + " 现在没有在播：先在这里打开视频，再点「固定到分屏」"
+		a.toast = a.modeTitle(pin) + " 现在没有在播：先在这里打开视频，再点「固定到分屏」"
 		return
 	}
 	leftYT := false
@@ -533,6 +537,42 @@ func (a *app) playback(m appMode) (sidePlay, bool) {
 		return sp, true
 	case modeLive:
 		return a.liveSidePlayback()
+	default:
+		if !m.isPlugin() {
+			break
+		}
+		p := a.pluginOfMode(m)
+		if p == nil || p.player == nil {
+			break
+		}
+		pl := p.player
+		title := pluginFirstNonEmpty(pl.detail.Card.Title, pl.card.Title, pl.card.ID)
+		if epTitle := pl.currentEpisodeTitle(); epTitle != "" {
+			title += " · " + epTitle
+		}
+		sp := sidePlay{
+			vp:        pl.pl.vp,
+			title:     title,
+			err:       errText(pl.pl.vp, pl.errMsg, pl.detailErr),
+			paused:    pl.paused,
+			loading:   pl.loading || (pl.detailLoading && pl.pl.vp == nil),
+			at:        pl.at(),
+			dur:       pl.duration(),
+			toggle:    func() { a.pluginTogglePlayFor(p) },
+			step:      func(d int) { a.pluginStepEpisodeFor(p, d) },
+			seek:      func(t time.Duration) { a.pluginSeek(pl, t) },
+			canPrev:   pl.canPrev(),
+			canNext:   pl.canNext(),
+			tick:      func() { follow(pl.pl.vp); a.pluginTick(p, pl, pl.at(), pl.duration()) },
+			quality:   onOff(len(pl.lines) > 0, pl.activeLineLabel(), ""),
+			qualities: a.pluginSideLines(p, pl),
+			episodes:  a.pluginSideEpisodes(p, pl),
+			dmFly: func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+				return a.pluginFly(p, pl, w, h, late, pt)
+			},
+			dmLoad: func() { a.pluginEnsureDanmakuFor(p, pl) },
+		}
+		return sp, true
 	}
 	return sidePlay{}, false
 }
@@ -574,7 +614,7 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 	// with one (a login, YouTube's verification) would show the video in its
 	// place (#339). Each modal check is false unless its mode is the main one.
 	surface.off = a.settingsOpen || a.upd.dialogOpen || a.hubUI.open || a.picViewer.open || a.loginOpen ||
-		a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.fqModalOpen() || a.xmModalOpen() || a.liveAuthShowsWebView() ||
+		a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.fqModalOpen() || a.xmModalOpen() || a.pluginModalOpen() || a.liveAuthShowsWebView() ||
 		a.mode == modeYouTube && a.yt != nil && a.yt.verify != nil
 	side := a.split.side
 	book := side == modeFanqie // no player: the pane reads, opaque over no picture
@@ -709,7 +749,7 @@ func (a *app) sideEmpty(c *ui.Context, sp sidePlay, playing bool) {
 			ui.Text(c, tl("分屏快捷键："+k)).FontSize(12).TextColor(pal.muted)
 		}
 		if _, mainPlaying := a.playback(a.mode); mainPlaying && sideable(a.mode) {
-			if ui.Button(c.Key("split-pin-main"), tl("把主栏的 "+modeTitle(a.mode)+" 放到副栏")).Clicked() {
+			if ui.Button(c.Key("split-pin-main"), tl("把主栏的 "+a.modeTitle(a.mode)+" 放到副栏")).Clicked() {
 				a.splitPin()
 			}
 		}

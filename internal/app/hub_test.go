@@ -14,8 +14,11 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/hg"
 	"douyin/internal/hub"
+	"douyin/internal/live/livehub"
 	"douyin/internal/rr"
 	"douyin/internal/tiktok"
+	"douyin/internal/tvbox"
+	"douyin/internal/xm"
 	"douyin/internal/yt"
 
 	"github.com/egoist/mygo/ui"
@@ -35,7 +38,11 @@ func newHubApp(t *testing.T) *app {
 	a.newBiliService = func(bili.Config) bili.Service { return &stubBiliService{} }
 	a.newYTService = func(yt.Config) yt.Service { return &stubYTService{} }
 	a.newRRService = func(rr.Config) rr.Service { return &stubRRService{} }
+	a.newTVService = func(tvbox.Config) tvbox.Service { return &fakeTVService{} }
 	a.newFQService = newOfflineFQService
+	a.newXMService = func(xm.Config) xm.Service { return newFakeXMService() }
+	a.newLiveService = func(livehub.Config, *livehub.Hub) liveService { return newStubLiveBackend() }
+	registerFakeDPPlugin(a)
 	tt, err := tiktok.New()
 	if err != nil {
 		t.Fatal(err)

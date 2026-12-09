@@ -218,10 +218,13 @@ func (l *Log) Clear(src Source) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	for _, s := range allSources {
+	for _, s := range Sources() {
 		if src == "" || s == src {
 			l.cleared[s] = now
 		}
+	}
+	if src != "" {
+		l.cleared[src] = now
 	}
 	for k, it := range l.watched {
 		if src == "" || it.Source == src {

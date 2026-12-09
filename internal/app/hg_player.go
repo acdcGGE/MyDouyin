@@ -2027,10 +2027,7 @@ func (a *app) hgPlayerView(c *ui.Context, h *hgApp, p *hgPage) {
 }
 
 func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
-	radius := float32(12)
-	if a.theater && !hp.drawerOpen {
-		radius = 0
-	}
+	radius := onOff(a.theater, float32(0), 12)
 	box := ui.Box(c.Key("hg-stage")).Grow(1).Radius(radius).Clip().Background(ui.RGB(0, 0, 0))
 	if nativePlayer(hp.pl.vp) && !a.pipOn {
 		box.Background(ui.Color{})

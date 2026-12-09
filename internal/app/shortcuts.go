@@ -756,6 +756,12 @@ func (a *app) seekBy() func(d time.Duration) {
 		if a.xmPlaying() {
 			return a.xmSeekRelative
 		}
+	default:
+		if a.mode.isPlugin() && a.pluginPlaying() {
+			if p := a.activePlugin(); p != nil && p.player != nil {
+				return func(d time.Duration) { a.pluginSeekRelative(d) }
+			}
+		}
 	}
 	return nil
 }
@@ -818,6 +824,7 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 	case a.ytPlaying() && a.yt.player != nil:
 	case a.rrPlaying() && a.rr.player != nil:
 	case (a.tvPlaying() || a.tvLivePlaying()) && a.tv.player != nil:
+	case a.pluginPlaying() && a.activePlugin() != nil && a.activePlugin().player != nil:
 	case a.biliPlaying() || a.biliLivePlaying():
 		scope = scopeBili
 	case s != nil:
@@ -919,6 +926,8 @@ func (a *app) playPause(blocked, shortVideoBlocked bool) func() {
 		return a.tvTogglePlay
 	case a.acfunPlaying(a.ac):
 		return func() { a.acfunTogglePlay(a.ac) }
+	case a.pluginPlaying():
+		return a.pluginTogglePlay
 	case a.mode == modeLive && a.livePlaying():
 		return a.liveToggleFocusedPlay
 	case a.mode == modeXimalaya && a.xmPlaying():

@@ -2,9 +2,14 @@ package dev.margbug.mydouyin.tv.core
 
 import androidx.annotation.DrawableRes
 import dev.margbug.mydouyin.tv.R
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
@@ -23,31 +28,99 @@ val CoreJson = Json {
 
 private val EmptyExtra = JsonObject(emptyMap())
 
-@Serializable
-enum class Mode(
+/**
+ * Open, interned platform/plugin identifier shared with Go `core.Mode`.
+ * Built-in modes carry compiled-in drawable icons; runtime-installed `moejs` plugins
+ * have `icon == 0` and fetch metadata/icons dynamically from `/api/v1/modes`.
+ */
+@Serializable(with = Mode.Serializer::class)
+class Mode private constructor(
+    val id: String,
     val fallbackName: String,
     val fallbackLabel: String,
     val fallbackAccent: Long,
     val vertical: Boolean,
-    /** The desktop's mode icon, copied from internal/app (tvbox_logo.png and the like). */
+    /** The desktop's mode icon, copied from internal/app (0 for runtime-installed plugins). */
     @DrawableRes val icon: Int,
 ) {
-    @SerialName("tvbox") TVBOX("MyTV", "影视", 0xFF7C5CFF, false, R.drawable.mode_tvbox),
-    @SerialName("bili") BILI("MyBili", "哔哩哔哩", 0xFFFB7299, false, R.drawable.mode_bili),
-    @SerialName("hongguo") HONGGUO("MyHongguo", "红果短剧", 0xFFFF4D3D, true, R.drawable.mode_hongguo),
-    @SerialName("renren") RENREN("MyRenren", "人人视频", 0xFF0A84FF, false, R.drawable.mode_renren),
-    @SerialName("youtube") YOUTUBE("MyYouTube", "YouTube", 0xFFFF0033, false, R.drawable.mode_youtube),
-    @SerialName("douyin") DOUYIN("MyDouyin", "抖音", 0xFFFE2C55, true, R.drawable.mode_douyin),
-    @SerialName("tiktok") TIKTOK("MyTikTok", "TikTok", 0xFF25F4EE, true, R.drawable.mode_tiktok),
-    @SerialName("live") LIVE("MyLive", "聚合直播", 0xFF10B981, false, R.drawable.mode_live),
-    @SerialName("fanqie") FANQIE("MyFanqie", "番茄小说", 0xFFFA541C, false, R.drawable.mode_fanqie),
-    @SerialName("ximalaya") XIMALAYA("MyXimalaya", "喜马拉雅", 0xFFF86442, false, R.drawable.mode_ximalaya);
+    val name: String = id.uppercase()
 
-    /** The id used in URL paths, identical to the serial name. */
-    val id: String get() = name.lowercase()
+    override fun equals(other: Any?): Boolean = (other is Mode) && id == other.id
+    override fun hashCode(): Int = id.hashCode()
+    override fun toString(): String = name
+
+    object Serializer : KSerializer<Mode> {
+        override val descriptor: SerialDescriptor =
+            PrimitiveSerialDescriptor("dev.margbug.mydouyin.tv.core.Mode", PrimitiveKind.STRING)
+
+        override fun serialize(encoder: Encoder, value: Mode) {
+            encoder.encodeString(value.id)
+        }
+
+        override fun deserialize(decoder: Decoder): Mode {
+            val raw = decoder.decodeString().trim().lowercase()
+            if (raw.isEmpty()) throw SerializationException("Mode id cannot be blank")
+            return of(raw)
+        }
+    }
 
     companion object {
-        fun fromId(id: String): Mode? = entries.firstOrNull { it.id == id }
+        private val interned = ConcurrentHashMap<String, Mode>()
+        private val validIdRegex = Regex("^[a-z0-9][a-z0-9_-]*$")
+
+        private fun builtin(
+            id: String,
+            fallbackName: String,
+            fallbackLabel: String,
+            fallbackAccent: Long,
+            vertical: Boolean,
+            @DrawableRes icon: Int,
+        ): Mode {
+            val m = Mode(id, fallbackName, fallbackLabel, fallbackAccent, vertical, icon)
+            interned[id] = m
+            return m
+        }
+
+        val TVBOX: Mode = builtin("tvbox", "MyTV", "影视", 0xFF7C5CFF, false, R.drawable.mode_tvbox)
+        val BILI: Mode = builtin("bili", "MyBili", "哔哩哔哩", 0xFFFB7299, false, R.drawable.mode_bili)
+        val HONGGUO: Mode = builtin("hongguo", "MyHongguo", "红果短剧", 0xFFFF4D3D, true, R.drawable.mode_hongguo)
+        val RENREN: Mode = builtin("renren", "MyRenren", "人人视频", 0xFF0A84FF, false, R.drawable.mode_renren)
+        val YOUTUBE: Mode = builtin("youtube", "MyYouTube", "YouTube", 0xFFFF0033, false, R.drawable.mode_youtube)
+        val DOUYIN: Mode = builtin("douyin", "MyDouyin", "抖音", 0xFFFE2C55, true, R.drawable.mode_douyin)
+        val TIKTOK: Mode = builtin("tiktok", "MyTikTok", "TikTok", 0xFF25F4EE, true, R.drawable.mode_tiktok)
+        val LIVE: Mode = builtin("live", "MyLive", "聚合直播", 0xFF10B981, false, R.drawable.mode_live)
+        val FANQIE: Mode = builtin("fanqie", "MyFanqie", "番茄小说", 0xFFFA541C, false, R.drawable.mode_fanqie)
+        val XIMALAYA: Mode = builtin("ximalaya", "MyXimalaya", "喜马拉雅", 0xFFF86442, false, R.drawable.mode_ximalaya)
+        val DONGPIAN: Mode = builtin("dongpian", "MyDongpian", "懂片帝", 0xFF6366F1, false, R.drawable.mode_dongpian)
+
+        /** Canonical built-in mode list in default order. */
+        val entries: List<Mode> = listOf(
+            TVBOX, BILI, HONGGUO, RENREN, YOUTUBE, DOUYIN, TIKTOK, LIVE, FANQIE, XIMALAYA, DONGPIAN,
+        )
+
+        /** Interns and returns a [Mode] for any built-in or runtime plugin [id]. */
+        fun of(id: String): Mode {
+            val key = id.trim().lowercase()
+            require(key.isNotEmpty()) { "Mode id cannot be blank" }
+            interned[key]?.let { return it }
+            val defaultName = key.replaceFirstChar { it.uppercase() }
+            val created = Mode(
+                id = key,
+                fallbackName = defaultName,
+                fallbackLabel = key,
+                fallbackAccent = 0xFF6366F1,
+                vertical = false,
+                icon = 0,
+            )
+            return interned.putIfAbsent(key, created) ?: created
+        }
+
+        /** Parses a non-blank mode ID (built-in or runtime plugin), returning null for empty, "all", or malformed input. */
+        fun fromId(id: String): Mode? {
+            val key = id.trim().lowercase()
+            if (key.isEmpty() || key == "all" || !validIdRegex.matches(key)) return null
+            return of(key)
+        }
     }
 }
 
@@ -56,12 +129,16 @@ data class ModeInfo(
     val id: Mode,
     val name: String = id.fallbackName,
     val label: String = id.fallbackLabel,
+    val group: String = "",
     val accentColor: String = "",
     val isVertical: Boolean = id.vertical,
     val ready: Boolean = true,
     val signedIn: Boolean = false,
     val needsLogin: Boolean = false,
     val needsProxy: Boolean = false,
+    val capabilities: List<String> = emptyList(),
+    val iconUrl: String = "",
+    val isPlugin: Boolean = false,
 )
 
 @Serializable

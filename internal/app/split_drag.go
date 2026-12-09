@@ -54,26 +54,28 @@ const (
 // drop target says of it. 抖音 and TikTok share one short-video state
 // (swapVideoState), so they play in the main pane only, and never both.
 func (a *app) sideDropOf(m appMode) (sideDrop, string) {
+	title := a.modeTitle(m)
+	mainTitle := a.modeTitle(a.mode)
 	switch {
 	case a.split.on && m == a.split.side:
-		return dropKeep, modeTitle(m) + " 已在副栏"
+		return dropKeep, title + " 已在副栏"
 	case m == a.mode && !sideable(m):
-		return dropKeep, modeTitle(m) + " 已在主栏"
+		return dropKeep, title + " 已在主栏"
 	case m == a.mode:
 		if a.movable(m) {
-			return dropPin, onOff(m == modeFanqie, "把主栏的 "+modeTitle(m)+" 放到副栏", "把主栏在播的 "+modeTitle(m)+" 挪到副栏")
+			return dropPin, onOff(m == modeFanqie, "把主栏的 "+title+" 放到副栏", "把主栏在播的 "+title+" 挪到副栏")
 		}
-		return dropRefuse, modeTitle(m) + " 现在没有在播：先在主栏打开视频"
+		return dropRefuse, title + " 现在没有在播：先在主栏打开视频"
 	case sideable(m) && a.split.on:
-		return dropBeside, "副栏换成 " + modeTitle(m)
+		return dropBeside, "副栏换成 " + title
 	case sideable(m):
-		return dropBeside, modeTitle(m) + " 放副栏，主栏不变"
+		return dropBeside, title + " 放副栏，主栏不变"
 	case sideable(a.mode):
-		return dropSwap, modeTitle(m) + " 放主栏，" + modeTitle(a.mode) + " 移入副栏"
+		return dropSwap, title + " 放主栏，" + mainTitle + " 移入副栏"
 	case (m == modeDouyin && a.mode == modeTikTok) || (m == modeTikTok && a.mode == modeDouyin):
 		return dropRefuse, "抖音与 TikTok 共用短视频引擎，暂不能同时分屏"
 	}
-	return dropRefuse, modeTitle(m) + " 仅支持在主栏使用，暂不能与 " + modeTitle(a.mode) + " 同时分屏"
+	return dropRefuse, title + " 仅支持在主栏使用，暂不能与 " + mainTitle + " 同时分屏"
 }
 
 // dropMode does what sideDropOf says of m, dropped beside the main pane.
@@ -144,9 +146,10 @@ func (a *app) modeDropZone(c *ui.Context) {
 func (a *app) dropHint(c *ui.Context, m appMode, t palette, over bool) {
 	act, say := a.sideDropOf(m)
 	takes := act != dropKeep && act != dropRefuse
-	head := "拖到这里开启分屏 · " + modeTitle(m)
+	title := a.modeTitle(m)
+	head := "拖到这里开启分屏 · " + title
 	if a.split.on {
-		head = "放到副栏 · " + modeTitle(m)
+		head = "放到副栏 · " + title
 	}
 	ink := onOff(takes, t.accent, t.muted)
 	fill, edge := float32(0.78), float32(0.45)
@@ -155,7 +158,7 @@ func (a *app) dropHint(c *ui.Context, m appMode, t palette, over bool) {
 	}
 	ui.Box(c.Key("mode-drop-hint")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Padding(12).PassThrough().Children(func() {
 		ui.Column(c).Fill().Center().Gap(10).Padding(20).Radius(16).Background(t.bg.Alpha(fill)).Border(2, ink.Alpha(edge)).Children(func() {
-			ui.Image(c, modeLogo(m)).Size(44, 44).Opacity(onOff[float32](takes, 1, 0.5))
+			ui.Image(c, a.modeLogo(m)).Size(44, 44).Opacity(onOff[float32](takes, 1, 0.5))
 			ui.Text(c, tl(head)).FontSize(15).FontWeight(700).TextColor(t.strong).TextAlign(ui.Center)
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, onOff(takes, iconLayers, iconClose)).Size(14, 14).TextColor(ink)

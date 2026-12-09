@@ -53,18 +53,29 @@ type settingsStore struct {
 	path string
 	mu   sync.Mutex
 	s    Settings
+	all  []Mode
 }
 
 func openSettings(path string) *settingsStore {
-	st := &settingsStore{path: path, s: defaultSettings}
+	st := &settingsStore{path: path, s: defaultSettings, all: append([]Mode(nil), AllModes...)}
 	if b, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(b, &st.s) // a damaged file leaves the defaults
 	}
 	if st.s.TikTokRegion == "" { // saved empty before it had a default
 		st.s.TikTokRegion = defaultSettings.TikTokRegion
 	}
-	reconcileModes(&st.s, AllModes)
+	reconcileModes(&st.s, st.all)
 	return st
+}
+
+func (st *settingsStore) updateAllModes(all []Mode) {
+	if st == nil || len(all) == 0 {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.all = append([]Mode(nil), all...)
+	reconcileModes(&st.s, st.all)
 }
 
 // reconcileModes normalizes HiddenModes, reconciles newly introduced modes
@@ -143,13 +154,17 @@ func (st *settingsStore) Get() Settings {
 func (st *settingsStore) Patch(patch []byte) (old, cur Settings, err error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	all := st.all
+	if len(all) == 0 {
+		all = AllModes
+	}
 	old = cloneSettings(st.s)
 	next := cloneSettings(st.s)
 	if err := json.Unmarshal(patch, &next); err != nil {
 		return old, old, errBadRequest("设置格式不对：" + err.Error())
 	}
 	if next.DefaultMode != "" {
-		if _, ok := parseMode(string(next.DefaultMode)); !ok {
+		if _, ok := parseModeIn(string(next.DefaultMode), all); !ok {
 			return old, old, errBadRequest("未知模式：" + string(next.DefaultMode))
 		}
 	}
@@ -159,7 +174,7 @@ func (st *settingsStore) Patch(patch []byte) (old, cur Settings, err error) {
 	if len(next.HiddenModes) > 0 {
 		dedup := make([]Mode, 0, len(next.HiddenModes))
 		for _, m := range next.HiddenModes {
-			valid, ok := parseMode(string(m))
+			valid, ok := parseModeIn(string(m), all)
 			if !ok {
 				return old, old, errBadRequest("未知模式：" + string(m))
 			}
@@ -167,20 +182,20 @@ func (st *settingsStore) Patch(patch []byte) (old, cur Settings, err error) {
 				dedup = append(dedup, valid)
 			}
 		}
-		if len(dedup) >= len(AllModes) {
+		if len(dedup) >= len(all) {
 			return old, old, errBadRequest("至少保留一个启用的平台")
 		}
 		next.HiddenModes = dedup
 	} else {
 		next.HiddenModes = nil
 	}
-	known := dedupKnownModes(next.KnownModes, AllModes)
+	known := dedupKnownModes(next.KnownModes, all)
 	if len(known) == 0 {
-		known = append([]Mode(nil), AllModes...)
+		known = append([]Mode(nil), all...)
 	}
 	next.KnownModes = known
 	if next.DefaultMode == "" || slices.Contains(next.HiddenModes, next.DefaultMode) {
-		next.DefaultMode = firstVisibleMode(AllModes, next.HiddenModes)
+		next.DefaultMode = firstVisibleMode(all, next.HiddenModes)
 	}
 	if err := st.write(next); err != nil {
 		return old, old, err

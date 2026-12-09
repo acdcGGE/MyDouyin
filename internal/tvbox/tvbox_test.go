@@ -914,3 +914,98 @@ func TestRemoteConfigRejectsLocalAndUNCReads(t *testing.T) {
 		}
 	})
 }
+
+func TestLoadConfigUserAgentNegotiation(t *testing.T) {
+	t.Parallel()
+	const validJSON = `{"spider":"./moyu.jar;md5;abc","sites":[{"key":"moyu","name":"摸鱼","type":1,"api":"https://moyu.example/api"}]}`
+	const disguiseHTML = `<!DOCTYPE html><html><head><title>Home</title></head><body>Hello</body></html>`
+
+	t.Run("disguised shortlink serves HTML to browser UA and JSON to okhttp", func(t *testing.T) {
+		var uas []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ua := r.Header.Get("User-Agent")
+			uas = append(uas, ua)
+			if strings.Contains(ua, "Mozilla/5.0") {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				fmt.Fprint(w, disguiseHTML)
+				return
+			}
+			if ua == configFetchUserAgent {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				fmt.Fprint(w, validJSON)
+				return
+			}
+			http.Error(w, "forbidden", http.StatusForbidden)
+		}))
+		defer srv.Close()
+
+		c := New(Config{UserAgent: DefaultUserAgent})
+		cfg, err := c.LoadConfig(t.Context(), srv.URL+"/sub", "")
+		if err != nil {
+			t.Fatalf("LoadConfig failed: %v (UAs=%v)", err, uas)
+		}
+		if len(cfg.Sites) != 1 || cfg.Sites[0].Key != "moyu" {
+			t.Fatalf("sites = %+v, want moyu", cfg.Sites)
+		}
+		if !reflect.DeepEqual(uas, []string{configFetchUserAgent}) {
+			t.Fatalf("request UAs = %v, want [%q]", uas, configFetchUserAgent)
+		}
+	})
+
+	for _, mode := range []string{"403", "html"} {
+		t.Run("fallback to browser UA when host rejects okhttp with "+mode, func(t *testing.T) {
+			var uas []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ua := r.Header.Get("User-Agent")
+				uas = append(uas, ua)
+				if ua == configFetchUserAgent {
+					if mode == "403" {
+						http.Error(w, "blocked", http.StatusForbidden)
+					} else {
+						w.Header().Set("Content-Type", "text/html; charset=utf-8")
+						fmt.Fprint(w, disguiseHTML)
+					}
+					return
+				}
+				if strings.Contains(ua, "Mozilla/5.0") {
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					fmt.Fprint(w, validJSON)
+					return
+				}
+				http.Error(w, "unexpected ua", http.StatusBadRequest)
+			}))
+			defer srv.Close()
+
+			c := New(Config{UserAgent: DefaultUserAgent})
+			cfg, err := c.LoadConfig(t.Context(), srv.URL+"/sub", "")
+			if err != nil {
+				t.Fatalf("LoadConfig fallback failed: %v (UAs=%v)", err, uas)
+			}
+			if len(cfg.Sites) != 1 || cfg.Sites[0].Key != "moyu" {
+				t.Fatalf("sites = %+v, want moyu", cfg.Sites)
+			}
+			wantUAs := []string{configFetchUserAgent, DefaultUserAgent}
+			if !reflect.DeepEqual(uas, wantUAs) {
+				t.Fatalf("request UAs = %v, want %v", uas, wantUAs)
+			}
+		})
+	}
+}
+
+func TestLoadConfigLiveMoyuY456Y(t *testing.T) {
+	if testing.Short() {
+		t.Skip("live network probe skipped under -short")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	c := New(Config{UserAgent: DefaultUserAgent})
+	cfg, err := c.LoadConfig(ctx, "https://www.y456y.com", "")
+	if err != nil {
+		t.Fatalf("LoadConfig(https://www.y456y.com): %v", err)
+	}
+	if cfg.Diag.TotalSites == 0 {
+		t.Fatalf("expected non-zero sites from y456y.com, got diag=%+v", cfg.Diag)
+	}
+	t.Logf("y456y.com parsed: totalSites=%d supported=%d skippedType3=%d lives=%d parses=%d",
+		cfg.Diag.TotalSites, cfg.Diag.SupportedSites, cfg.Diag.SkippedType3, len(cfg.Lives), len(cfg.Parses))
+}

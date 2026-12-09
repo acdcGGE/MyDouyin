@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.remote.UiIntent
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
@@ -154,7 +155,7 @@ fun Rail(vm: AppViewModel, requester: FocusRequester, content: FocusRequester, m
                     }
                 }
             }
-            if (vm.mode != Mode.TVBOX) {
+            if (modeSupportsAccount(vm.mode, vm.modeInfo())) {
                 val info = vm.modeInfo()
                 val signedIn = vm.isSignedIn(vm.mode)
                 val account = vm.accountName(vm.mode)
@@ -213,12 +214,14 @@ private fun ModeCapsule(
         expanded = expanded,
         dot = LocalAccent.current,
     ) { vm.intent(UiIntent.OpenModePicker) }
-    val sibling = ModeGroup.of(vm.mode).siblingOf(vm.mode, vm.hiddenModes)
-    if (sibling != null) {
+    val apiBaseUrl = vm.client?.endpoint?.apiBaseUrl
+    ModeGroup.of(vm.mode, vm.modes).siblingsOf(vm.mode, vm.hiddenModes, vm.modes).forEach { sibling ->
         val siblingInfo = vm.modeInfo(sibling)
         RailItem(
             icon = null,
-            iconRes = sibling.icon,
+            modeForIcon = sibling,
+            modeInfoForIcon = siblingInfo,
+            apiBaseUrl = apiBaseUrl,
             label = "切换到 ${siblingInfo.label}",
             expanded = expanded,
             afterPointerClick = afterPointerClick,
@@ -238,6 +241,9 @@ private fun RailItem(
     dot: Color? = null,
     glyph: String? = null,
     @DrawableRes iconRes: Int? = null,
+    modeForIcon: Mode? = null,
+    modeInfoForIcon: ModeInfo? = null,
+    apiBaseUrl: String? = null,
     afterPointerClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -260,7 +266,13 @@ private fun RailItem(
         Row(Modifier.padding(horizontal = if (isTv) 10.dp else 20.dp).fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
                 when {
-                    iconRes != null -> Image(
+                    modeForIcon != null && modeInfoForIcon != null -> ModeIcon(
+                        mode = modeForIcon,
+                        info = modeInfoForIcon,
+                        apiBaseUrl = apiBaseUrl,
+                        modifier = Modifier.size(20.dp).clip(RoundedCornerShape(5.dp)),
+                    )
+                    iconRes != null && iconRes != 0 -> Image(
                         painterResource(iconRes),
                         contentDescription = null,
                         modifier = Modifier.size(20.dp).clip(RoundedCornerShape(5.dp)),

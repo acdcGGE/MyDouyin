@@ -98,7 +98,7 @@ class SettingsPaneTest {
 
     @Test
     fun nextDefaultModeAndStartupModeSkipHiddenPlatforms() {
-        val hidden = setOf(Mode.TVBOX, Mode.HONGGUO, Mode.RENREN, Mode.YOUTUBE, Mode.DOUYIN, Mode.TIKTOK, Mode.LIVE, Mode.FANQIE)
+        val hidden = Mode.entries.filter { it != Mode.BILI && it != Mode.XIMALAYA }.toSet()
         // Only BILI and XIMALAYA are visible.
         assertEquals(Mode.XIMALAYA, nextDefaultMode(Mode.BILI, hidden))
         assertEquals(Mode.BILI, nextDefaultMode(Mode.XIMALAYA, hidden))
@@ -108,5 +108,30 @@ class SettingsPaneTest {
         assertEquals(Mode.BILI, startupMode(lastModeId = "tvbox", defaultMode = Mode.DOUYIN, modes = allInfos, hiddenModes = hidden))
         assertEquals(Mode.XIMALAYA, startupMode(lastModeId = "ximalaya", defaultMode = Mode.BILI, modes = allInfos, hiddenModes = hidden))
         assertEquals(Mode.XIMALAYA, startupMode(lastModeId = "tiktok", defaultMode = Mode.XIMALAYA, modes = allInfos, hiddenModes = hidden))
+    }
+
+    @Test
+    fun dynamicPluginParticipatesInVisibilityDefaultModeAndAccountFiltering() {
+        val nova = Mode.of("novavod")
+        val novaWithAuth = ModeInfo(
+            id = nova,
+            name = "NovaVOD",
+            label = "新影视",
+            group = "vod_drama",
+            accentColor = "#8B5CF6",
+            isPlugin = true,
+            capabilities = listOf("home", "cookie_auth"),
+        )
+        val allInfos = Mode.entries.map { ModeInfo(it) } + novaWithAuth
+
+        assertTrue(nova in platformSettingsVisibility(emptySet(), allInfos).accountModes)
+        assertFalse(nova in platformSettingsVisibility(setOf(nova), allInfos).accountModes)
+
+        val novaNoAuth = novaWithAuth.copy(capabilities = listOf("home", "search"))
+        assertFalse(nova in platformSettingsVisibility(emptySet(), Mode.entries.map { ModeInfo(it) } + novaNoAuth).accountModes)
+
+        assertEquals(nova, startupMode(lastModeId = "novavod", defaultMode = Mode.TVBOX, modes = allInfos))
+        assertEquals(Mode.TVBOX, startupMode(lastModeId = "novavod", defaultMode = Mode.TVBOX, modes = allInfos, hiddenModes = setOf(nova)))
+        assertEquals(nova, nextDefaultMode(Mode.DONGPIAN, emptySet(), allInfos))
     }
 }

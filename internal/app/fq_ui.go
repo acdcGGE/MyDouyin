@@ -1477,7 +1477,7 @@ func (a *app) fqSettingsSection(
 				ui.Text(c, fmt.Sprintf("%.2f", float64(a.fqLineHeightPctValue())/100)).FontSize(12.5).TextColor(pal.muted).Width(40)
 			})
 		})
-		row("默认版心宽度", "正文栏最大宽度（520～1200 px）", func() {
+		row("默认版心宽度", "正文栏最大宽度（520～1800 px）", func() {
 			v := float64(a.fqPageWidthValue())
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 				if ui.Slider(c.Key("fqPageWidth"), &v, fqMinPageWidth, fqMaxPageWidth).Step(20).Width(140).Label(tl("番茄小说默认版心宽度")).Changed() {

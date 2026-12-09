@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -30,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -46,6 +49,9 @@ private val Paper = Color(0xFF15140F)
 private val Ink = Color(0xFFD9D3C3)
 private val InkDim = Color(0xFF8A8577)
 private const val LINE_HEIGHT = 1.8f
+
+internal fun readerFooterHint(isTv: Boolean): String =
+    if (isTv) "← → 翻页 · 长按 OK 或菜单键：字号 · 目录" else "点击左右翻页 · 点中间：排版 · 目录"
 
 /**
  * MyFanqie's reader: one chapter as a column of paragraphs that the remote pages through a screen
@@ -111,10 +117,14 @@ private fun ChapterPages(vm: AppViewModel, r: ReaderUi, ch: ReadChapter) {
         }
     }
     val isTv = LocalIsTv.current
+    val width = vm.readerWidth
     Column(
         Modifier.fillMaxSize()
             .then(if (isTv) Modifier else Modifier.safeDrawingPadding())
-            .padding(horizontal = 48.dp, vertical = 20.dp),
+            .padding(
+                horizontal = width.outerHorizontalPaddingDp(isTv).dp,
+                vertical = if (isTv) 20.dp else 12.dp,
+            ),
     ) {
         Text(
             listOf(r.book.title.ifEmpty { ch.bookTitle }, ch.title).filter { it.isNotEmpty() }.joinToString("  ·  "),
@@ -123,7 +133,7 @@ private fun ChapterPages(vm: AppViewModel, r: ReaderUi, ch: ReadChapter) {
         LazyColumn(
             state = list,
             modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 10.dp),
-            contentPadding = PaddingValues(horizontal = 72.dp),
+            contentPadding = PaddingValues(horizontal = width.listHorizontalPaddingDp(isTv).dp),
         ) {
             item("title") {
                 Column(Modifier.padding(top = 12.dp, bottom = 20.dp)) {
@@ -142,38 +152,73 @@ private fun ChapterPages(vm: AppViewModel, r: ReaderUi, ch: ReadChapter) {
                 )
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("第 ${ch.index + 1} / ${ch.total} 章", style = MaterialTheme.typography.labelMedium, color = InkDim)
-            Text("← → 翻页 · 长按 OK 或菜单键：字号 · 目录", style = MaterialTheme.typography.labelMedium, color = InkDim)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "第 ${ch.index + 1} / ${ch.total} 章",
+                style = MaterialTheme.typography.labelMedium,
+                color = InkDim,
+                maxLines = 1,
+            )
+            Text(
+                readerFooterHint(isTv),
+                style = MaterialTheme.typography.labelMedium,
+                color = InkDim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
 
-/** 字号, 上一章/下一章, 目录 and 退出; Back or MENU closes it. */
+/** 字号, 版心宽度, 上一章/下一章, 目录 and 退出; Back or MENU closes it. */
 @Composable
 private fun ReaderMenu(vm: AppViewModel, ch: ReadChapter?) {
+    val isTv = LocalIsTv.current
     val first = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        withFrameNanos { }
-        runCatching { first.requestFocus() }
+    val close = { vm.intent(UiIntent.CloseReaderMenu) }
+    if (isTv) {
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            runCatching { first.requestFocus() }
+        }
     }
     Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.CenterEnd) {
+        val backdrop = Modifier.matchParentSize()
+        if (isTv) Box(backdrop.tvPointerClick(onClick = close))
+        else Box(backdrop.pointerInput(vm) { detectTapGestures { close() } })
         Column(
             Modifier.fillMaxHeight().width(300.dp).background(TvColors.surface)
-                .then(if (LocalIsTv.current) Modifier else Modifier.safeDrawingPadding())
+                .pointerInput(Unit) { detectTapGestures {} }
+                .then(if (isTv) Modifier else Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()))
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SectionTitle("阅读设置")
             Text("字号 ${vm.readerFontSp}", style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PillButton("A−", { vm.setReaderFont(-2) }, Modifier.focusRequester(first))
+                PillButton("A−", { vm.setReaderFont(-2) }, if (isTv) Modifier.focusRequester(first) else Modifier)
                 PillButton("A+", { vm.setReaderFont(+2) })
+            }
+            Text("版心宽度", style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ReaderWidth.entries.forEach { preset ->
+                    PillButton(
+                        text = preset.label,
+                        onClick = { vm.selectReaderWidth(preset) },
+                        selected = vm.readerWidth == preset,
+                    )
+                }
             }
             if (ch != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (ch.prevId.isNotEmpty()) PillButton("上一章", { vm.intent(UiIntent.CloseReaderMenu); vm.turnChapter(-1, atEnd = false) })
-                    if (ch.nextId.isNotEmpty()) PillButton("下一章", { vm.intent(UiIntent.CloseReaderMenu); vm.turnChapter(+1) })
+                    if (ch.prevId.isNotEmpty()) PillButton("上一章", { close(); vm.turnChapter(-1, atEnd = false) })
+                    if (ch.nextId.isNotEmpty()) PillButton("下一章", { close(); vm.turnChapter(+1) })
                 }
             }
             PillButton("目录", { vm.readerContents() })

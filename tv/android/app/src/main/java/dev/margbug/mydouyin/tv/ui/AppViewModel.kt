@@ -1,8 +1,12 @@
 package dev.margbug.mydouyin.tv.ui
 
 import android.app.Application
+import android.app.UiModeManager
 import android.content.Context
 import android.content.ComponentCallbacks2
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.SystemClock
@@ -119,6 +123,71 @@ const val READER_AT_END = -1
 const val READER_FONT_MIN = 20
 const val READER_FONT_MAX = 44
 const val READER_FONT_DEFAULT = 28
+const val READER_TOUCH_FONT_MIN = 14
+const val READER_TOUCH_FONT_MAX = 36
+const val READER_TOUCH_FONT_DEFAULT = 18
+
+internal const val READER_PREF_FONT_SP = "fontSp"
+internal const val READER_PREF_WIDTH_PRESET = "widthPreset"
+
+data class ReaderFontBounds(val minSp: Int, val maxSp: Int, val defaultSp: Int) {
+    fun load(savedSp: Int?): Int = (savedSp ?: defaultSp).coerceIn(minSp, maxSp)
+    fun step(currentSp: Int, delta: Int): Int = (currentSp + delta).coerceIn(minSp, maxSp)
+}
+
+fun readerFontBounds(isTv: Boolean): ReaderFontBounds =
+    if (isTv) ReaderFontBounds(READER_FONT_MIN, READER_FONT_MAX, READER_FONT_DEFAULT)
+    else ReaderFontBounds(READER_TOUCH_FONT_MIN, READER_TOUCH_FONT_MAX, READER_TOUCH_FONT_DEFAULT)
+
+/** Single-side horizontal margin presets for the reader on phones/tablets and 10-foot TVs. */
+enum class ReaderWidth(
+    val id: String,
+    val label: String,
+    private val touchListPaddingDp: Int,
+    private val tvListPaddingDp: Int,
+) {
+    WIDE("wide", "宽", touchListPaddingDp = 0, tvListPaddingDp = 8),
+    MEDIUM("medium", "适中", touchListPaddingDp = 8, tvListPaddingDp = 72),
+    NARROW("narrow", "窄", touchListPaddingDp = 28, tvListPaddingDp = 144);
+
+    fun outerHorizontalPaddingDp(isTv: Boolean): Int = if (isTv) 48 else 16
+
+    fun listHorizontalPaddingDp(isTv: Boolean): Int = if (isTv) tvListPaddingDp else touchListPaddingDp
+
+    fun totalHorizontalPaddingDp(isTv: Boolean): Int = outerHorizontalPaddingDp(isTv) + listHorizontalPaddingDp(isTv)
+
+    companion object {
+        val DEFAULT = MEDIUM
+
+        fun fromId(id: String?): ReaderWidth = entries.firstOrNull { it.id == id } ?: DEFAULT
+    }
+}
+
+internal fun isTvDevice(context: Context): Boolean {
+    val mode = (context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)?.currentModeType
+    return mode == Configuration.UI_MODE_TYPE_TELEVISION ||
+        !context.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+}
+
+internal fun loadReaderFontSp(prefs: SharedPreferences, isTv: Boolean): Int {
+    val bounds = readerFontBounds(isTv)
+    val saved = if (prefs.contains(READER_PREF_FONT_SP)) prefs.getInt(READER_PREF_FONT_SP, bounds.defaultSp) else null
+    return bounds.load(saved)
+}
+
+internal fun saveReaderFontSp(prefs: SharedPreferences, currentSp: Int, delta: Int, isTv: Boolean): Int {
+    val next = readerFontBounds(isTv).step(currentSp, delta)
+    prefs.edit().putInt(READER_PREF_FONT_SP, next).apply()
+    return next
+}
+
+internal fun loadReaderWidth(prefs: SharedPreferences): ReaderWidth =
+    ReaderWidth.fromId(prefs.getString(READER_PREF_WIDTH_PRESET, null))
+
+internal fun saveReaderWidth(prefs: SharedPreferences, width: ReaderWidth): ReaderWidth {
+    prefs.edit().putString(READER_PREF_WIDTH_PRESET, width.id).apply()
+    return width
+}
 
 private fun MediaCard.reservationOnly() = extra["reservationOnly"] == JsonPrimitive(true)
 
@@ -233,6 +302,7 @@ internal fun toggleModeVisibility(
     settings: TvSettings,
     activeMode: Mode,
     target: Mode,
+    modeInfos: List<ModeInfo> = emptyList(),
 ): ModeVisibilityUpdate {
     val hidden = settings.hiddenModes.toMutableList()
     if (target in hidden) {
@@ -240,7 +310,7 @@ internal fun toggleModeVisibility(
         return ModeVisibilityUpdate(settings = settings.copy(hiddenModes = hidden))
     }
     val nextHidden = (hidden + target).distinct()
-    val visible = ModeGroup.visibleModes(nextHidden.toSet())
+    val visible = ModeGroup.visibleModes(nextHidden.toSet(), modeInfos)
     if (visible.isEmpty()) {
         return ModeVisibilityUpdate(settings = settings, blockedLastVisible = true)
     }
@@ -519,9 +589,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         when (event) {
             is CoreEvent.RemoteSearch -> {
                 leaveOverlays()
+                val targetMode = Mode.fromId(event.mode)?.takeIf { it !in hiddenModes }
+                if (targetMode != null && targetMode != mode) chooseMode(targetMode)
                 setSearchText(event.query.trim())
                 showPage(Page.SEARCH)
-                submitSearch(event.query)
+                submitSearch(event.query, allSources = event.mode == "all")
                 _focus.tryEmit(Effect.FocusContent)
             }
             is CoreEvent.RemoteOpen -> {
@@ -621,11 +693,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun modeInfo(m: Mode = mode): ModeInfo = modes.firstOrNull { it.id == m } ?: ModeInfo(m)
 
-    fun primaryMode(group: ModeGroup): Mode = groupMemory.primaryMode(group, mode, hiddenModes)
+    fun primaryMode(group: ModeGroup): Mode = groupMemory.primaryMode(group, mode, hiddenModes, modes)
 
     fun chooseMode(m: Mode) {
         if (modes.none { it.id == m } || m in hiddenModes) return
-        groupMemory = groupMemory.remember(m)
+        groupMemory = groupMemory.remember(m, modes)
         modePreferences.edit()
             .putString("lastMode", m.id)
             .putString("groupModes", groupMemory.encode())
@@ -636,7 +708,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Switches active mode without leaving the current pane (e.g. when hiding the active mode in Settings). */
     private fun switchActiveModeInBackground(m: Mode) {
         if (modes.none { it.id == m }) return
-        groupMemory = groupMemory.remember(m)
+        groupMemory = groupMemory.remember(m, modes)
         modePreferences.edit()
             .putString("lastMode", m.id)
             .putString("groupModes", groupMemory.encode())
@@ -1360,7 +1432,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleModeVisibility(target: Mode) {
-        val update = toggleModeVisibility(settings, mode, target)
+        val update = toggleModeVisibility(settings, mode, target, modes)
         if (update.blockedLastVisible) {
             showToast("至少保留一个启用的平台", ToastLevel.WARN)
             return
@@ -1387,7 +1459,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             webLogin = WebLoginUi(site)
             return
         }
-        if (!modeSupportsQrLogin(m)) {
+        if (!modeSupportsQrLogin(m, modeInfo(m))) {
             closeWebLogin()
             closeLogin()
             openPhoneRemote(m)
@@ -1419,7 +1491,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (poll.qrUrl.isNotEmpty()) code = code.copy(qrUrl = poll.qrUrl)
                 login = login?.copy(start = Load.Ready(code), message = poll.message.ifEmpty { pollLabel(poll.status) }, retry = poll.dead)
                 if (poll.done) {
-                    showToast("${m.fallbackLabel} 登录成功 ${poll.account}")
+                    showToast("${modeInfo(m).label} 登录成功 ${poll.account}")
                     refreshAuth()
                     loadModes()
                     invalidateMode(m)
@@ -1604,10 +1676,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- MyFanqie reader
 
+    private val isTv: Boolean = isTvDevice(app)
     var reader by mutableStateOf<ReaderUi?>(null)
         private set
     private val readerPrefs = app.getSharedPreferences("reader", Context.MODE_PRIVATE)
-    var readerFontSp by mutableIntStateOf(readerPrefs.getInt("fontSp", READER_FONT_DEFAULT))
+    var readerFontSp by mutableIntStateOf(loadReaderFontSp(readerPrefs, isTv))
+        private set
+    var readerWidth by mutableStateOf(loadReaderWidth(readerPrefs))
         private set
     private val _readerPages = MutableSharedFlow<Int>(extraBufferCapacity = 8)
     /** Page turns for the reader's list to scroll; at a chapter's end it calls [turnChapter]. */
@@ -1695,8 +1770,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setReaderFont(delta: Int) {
-        readerFontSp = (readerFontSp + delta).coerceIn(READER_FONT_MIN, READER_FONT_MAX)
-        readerPrefs.edit().putInt("fontSp", readerFontSp).apply()
+        readerFontSp = saveReaderFontSp(readerPrefs, readerFontSp, delta, isTv)
+    }
+
+    fun selectReaderWidth(width: ReaderWidth) {
+        readerWidth = saveReaderWidth(readerPrefs, width)
     }
 
     /** Leaving the reader: once the place is saved, the detail page and the shelves show it. */
@@ -1802,5 +1880,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 /** Modes with a direct QR / device-code login flow on TV; others use phone cookie import or companion sync. */
-internal fun modeSupportsQrLogin(mode: Mode): Boolean =
-    mode != Mode.TVBOX && mode != Mode.LIVE && mode != Mode.TIKTOK && mode != Mode.FANQIE
+internal fun modeSupportsQrLogin(mode: Mode, info: ModeInfo? = null): Boolean {
+    if (mode == Mode.TVBOX || mode == Mode.LIVE || mode == Mode.TIKTOK || mode == Mode.FANQIE || mode == Mode.DONGPIAN) {
+        return false
+    }
+    if (info?.isPlugin == true || mode !in Mode.entries) {
+        return info?.capabilities?.any { it.equals("qr_auth", ignoreCase = true) } == true
+    }
+    return true
+}

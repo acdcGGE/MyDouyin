@@ -19,6 +19,7 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/fq"
 	livepkg "douyin/internal/live"
+	"douyin/internal/plugin"
 	"douyin/internal/yt"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -143,6 +144,9 @@ type settings struct {
 	// ModeSpeeds are each mode's speed by appMode.String, 1x left out (#217).
 	// nil, as written before, plays every mode at PlaybackSpeed.
 	ModeSpeeds map[string]float64 `json:"modeSpeeds,omitempty"`
+
+	// PluginMarketURLs are custom remote Plugin Market index URLs added by the user.
+	PluginMarketURLs []string `json:"pluginMarketURLs,omitempty"`
 }
 
 func (s settings) equal(other settings) bool {
@@ -206,6 +210,7 @@ func (s settings) equal(other settings) bool {
 		s.Volume == other.Volume &&
 		s.PlaybackSpeed == other.PlaybackSpeed &&
 		maps.Equal(s.ModeSpeeds, other.ModeSpeeds) &&
+		slices.Equal(s.PluginMarketURLs, other.PluginMarketURLs) &&
 		s.SpeedStep == other.SpeedStep &&
 		s.Muted == other.Muted &&
 		s.AutoUpdate == other.AutoUpdate &&
@@ -324,13 +329,20 @@ func (a *app) loadSettings(file string) {
 	a.dmMergeText = s.DanmakuMergeText
 	a.dmOverBars = s.DanmakuOverBars
 	a.setDanmakuBlock(s.DanmakuBlock)
+	a.pluginMarketURLs = slices.Clone(s.PluginMarketURLs)
+	reg := a.initPluginRegistryForSettingsFile(file, s.ProxyURL)
 	a.orbit.theme = s.Theme
-	a.mode = parseAppMode(s.Mode)
+	a.mode = parseModeWith(s.Mode, reg)
+	if a.mode.isPlugin() {
+		a.activePluginID = a.resolvePluginID(a.mode)
+	} else {
+		a.activePluginID = ""
+	}
 	a.recordGroupMode(a.mode)
 	if slices.ContainsFunc(launchPages, func(l struct{ value, label string }) bool { return l.value == s.StartPage }) {
 		a.launchPage = s.StartPage
 	}
-	a.modes, a.dockOff = parseModeLayout(s.ModeOrder, s.HiddenModes), s.EdgeDockOff
+	a.modes, a.dockOff = parseModeLayoutWithRegistry(s.ModeOrder, s.HiddenModes, reg), s.EdgeDockOff
 	a.hgDirect = hgDirect
 	a.hgSignerURL = strings.TrimSpace(s.HGSignerURL)
 	a.hgSignerToken = strings.TrimSpace(s.HGSignerToken)
@@ -347,6 +359,7 @@ func (a *app) loadSettings(file string) {
 	a.loudnessNorm = s.LoudnessNorm
 	loudnessNormNow.Store(a.loudnessNorm)
 	a.setVolume(s.Volume, s.Muted)
+	a.pluginSpeeds = nil
 	for i := range modeCount {
 		m := appMode(i)
 		sp := s.ModeSpeeds[m.String()] // 0, read as 1x, for one left out
@@ -354,6 +367,37 @@ func (a *app) loadSettings(file string) {
 			sp = s.PlaybackSpeed
 		}
 		a.speeds[m] = clampSpeed(sp)
+	}
+	for _, pm := range a.pluginManifests() {
+		id := strings.TrimSpace(pm.ID)
+		if id == "" {
+			continue
+		}
+		sp := s.ModeSpeeds[id]
+		if s.ModeSpeeds == nil {
+			sp = s.PlaybackSpeed
+		}
+		cs := clampSpeed(sp)
+		if id == "dongpian" {
+			a.speeds[modePlugin] = cs
+		}
+		if cs != 1 {
+			if a.pluginSpeeds == nil {
+				a.pluginSpeeds = map[string]float64{}
+			}
+			a.pluginSpeeds[id] = cs
+		}
+	}
+	for k, rawSp := range s.ModeSpeeds {
+		if _, isBuiltin := parseBuiltinAppMode(k); isBuiltin || k == "dongpian" {
+			continue
+		}
+		if cs := clampSpeed(rawSp); cs != 1 {
+			if a.pluginSpeeds == nil {
+				a.pluginSpeeds = map[string]float64{}
+			}
+			a.pluginSpeeds[k] = cs
+		}
 	}
 	a.applyRate()
 	a.speedStep = s.SpeedStep
@@ -570,6 +614,7 @@ func (a *app) current() settings {
 		FQSidecarAllowRemote: a.fqSidecarAllowRemote,
 		FQSidecarChapterPath: strings.TrimSpace(a.fqSidecarChapterPath),
 		FQTTS:                a.exportFQTTSSettings(),
+		PluginMarketURLs:     slices.Clone(a.pluginMarketURLs),
 	}
 }
 
@@ -681,6 +726,7 @@ type settingsPage int
 const (
 	settingsModes settingsPage = iota
 	settingsChannels
+	settingsPlugins
 	settingsWatch
 	settingsLook
 	settingsNetwork
@@ -691,6 +737,7 @@ const (
 var settingsPageNames = [...]string{
 	settingsModes:    "各模式专属",
 	settingsChannels: "频道与账号",
+	settingsPlugins:  "插件市场",
 	settingsWatch:    "播放与弹幕",
 	settingsLook:     "外观与窗口",
 	settingsNetwork:  "网络与互联",
@@ -702,7 +749,7 @@ var settingsNavSections = []struct {
 	title string
 	pages []settingsPage
 }{
-	{"模式与频道", []settingsPage{settingsModes, settingsChannels}},
+	{"模式与频道", []settingsPage{settingsModes, settingsChannels, settingsPlugins}},
 	{"全局体验", []settingsPage{settingsWatch, settingsLook, settingsNetwork, settingsKeys, settingsAbout}},
 }
 
@@ -750,6 +797,7 @@ var (
 	iconSettingsWatch    = strokeIcon(`<polygon points="6 3 20 12 6 21 6 3"/>`)
 	iconSettingsLook     = strokeIcon(`<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/>`)
 	iconSettingsChannels = strokeIcon(`<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>`)
+	iconSettingsPlugins  = strokeIcon(`<path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/><circle cx="12" cy="12" r="3.5"/>`)
 	iconSettingsNetwork  = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>`)
 	iconSettingsKeys     = strokeIcon(`<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 15h6"/>`)
 	iconChevronUp        = strokeIcon(`<path d="m18 15-6-6-6 6"/>`)
@@ -758,6 +806,7 @@ var (
 var settingsPageIcons = [...]*ui.SVG{
 	settingsModes:    iconSettingsChannels,
 	settingsChannels: iconSettingsChannels,
+	settingsPlugins:  iconSettingsPlugins,
 	settingsWatch:    iconSettingsWatch,
 	settingsLook:     iconSettingsLook,
 	settingsNetwork:  iconSettingsNetwork,
@@ -773,7 +822,7 @@ func (a *app) openSettings(p settingsPage) {
 
 // openModeSettings opens 各模式专属 pre-selected to m's mode group.
 func (a *app) openModeSettings(m appMode) {
-	a.settingsModeGroup = modeGroupOf(m)
+	a.settingsModeGroup = a.modeGroupOf(m)
 	a.openSettings(settingsModes)
 }
 
@@ -795,7 +844,7 @@ func (a *app) openTVEngineSettings() {
 func (a *app) settingsDialog(c *ui.Context) {
 	if a.settingsOpen && !a.settingsWasOpen {
 		a.settingsPage = settingsModes
-		a.settingsModeGroup = modeGroupOf(a.mode)
+		a.settingsModeGroup = a.modeGroupOf(a.mode)
 		a.settingsQuery = ""
 	}
 	// The signer's fields apply as they lose focus, the page or the dialog
@@ -829,10 +878,10 @@ func (a *app) settingsDialog(c *ui.Context) {
 						curBadge := ui.ButtonBase(c.Key("settings-nav-cur-mode")).Row().Height(22).PaddingX(7).Gap(4).Radius(6).
 							AlignItems(ui.Center).FocusRing(false).Background(pal.press).Label(tl("当前模式"))
 						curBadge.Children(func() {
-							if bmp := modeLogo(a.mode); bmp != nil {
+							if bmp := a.modeLogo(a.mode); bmp != nil {
 								ui.Image(c, bmp).Size(13, 13).Radius(3)
 							}
-							ui.Text(c, tl(modeAbout[a.mode].short)).FontSize(11).FontWeight(500).TextColor(pal.text).SingleLine()
+							ui.Text(c, tl(a.modeAboutOf(a.mode).short)).FontSize(11).FontWeight(500).TextColor(pal.text).SingleLine()
 						})
 						if curBadge.Clicked() {
 							a.openModeSettings(a.mode)
@@ -869,7 +918,7 @@ func (a *app) settingsDialog(c *ui.Context) {
 							b.Children(func() {
 								ui.Box(c).Width(3).Height(17).Radius(2).Background(onOff(on, pal.accent, ui.Transparent))
 								if p == settingsModes {
-									if bmp := modeLogo(a.mode); bmp != nil {
+									if bmp := a.modeLogo(a.mode); bmp != nil {
 										ui.Image(c, bmp).Size(15, 15).Radius(3)
 									} else {
 										ui.Icon(c, settingsPageIcons[p]).Size(15, 15).TextColor(onOff(on, pal.strong, pal.muted))
@@ -925,13 +974,19 @@ func (a *app) settingsDialog(c *ui.Context) {
 								AlignItems(ui.Center).FocusRing(false).Border(1, pal.hairline).Label(tl("当前模式设置"))
 							jb.Background(onOff(jb.Hovered() || jb.FocusVisible(), pal.press, pal.hover))
 							jb.Children(func() {
-								if bmp := modeLogo(a.mode); bmp != nil {
+								if bmp := a.modeLogo(a.mode); bmp != nil {
 									ui.Image(c, bmp).Size(15, 15).Radius(3)
 								}
-								ui.Text(c, tl(modeAbout[a.mode].short+" 设置")).FontSize(12).FontWeight(500).TextColor(pal.text).SingleLine()
+								ui.Text(c, tl(a.modeAboutOf(a.mode).short+" 设置")).FontSize(12).FontWeight(500).TextColor(pal.text).SingleLine()
 							})
 							if jb.Clicked() {
 								a.openModeSettings(a.mode)
+							}
+						}
+						if !searching && a.settingsPage == settingsPlugins {
+							refLbl := onOff(a.pluginMarketLoading, "刷新中…", "刷新市场")
+							if ui.Button(c.Key("plg-mkt-refresh"), tl(refLbl)).Disabled(a.pluginMarketLoading).Clicked() {
+								a.refreshPluginMarket(true)
 							}
 						}
 						if !searching && a.settingsPage == settingsKeys {
@@ -965,12 +1020,16 @@ func (a *app) settingsDialog(c *ui.Context) {
 								default:
 									b.Background(pal.hover).Border(1, pal.hairline)
 								}
+								gModes := a.groupModes(def.id)
 								logoMode := def.modes[0]
-								if slices.Contains(def.modes, a.mode) {
+								if len(gModes) > 0 {
+									logoMode = gModes[0]
+								}
+								if slices.Contains(gModes, a.mode) {
 									logoMode = a.mode
 								}
 								b.Children(func() {
-									if bmp := modeLogo(logoMode); bmp != nil {
+									if bmp := a.modeLogo(logoMode); bmp != nil {
 										ui.Image(c, bmp).Size(14, 14).Radius(3)
 									}
 									ui.Text(c, tl(label)).FontSize(11.5).FontWeight(onOff(on, 600, 500)).
@@ -1259,6 +1318,8 @@ func (a *app) settingsBody(c *ui.Context) {
 		a.settingsModeGroupBody(s, a.settingsModeGroup)
 	case settingsChannels:
 		a.settingsChannelsBody(s, true)
+	case settingsPlugins:
+		a.settingsPluginsBody(s)
 	case settingsWatch:
 		a.settingsWatchBody(s)
 	case settingsLook:
@@ -1280,6 +1341,8 @@ func (a *app) settingsSearchResults(s *settingsUI) {
 	// Search across all global pages (skipping duplicated account overview in channels).
 	s.breadcrumb = "频道与账号"
 	a.settingsChannelsBody(s, false)
+	s.breadcrumb = "插件市场"
+	a.settingsPluginsBody(s)
 	s.breadcrumb = "播放与弹幕"
 	a.settingsWatchBody(s)
 	s.breadcrumb = "外观与窗口"
@@ -1293,14 +1356,40 @@ func (a *app) settingsSearchResults(s *settingsUI) {
 	}
 }
 
+func (a *app) isModeCollapsed(m appMode) bool {
+	if m.isPlugin() {
+		return a.settingsCollapsedPlugins != nil && a.settingsCollapsedPlugins[a.resolvePluginID(m)]
+	}
+	if int(m) >= 0 && int(m) < len(a.settingsCollapsedMode) {
+		return a.settingsCollapsedMode[m]
+	}
+	return false
+}
+
+func (a *app) toggleModeCollapsed(m appMode) bool {
+	if m.isPlugin() {
+		if a.settingsCollapsedPlugins == nil {
+			a.settingsCollapsedPlugins = map[string]bool{}
+		}
+		id := a.resolvePluginID(m)
+		a.settingsCollapsedPlugins[id] = !a.settingsCollapsedPlugins[id]
+		return a.settingsCollapsedPlugins[id]
+	}
+	if int(m) >= 0 && int(m) < len(a.settingsCollapsedMode) {
+		a.settingsCollapsedMode[m] = !a.settingsCollapsedMode[m]
+		return a.settingsCollapsedMode[m]
+	}
+	return false
+}
+
 func (a *app) settingsModeHeader(s *settingsUI, m appMode, title string, isCurrent, collapsible bool) bool {
-	collapsed := collapsible && a.settingsCollapsedMode[m]
+	collapsed := collapsible && a.isModeCollapsed(m)
 	top := float32(18)
 	if s.groupIdx == 0 {
 		top = 4
 	}
 	hdrRow := func() {
-		if bmp := modeLogo(m); bmp != nil {
+		if bmp := a.modeLogo(m); bmp != nil {
 			ui.Image(s.c, bmp).Size(15, 15).Radius(3)
 		}
 		ui.Text(s.c, tl(title)).FontSize(12.5).FontWeight(600).TextColor(onOff(isCurrent, pal.strong, pal.muted)).Grow(1).Shrink(1).MinWidth(0).SingleLine()
@@ -1323,8 +1412,7 @@ func (a *app) settingsModeHeader(s *settingsUI, m appMode, title string, isCurre
 		}
 		btn.Children(hdrRow)
 		if btn.Clicked() {
-			a.settingsCollapsedMode[m] = !a.settingsCollapsedMode[m]
-			collapsed = a.settingsCollapsedMode[m]
+			collapsed = a.toggleModeCollapsed(m)
 		}
 	} else {
 		ui.Row(s.c).Gap(7).AlignItems(ui.Center).Margin(top, 4, 8, 4).Children(hdrRow)
@@ -1334,7 +1422,7 @@ func (a *app) settingsModeHeader(s *settingsUI, m appMode, title string, isCurre
 
 func (a *app) settingsModeCard(s *settingsUI, m appMode, title string, isCurrent, collapsible bool, body func()) {
 	if s.searching() {
-		s.breadcrumb = "各模式专属 · " + modeAbout[m].short
+		s.breadcrumb = "各模式专属 · " + a.modeAboutOf(m).short
 		s.group(title, body)
 		return
 	}
@@ -1350,9 +1438,8 @@ func (a *app) settingsModeCard(s *settingsUI, m appMode, title string, isCurrent
 }
 
 func (a *app) settingsModeGroupBody(s *settingsUI, gid modeGroupID) {
-	def := modeGroupDefs[gid]
-	modes := slices.Clone(def.modes)
-	// Place currently active mode FIRST in 2-mode groups.
+	modes := slices.Clone(a.groupModes(gid))
+	// Place currently active mode FIRST in multi-mode groups.
 	if len(modes) > 1 {
 		if idx := slices.Index(modes, a.mode); idx > 0 {
 			modes[0], modes[idx] = modes[idx], modes[0]
@@ -1648,6 +1735,23 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 			a.xmAccountRow(c, s.row)
 			s.row("跨模式底部迷你播放器", "切到番茄小说或其他模式时有声书在底栏继续后台播放，其他模式播放视频时自动暂停", nil)
 		})
+
+	default:
+		if m.isPlugin() {
+			pm, ok := a.lookupPluginManifest(a.resolvePluginID(m))
+			if !ok {
+				return
+			}
+			cardTitle := fmt.Sprintf("%s（%s）", pluginDisplayLabel(pm), pluginDisplayTitle(pm))
+			a.settingsModeCard(s, m, cardTitle, isCurrent, collapsible, func() {
+				a.pluginAccountRow(c, pm, s.row)
+				if pm.ID == "dongpian" || pm.HasCapability(plugin.CapAISearch) {
+					s.row("AI 智能找片与多线路解析", "支持自然语言剧情搜索、竖屏短剧直播与官方 1080P/4K + 直连备份线路切换", nil)
+				} else {
+					s.row("影视插件与多线路播放", "基于插件清单动态渲染片单、分类筛选、剧集播放与本地观看记录", nil)
+				}
+			})
+		}
 	}
 }
 
@@ -2283,6 +2387,9 @@ func (a *app) allAccountsRows(c *ui.Context, row func(string, string, func())) {
 	a.rrAccountRow(c, row)
 	a.fqAccountSummaryRow(c, row)
 	a.xmAccountRow(c, row)
+	for _, pm := range a.pluginManifests() {
+		a.pluginAccountRow(c, pm, row)
+	}
 }
 
 // updateRows renders the version, auto-update toggle and diagnostics in 备份与关于.
@@ -2367,6 +2474,14 @@ func (a *app) modeSpeeds() map[string]float64 {
 				out = map[string]float64{}
 			}
 			out[appMode(i).String()] = sp
+		}
+	}
+	for id, raw := range a.pluginSpeeds {
+		if sp := clampSpeed(raw); sp != 1 {
+			if out == nil {
+				out = map[string]float64{}
+			}
+			out[id] = sp
 		}
 	}
 	return out

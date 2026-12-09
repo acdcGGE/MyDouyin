@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,10 +48,13 @@ func (a *app) recordItem(it hub.Item) {
 }
 
 // currentHubSource is the hub source the active mode stands for.
-func (a *app) currentHubSource() hub.Source { return modeHubSource(a.mode) }
+func (a *app) currentHubSource() hub.Source { return a.modeHubSource(a.mode) }
 
 // modeHubSource is the hub source m stands for.
 func modeHubSource(m appMode) hub.Source {
+	if m.isPlugin() {
+		return hub.Source(m.String())
+	}
 	switch m {
 	case modeHongguo:
 		return hub.Hongguo
@@ -72,6 +76,50 @@ func modeHubSource(m appMode) hub.Source {
 		return hub.Ximalaya
 	}
 	return hub.Douyin
+}
+
+func (a *app) modeHubSource(m appMode) hub.Source {
+	if m.isPlugin() {
+		return hub.Source(a.resolvePluginID(m))
+	}
+	return modeHubSource(m)
+}
+
+var builtinHubSources = []hub.Source{
+	hub.Douyin,
+	hub.Hongguo,
+	hub.TikTok,
+	hub.Bili,
+	hub.YouTube,
+	hub.Renren,
+	hub.TVBox,
+	hub.Fanqie,
+	hub.Live,
+	hub.Ximalaya,
+}
+
+func (a *app) allHubSources() []hub.Source {
+	pms := a.pluginManifests()
+	out := make([]hub.Source, 0, len(builtinHubSources)+len(pms))
+	out = append(out, builtinHubSources...)
+	for _, m := range pms {
+		id := strings.TrimSpace(m.ID)
+		if id == "" {
+			continue
+		}
+		src := hub.Source(id)
+		if !slices.Contains(out, src) {
+			out = append(out, src)
+		}
+	}
+	return out
+}
+
+func (a *app) hubSourceLabel(src hub.Source) string {
+	if m, ok := a.lookupPluginManifest(string(src)); ok {
+		return pluginDisplayLabel(m)
+	}
+	return src.Label()
 }
 
 // shortVideoSource is whose feed the shared short-video surface is showing.
@@ -153,7 +201,7 @@ func (a *app) hubRecentRows(c *ui.Context, pick func(string)) {
 		row.Children(func() {
 			ui.Icon(c, iconHistory).Size(12, 12).TextColor(pal.faint)
 			ui.Text(c, tl(text)).FontSize(13).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-			ui.Text(c, tl(s.Source.Label())).FontSize(11).TextColor(pal.faint).SingleLine()
+			ui.Text(c, tl(a.hubSourceLabel(s.Source))).FontSize(11).TextColor(pal.faint).SingleLine()
 			x := ui.Box(c.Key("hub-forget:" + text)).Width(18).Height(18).Radius(9).Center().
 				Cursor(ui.CursorPointer).Label(tl("删除 " + text)).Opacity(onOff(hovered, float32(1), 0)).KeepFocus()
 			if x.Hovered() {
@@ -264,6 +312,12 @@ func (a *app) hubCheckpointActive() {
 		if a.xm != nil && a.xmActivelyPlaying() {
 			a.xmCheckpoint(true)
 		}
+	default:
+		if a.mode.isPlugin() {
+			if p := a.activePlugin(); p != nil && p.player != nil && !p.player.paused {
+				a.pluginCheckpointFor(p, true)
+			}
+		}
 	}
 }
 
@@ -332,8 +386,15 @@ func (a *app) hubEnsureWatched() {
 				seen[hub.Ximalaya] = true
 			}
 		}
+		for _, m := range a.pluginManifests() {
+			if hp := a.pluginHistoryPath(m.ID); hp != "" {
+				if _, err := os.Stat(hp); err == nil {
+					seen[hub.Source(m.ID)] = true
+				}
+			}
+		}
 	}
-	for _, src := range hub.Sources() {
+	for _, src := range a.allHubSources() {
 		if seen[src] && src != hub.TikTok { // TikTok has no history of its own and shares the app's images
 			a.hubEnsure(src)
 		}
@@ -350,7 +411,7 @@ func (a *app) openHubSearch(q string) {
 	if a.hub != nil {
 		a.hub.RecordSearch(q, a.currentHubSource())
 	}
-	for _, src := range hub.Sources() {
+	for _, src := range a.allHubSources() {
 		a.hubEnsure(src)
 	}
 	a.hubUI.searchGen++
@@ -392,7 +453,7 @@ func (a *app) hubSetSection(sec hub.Section) {
 	}
 	a.hubUI.sections = append(a.hubUI.sections, sec)
 	order := map[hub.Source]int{}
-	for i, src := range hub.Sources() {
+	for i, src := range a.allHubSources() {
 		order[src] = i
 	}
 	secs := a.hubUI.sections
@@ -447,6 +508,12 @@ func (a *app) hubImages(src hub.Source) *images {
 		if a.xm != nil {
 			return a.xm.img
 		}
+	default:
+		if a.plugins != nil {
+			if pa := a.plugins[string(src)]; pa != nil && pa.img != nil {
+				return pa.img
+			}
+		}
 	}
 	return a.img
 }
@@ -461,7 +528,7 @@ func (a *app) sweepModeImages(hubWasOpen bool) {
 		return
 	}
 	seen := map[*images]bool{a.img: true}
-	for _, src := range hub.Sources() {
+	for _, src := range a.allHubSources() {
 		if im := a.hubImages(src); im != nil && !seen[im] {
 			im.sweep()
 			seen[im] = true
@@ -510,6 +577,11 @@ func (a *app) hubOpenItem(it hub.Item) {
 	case hub.Ximalaya:
 		a.switchMode(modeXimalaya)
 	default:
+		if m, ok := a.lookupPluginManifest(string(it.Source)); ok {
+			a.activePluginID = m.ID
+			a.switchMode(pluginMode(m.ID))
+			break
+		}
 		a.switchMode(modeDouyin)
 		if it.Live || a.c == nil {
 			return
@@ -548,6 +620,10 @@ func (a *app) hubResume(it hub.Item) {
 		a.liveHubOpen(it)
 	case hub.Ximalaya:
 		a.xmHubOpen(it)
+	default:
+		if m, ok := a.lookupPluginManifest(string(it.Source)); ok {
+			a.pluginHubOpen(m.ID, it)
+		}
 	}
 }
 
@@ -612,6 +688,12 @@ func (a *app) hubOpenNative(src hub.Source, q string) {
 		a.switchMode(modeXimalaya)
 		a.xmSearch(q)
 	default:
+		if m, ok := a.lookupPluginManifest(string(src)); ok {
+			a.activePluginID = m.ID
+			a.switchMode(pluginMode(m.ID))
+			a.pluginSearch(m.ID, q)
+			return
+		}
 		a.switchMode(modeDouyin)
 		a.query = q
 		a.search(q)
@@ -689,7 +771,7 @@ func (a *app) hubClearControl(c *ui.Context) {
 	}
 	scope := "全部"
 	if u.filter != "" {
-		scope = u.filter.Label()
+		scope = a.hubSourceLabel(u.filter)
 	}
 	ui.Text(c, tl("清空"+scope+"观看记录？各网站账号里的历史不受影响")).FontSize(12).TextColor(pal.faint).SingleLine()
 	hubPressText(c, "hub-clear-no", "取消", "取消", func() { u.clearAsk = false })
@@ -759,10 +841,10 @@ func (a *app) hubFilters(c *ui.Context) {
 			}
 		}
 		chip("all", "全部", a.hubUI.filter == "", allN, func() { a.hubUI.filter = "" })
-		for _, src := range hub.Sources() {
+		for _, src := range a.allHubSources() {
 			s := src
 			if counts[s] > 0 || a.hubUI.filter == s {
-				chip(string(s), s.Label(), a.hubUI.filter == s, counts[s], func() { a.hubUI.filter = s })
+				chip(string(s), a.hubSourceLabel(s), a.hubUI.filter == s, counts[s], func() { a.hubUI.filter = s })
 			}
 		}
 		ui.Box(c).Grow(1)
@@ -943,8 +1025,9 @@ func (a *app) hubSearchBody(c *ui.Context, panelW float32, cols int) {
 			pending := a.hubUI.pending[sec.Source]
 			found = found || len(sec.Items) > 0
 			ui.Row(c.Key("hub-sec:"+string(sec.Source))).Height(40).Padding(8, 22, 0, 22).Gap(8).AlignItems(ui.Center).Children(func() {
-				hubSourceDot(c, sec.Source)
-				ui.Text(c, tl(sec.Source.Label())).FontSize(13.5).FontWeight(700).TextColor(pal.strong)
+				srcLabel := a.hubSourceLabel(sec.Source)
+				a.hubSourceDot(c, sec.Source)
+				ui.Text(c, tl(srcLabel)).FontSize(13.5).FontWeight(700).TextColor(pal.strong)
 				switch {
 				case pending:
 					ui.Text(c, tl("搜索中…")).FontSize(12).TextColor(pal.faint)
@@ -964,11 +1047,11 @@ func (a *app) hubSearchBody(c *ui.Context, panelW float32, cols int) {
 						a.openLogin()
 					}
 				case !pending && sec.Err != "":
-					if hubTextButton(c, "hub-retry:"+string(src), "重试", "重试"+src.Label()) {
+					if hubTextButton(c, "hub-retry:"+string(src), "重试", "重试"+srcLabel) {
 						a.retryHubSearch(src)
 					}
 				case len(sec.Items) > 0:
-					if hubTextButton(c, "hub-more:"+string(src), "在"+src.Label()+"查看全部", "在"+src.Label()+"查看全部") {
+					if hubTextButton(c, "hub-more:"+string(src), "在"+srcLabel+"查看全部", "在"+srcLabel+"查看全部") {
 						a.hubOpenNative(src, a.hubUI.query)
 					}
 				}
@@ -1007,10 +1090,23 @@ const (
 )
 
 func hubPortrait(src hub.Source) bool {
-	return src == hub.Douyin || src == hub.TikTok || src == hub.Hongguo || src == hub.Renren || src == hub.TVBox || src == hub.Fanqie || src == hub.Ximalaya
+	if _, ok := knownPluginManifest(string(src)); ok {
+		return true
+	}
+	return src == hub.Douyin || src == hub.TikTok || src == hub.Hongguo || src == hub.Renren || src == hub.TVBox || src == hub.Dongpian || src == hub.Fanqie || src == hub.Ximalaya
+}
+
+func (a *app) hubPortrait(src hub.Source) bool {
+	if _, ok := a.lookupPluginManifest(string(src)); ok {
+		return true
+	}
+	return hubPortrait(src)
 }
 
 func hubSourceColor(src hub.Source) ui.Color {
+	if m, ok := knownPluginManifest(string(src)); ok {
+		return parsePluginAccent(m.EffectiveAccent())
+	}
 	switch src {
 	case hub.Hongguo:
 		return hongguoAccent
@@ -1030,12 +1126,21 @@ func hubSourceColor(src hub.Source) ui.Color {
 		return liveAccent
 	case hub.Ximalaya:
 		return ximalayaAccent
+	case hub.Dongpian:
+		return defaultPluginAccent
 	}
 	return douyinAccent
 }
 
-func hubSourceDot(c *ui.Context, src hub.Source) {
-	ui.Box(c).Width(7).Height(7).Radius(3.5).Shrink(0).Background(hubSourceColor(src))
+func (a *app) hubSourceColor(src hub.Source) ui.Color {
+	if m, ok := a.lookupPluginManifest(string(src)); ok {
+		return parsePluginAccent(m.EffectiveAccent())
+	}
+	return hubSourceColor(src)
+}
+
+func (a *app) hubSourceDot(c *ui.Context, src hub.Source) {
+	ui.Box(c).Width(7).Height(7).Radius(3.5).Shrink(0).Background(a.hubSourceColor(src))
 }
 
 // hubRow is one entry: its thumbnail, title, site and author or episode, how
@@ -1063,8 +1168,8 @@ func (a *app) hubRow(c *ui.Context, key string, it hub.Item, when string, onForg
 					t.Padding(0, 22, 0, 0)
 				}
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					hubSourceDot(c, it.Source)
-					meta := it.Source.Label()
+					a.hubSourceDot(c, it.Source)
+					meta := a.hubSourceLabel(it.Source)
 					if sub := hubItemSub(it); sub != "" {
 						meta += " · " + sub
 					}
@@ -1075,7 +1180,7 @@ func (a *app) hubRow(c *ui.Context, key string, it hub.Item, when string, onForg
 					return
 				}
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, tl(p)).FontSize(12).TextColor(hubSourceColor(it.Source)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					ui.Text(c, tl(p)).FontSize(12).TextColor(a.hubSourceColor(it.Source)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 					if when != "" {
 						ui.Text(c, tl(when)).FontSize(12).TextColor(pal.faint).SingleLine().Shrink(0)
 					}
@@ -1107,7 +1212,7 @@ func (a *app) hubRow(c *ui.Context, key string, it hub.Item, when string, onForg
 func (a *app) hubThumb(c *ui.Context, it hub.Item) {
 	ui.Box(c.Key("thumb")).Width(hubThumbW).Height(hubThumbH).Shrink(0).Radius(8).Clip().Background(pal.well).Children(func() {
 		if bmp := a.hubCover(it.Source, it.Cover, coverEdge); bmp != nil {
-			if hubPortrait(it.Source) {
+			if a.hubPortrait(it.Source) {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Blur(12).Opacity(0.6)
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain).Transition(coverFade)
 			} else {
@@ -1126,7 +1231,7 @@ func (a *app) hubThumb(c *ui.Context, it hub.Item) {
 			if it.Progress > 0 && it.Duration > 0 && !it.Live {
 				frac := min(1, float32(it.Progress)/float32(it.Duration))
 				ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(3).Background(ui.RGBA(255, 255, 255, 0.3)).Children(func() {
-					ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(hubThumbW * frac).Background(hubSourceColor(it.Source))
+					ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(hubThumbW * frac).Background(a.hubSourceColor(it.Source))
 				})
 			}
 		}

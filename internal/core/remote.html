@@ -213,13 +213,45 @@ textarea{min-height:96px;resize:vertical}
     [].forEach.call(document.querySelectorAll('section'), function(s){ s.classList.toggle('on', s.id === b.dataset.t); });
   });
   // search
-  var modes = [['all','全部'],['tvbox','影视'],['live','聚合直播'],['bili','B站'],['hongguo','红果'],['renren','人人'],['youtube','YouTube'],['douyin','抖音'],['tiktok','TikTok'],['fanqie','番茄小说'],['ximalaya','喜马拉雅']];
+  var fallbackModes = [['all','全部'],['tvbox','影视'],['live','聚合直播'],['bili','B站'],['hongguo','红果'],['renren','人人'],['youtube','YouTube'],['douyin','抖音'],['tiktok','TikTok'],['fanqie','番茄小说'],['ximalaya','喜马拉雅']];
   var mode = 'all';
-  modes.forEach(function(m){
-    var b = document.createElement('button'); b.textContent = m[1]; b.dataset.m = m[0];
-    if (m[0] === mode) b.className = 'on';
-    $('modes').appendChild(b);
-  });
+  function renderModes(list){
+    var box = $('modes'); box.innerHTML = '';
+    var hasCurrent = false;
+    list.forEach(function(m){ if (m[0] === mode) hasCurrent = true; });
+    if (!hasCurrent) mode = 'all';
+    list.forEach(function(m){
+      var b = document.createElement('button'); b.textContent = m[1]; b.dataset.m = m[0];
+      if (m[0] === mode) b.className = 'on';
+      box.appendChild(b);
+    });
+  }
+  renderModes(fallbackModes);
+  function loadModes(){
+    fetch('/api/v1/modes', {headers:{'X-Remote-Key':key}})
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(j){
+        if (!j || !Array.isArray(j.modes) || !j.modes.length) return;
+        var list = [['all','全部']];
+        var sel = $('cmode');
+        var existing = {};
+        [].forEach.call(sel.options, function(o){ existing[o.value] = true; });
+        j.modes.forEach(function(m){
+          if (!m || !m.id) return;
+          list.push([m.id, m.label || m.name || m.id]);
+          var caps = Array.isArray(m.capabilities) ? m.capabilities : [];
+          if ((m.isPlugin || caps.indexOf('cookie_auth') >= 0) && !existing[m.id] && (!m.isPlugin || caps.length === 0 || caps.indexOf('cookie_auth') >= 0)) {
+            var opt = document.createElement('option');
+            opt.value = m.id;
+            opt.textContent = (m.label || m.name || m.id) + ' Cookie';
+            sel.appendChild(opt);
+            existing[m.id] = true;
+          }
+        });
+        renderModes(list);
+      }, function(){});
+  }
+  loadModes();
   $('modes').addEventListener('click', function(e){
     var b = e.target.closest('button'); if (!b) return; mode = b.dataset.m;
     [].forEach.call($('modes').children, function(x){ x.classList.toggle('on', x === b); });

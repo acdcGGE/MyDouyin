@@ -52,7 +52,9 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -70,9 +72,12 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.MediaCard
+import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import dev.margbug.mydouyin.tv.ui.theme.TvDims
+import dev.margbug.mydouyin.tv.ui.theme.accentOf
 
 val LocalIsTv = staticCompositionLocalOf { true }
 
@@ -208,6 +213,63 @@ fun Cover(url: String, modifier: Modifier = Modifier, contentScale: ContentScale
         filterQuality = FilterQuality.Low,
         modifier = modifier,
     )
+}
+
+/**
+ * Renders a built-in drawable icon when `mode.icon != 0`, or a monogram badge overlaid with
+ * Coil [AsyncImage] from `info.iconUrl` for runtime-installed plugins (`mode.icon == 0`).
+ */
+@Composable
+fun ModeIcon(
+    mode: Mode,
+    info: ModeInfo,
+    apiBaseUrl: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    if (mode.icon != 0) {
+        Image(
+            painter = painterResource(mode.icon),
+            contentDescription = null,
+            modifier = modifier,
+        )
+        return
+    }
+    val accent = accentOf(mode, info)
+    val monogram = info.label.trim().take(1).ifEmpty { mode.id.take(1).uppercase() }
+    val resolvedUrl = remember(info.iconUrl, apiBaseUrl) {
+        val raw = info.iconUrl.trim()
+        when {
+            raw.isEmpty() -> ""
+            raw.startsWith("http://") || raw.startsWith("https://") -> raw
+            !apiBaseUrl.isNullOrBlank() -> "${apiBaseUrl.trimEnd('/')}/${raw.trimStart('/')}"
+            else -> ""
+        }
+    }
+    val loader = LocalImageLoader.current
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(accent.copy(alpha = 0.28f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = monogram,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = TvColors.text,
+            maxLines = 1,
+        )
+        if (resolvedUrl.isNotEmpty() && loader != null) {
+            AsyncImage(
+                model = resolvedUrl,
+                imageLoader = loader,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                filterQuality = FilterQuality.Low,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
 }
 
 /** Card widths that give 4 landscape or 6 portrait cards per row inside the safe area. */

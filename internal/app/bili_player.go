@@ -2037,10 +2037,7 @@ func openSideButton(c *ui.Context, key string) bool {
 }
 
 func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter bool) {
-	radius := float32(8)
-	if a.theater && !bp.drawerOpen {
-		radius = 0
-	}
+	radius := onOff(a.theater, float32(0), 8)
 	box := ui.Box(c.Key("bili-stage")).Grow(1).MinHeight(240).Clip().Background(ui.RGB(0, 0, 0))
 	if attachFooter && !a.theater {
 		box.Radius(8, 8, 0, 0)

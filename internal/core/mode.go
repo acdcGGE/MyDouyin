@@ -3,9 +3,12 @@ package core
 import (
 	"context"
 	"net/url"
+	"slices"
+	"strings"
 	"sync"
 
 	"douyin/internal/hub"
+	"douyin/internal/plugin"
 )
 
 // adapter is one mode's way into the core: what the API asks of a mode,
@@ -120,23 +123,49 @@ func (base) SetProxy(string) error                      { return nil }
 func (base) Trim()                                      {}
 func (base) Close()                                     {}
 
-// modeMeta is each mode's static card.
+// modeMeta is each built-in mode's static card; plugin modes build theirs from plugin.Manifest.
 var modeMeta = map[Mode]ModeInfo{
-	ModeTVBox:    {ID: ModeTVBox, Name: "MyTV", Label: "影视", AccentColor: "#0EA5E9"},
-	ModeBili:     {ID: ModeBili, Name: "MyBili", Label: "B站", AccentColor: "#FB7299"},
-	ModeHongguo:  {ID: ModeHongguo, Name: "MyHongguo", Label: "红果短剧", AccentColor: "#FF4D4F", IsVertical: true},
-	ModeRenren:   {ID: ModeRenren, Name: "MyRenren", Label: "人人视频", AccentColor: "#00B2FF"},
-	ModeYouTube:  {ID: ModeYouTube, Name: "MyYouTube", Label: "YouTube", AccentColor: "#FF0033"},
-	ModeDouyin:   {ID: ModeDouyin, Name: "MyDouyin", Label: "抖音", AccentColor: "#FE2C55", IsVertical: true},
-	ModeTikTok:   {ID: ModeTikTok, Name: "MyTikTok", Label: "TikTok", AccentColor: "#25F4EE", IsVertical: true},
-	ModeLive:     {ID: ModeLive, Name: "MyLive", Label: "聚合直播", AccentColor: "#10B981"},
-	ModeFanqie:   {ID: ModeFanqie, Name: "MyFanqie", Label: "番茄小说", AccentColor: "#FA541C"},
-	ModeXimalaya: {ID: ModeXimalaya, Name: "MyXimalaya", Label: "喜马拉雅", AccentColor: "#F86442"},
+	ModeTVBox:    {ID: ModeTVBox, Name: "MyTV", Label: "影视", Group: plugin.GroupVODDrama, AccentColor: "#0EA5E9"},
+	ModeBili:     {ID: ModeBili, Name: "MyBili", Label: "B站", Group: plugin.GroupVideoCommunity, AccentColor: "#FB7299"},
+	ModeHongguo:  {ID: ModeHongguo, Name: "MyHongguo", Label: "红果短剧", Group: plugin.GroupHongguo, AccentColor: "#FF4D4F", IsVertical: true},
+	ModeRenren:   {ID: ModeRenren, Name: "MyRenren", Label: "人人视频", Group: plugin.GroupVODDrama, AccentColor: "#00B2FF"},
+	ModeYouTube:  {ID: ModeYouTube, Name: "MyYouTube", Label: "YouTube", Group: plugin.GroupVideoCommunity, AccentColor: "#FF0033"},
+	ModeDouyin:   {ID: ModeDouyin, Name: "MyDouyin", Label: "抖音", Group: plugin.GroupShortVideo, AccentColor: "#FE2C55", IsVertical: true},
+	ModeTikTok:   {ID: ModeTikTok, Name: "MyTikTok", Label: "TikTok", Group: plugin.GroupShortVideo, AccentColor: "#25F4EE", IsVertical: true},
+	ModeLive:     {ID: ModeLive, Name: "MyLive", Label: "聚合直播", Group: plugin.GroupLiveHub, AccentColor: "#10B981"},
+	ModeFanqie:   {ID: ModeFanqie, Name: "MyFanqie", Label: "番茄小说", Group: plugin.GroupReadListen, AccentColor: "#FA541C"},
+	ModeXimalaya: {ID: ModeXimalaya, Name: "MyXimalaya", Label: "喜马拉雅", Group: plugin.GroupReadListen, AccentColor: "#F86442"},
 }
 
-// sessionFiles is where each mode that signs in keeps its login, relative to
-// the config dir (os.UserConfigDir()), as on the desktop. A login listing
-// builds a mode not yet entered only when its file is there.
+func pluginModeInfo(m plugin.Manifest) ModeInfo {
+	iconURL := ""
+	if len(m.PNGBytes) > 0 || len(m.IconBytes) > 0 {
+		iconURL = "/api/v1/modes/" + m.ID + "/icon"
+	}
+	name := strings.TrimSpace(m.Name)
+	if name == "" {
+		name = strings.TrimSpace(m.Label)
+	}
+	label := strings.TrimSpace(m.Label)
+	if label == "" {
+		label = name
+	}
+	return ModeInfo{
+		ID:           Mode(m.ID),
+		Name:         name,
+		Label:        label,
+		Group:        m.EffectiveGroup(),
+		AccentColor:  m.EffectiveAccent(),
+		IsVertical:   m.IsVertical,
+		Capabilities: slices.Clone(m.Capabilities),
+		IconURL:      iconURL,
+		IsPlugin:     true,
+	}
+}
+
+// sessionFiles is where each built-in mode that signs in keeps its login, relative to
+// the config dir (os.UserConfigDir()), as on the desktop. Plugin modes store theirs
+// at <ProfileDir>/<m.SessionFileName()>.
 var sessionFiles = map[Mode]string{
 	ModeBili:     "Douyin/bilibili-session.json",
 	ModeHongguo:  "Douyin/hongguo-session.json",
@@ -151,7 +180,7 @@ var sessionFiles = map[Mode]string{
 // hubSource maps a mode to the hub's source; they share their ids.
 func hubSource(m Mode) hub.Source { return hub.Source(m) }
 
-// constructors builds each mode's adapter. Each mode's file registers its
+// constructors builds each built-in mode's adapter. Each mode's file registers its
 // own in an init, so a mode is one file.
 var constructors = map[Mode]func(*env) (adapter, error){}
 
@@ -159,9 +188,10 @@ var constructors = map[Mode]func(*env) (adapter, error){}
 // costs no memory and no background work).
 // A failed build is not kept: the next use tries again.
 type lazyMode struct {
-	mode Mode
-	mu   sync.Mutex
-	a    adapter
+	mode  Mode
+	newFn func(*env) (adapter, error)
+	mu    sync.Mutex
+	a     adapter
 }
 
 func (l *lazyMode) get(e *env) (adapter, error) {
@@ -170,9 +200,16 @@ func (l *lazyMode) get(e *env) (adapter, error) {
 	if l.a != nil {
 		return l.a, nil
 	}
-	newFn := constructors[l.mode]
+	newFn := l.newFn
 	if newFn == nil {
-		return nil, ErrUnsupported(modeMeta[l.mode].Label + " 尚未接入")
+		newFn = constructors[l.mode]
+	}
+	if newFn == nil {
+		lbl := modeMeta[l.mode].Label
+		if lbl == "" {
+			lbl = string(l.mode)
+		}
+		return nil, ErrUnsupported(lbl + " 尚未接入")
 	}
 	a, err := newFn(e)
 	if err != nil {

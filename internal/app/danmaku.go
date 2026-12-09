@@ -198,6 +198,11 @@ func (a *app) playSpeed() float64 {
 
 // speedOf is the speed chosen for m's videos, each mode its own (#217).
 func (a *app) speedOf(m appMode) float64 {
+	if m.isPlugin() && a.pluginSpeeds != nil {
+		if sp := a.pluginSpeeds[a.resolvePluginID(m)]; sp > 0 {
+			return sp
+		}
+	}
 	if int(m) >= modeCount || a.speeds[m] <= 0 {
 		return 1
 	}
@@ -1467,7 +1472,7 @@ func (a *app) danmakuSettingsButton(c *ui.Context, key string, open *bool, onOpe
 				}
 			})
 			var overBars func() // where danmakuBand places the comments: B站's and 人人's wide pictures
-			if a.mode == modeBili || a.mode == modeRenren {
+			if a.mode == modeBili || a.mode == modeRenren || a.mode.isPlugin() {
 				overBars = func() {
 					if dmToggle(c, key+"-over-bars", "占上方黑边", "弹幕占用画面上方黑边", a.dmOverBars).Clicked() {
 						a.dmOverBars = !a.dmOverBars

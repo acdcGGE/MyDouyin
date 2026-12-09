@@ -185,7 +185,7 @@ private fun BrowseLayout(vm: AppViewModel, railFocus: FocusRequester, contentFoc
             onEnter = { if (blocked) cancelFocusChange() }
         },
     ) {
-        if (vm.page == Page.FEED && !vm.mode.vertical) HeroBackdrop(vm)
+        if (vm.page == Page.FEED && !vm.modeInfo().isVertical) HeroBackdrop(vm)
         Box(
             Modifier
                 .fillMaxSize()
@@ -255,8 +255,12 @@ internal fun modePickerGroupRows(groups: List<ModeGroup>, availableWidth: Dp): L
 }
 
 /** Initial focus target when opening the mode picker: the group containing [current], else the first group. */
-internal fun modePickerInitialFocusGroup(groups: List<ModeGroup>, current: Mode): ModeGroup? =
-    groups.firstOrNull { current in it.modes } ?: groups.firstOrNull()
+internal fun modePickerInitialFocusGroup(
+    groups: List<ModeGroup>,
+    current: Mode,
+    modeInfos: List<ModeInfo> = emptyList(),
+): ModeGroup? =
+    groups.firstOrNull { current in it.modes(modeInfos) } ?: groups.firstOrNull()
 
 private fun modeStatusText(info: ModeInfo): String = when {
     !info.ready -> "未就绪"
@@ -269,9 +273,9 @@ private fun modeStatusText(info: ModeInfo): String = when {
 @Composable
 private fun ModePickerOverlay(vm: AppViewModel) {
     val isTv = LocalIsTv.current
-    val groups = ModeGroup.visibleGroups(vm.hiddenModes)
+    val groups = ModeGroup.visibleGroups(vm.hiddenModes, vm.modes)
     val requesters = remember(groups) { groups.associateWith { FocusRequester() } }
-    val targetGroup = modePickerInitialFocusGroup(groups, vm.mode)
+    val targetGroup = modePickerInitialFocusGroup(groups, vm.mode, vm.modes)
     val targetFocus = targetGroup?.let { requesters[it] }
     val fallbackFocus = groups.firstOrNull()?.let { requesters[it] }
     val subPillHeight = if (isTv) MODE_PICKER_SUB_PILL_HEIGHT_TV else MODE_PICKER_SUB_PILL_HEIGHT_TOUCH
@@ -345,11 +349,13 @@ private fun ModeGroupTile(
     onPick: (Mode) -> Unit,
 ) {
     val hidden = vm.hiddenModes
-    val visibleModes = group.visibleModes(hidden).ifEmpty { group.modes }
+    val allGroupModes = group.modes(vm.modes)
+    val visibleModes = group.visibleModes(hidden, vm.modes).ifEmpty { allGroupModes }
     val isMulti = visibleModes.size > 1
     val primary = vm.primaryMode(group)
-    val sibling = group.siblingOf(primary, hidden)
+    val sibling = group.siblingOf(primary, hidden, vm.modes)
     val primaryInfo = vm.modeInfo(primary)
+    val apiBaseUrl = vm.client?.endpoint?.apiBaseUrl
     val accent = accentOf(primary, primaryInfo)
     val isActiveGroup = vm.mode in visibleModes
     Column(
@@ -372,10 +378,12 @@ private fun ModeGroupTile(
                         verticalAlignment = Alignment.Top,
                     ) {
                         if (sibling != null) {
+                            val siblingInfo = vm.modeInfo(sibling)
                             Box(Modifier.size(44.dp)) {
-                                Image(
-                                    painterResource(primary.icon),
-                                    contentDescription = null,
+                                ModeIcon(
+                                    mode = primary,
+                                    info = primaryInfo,
+                                    apiBaseUrl = apiBaseUrl,
                                     modifier = Modifier.size(40.dp).align(Alignment.TopStart),
                                 )
                                 Box(
@@ -386,15 +394,21 @@ private fun ModeGroupTile(
                                         .padding(1.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Image(
-                                        painterResource(sibling.icon),
-                                        contentDescription = null,
+                                    ModeIcon(
+                                        mode = sibling,
+                                        info = siblingInfo,
+                                        apiBaseUrl = apiBaseUrl,
                                         modifier = Modifier.size(18.dp).clip(RoundedCornerShape(5.dp)),
                                     )
                                 }
                             }
                         } else {
-                            Image(painterResource(primary.icon), null, Modifier.size(40.dp))
+                            ModeIcon(
+                                mode = primary,
+                                info = primaryInfo,
+                                apiBaseUrl = apiBaseUrl,
+                                modifier = Modifier.size(40.dp),
+                            )
                         }
                         if (isActiveGroup) {
                             Box(Modifier.size(8.dp).background(accent, CircleShape))
@@ -429,7 +443,7 @@ private fun ModeGroupTile(
             Spacer(Modifier.height(MODE_PICKER_SUB_PILL_GAP))
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(MODE_PICKER_SUB_PILL_GAP),
+                horizontalArrangement = Arrangement.spacedBy(if (visibleModes.size > 2) 4.dp else MODE_PICKER_SUB_PILL_GAP),
             ) {
                 visibleModes.forEach { m ->
                     val subInfo = vm.modeInfo(m)
@@ -444,7 +458,7 @@ private fun ModeGroupTile(
                             focusedContainer = if (selected) subAccent.copy(alpha = 0.5f) else TvColors.focusFill,
                         ) {
                             Box(
-                                Modifier.fillMaxSize().padding(horizontal = 4.dp),
+                                Modifier.fillMaxSize().padding(horizontal = if (visibleModes.size > 2) 2.dp else 4.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -636,7 +650,7 @@ fun ErrorPane(vm: AppViewModel, error: dev.margbug.mydouyin.tv.core.ErrorDetail,
     val webLogin = !isTv && WebLoginSite.forMode(vm.mode) != null
     val loginLabel = when {
         webLogin -> "网页登录"
-        !modeSupportsQrLogin(vm.mode) -> "登录 ${vm.modeInfo(vm.mode).label}"
+        !modeSupportsQrLogin(vm.mode, vm.modeInfo(vm.mode)) -> "登录 ${vm.modeInfo(vm.mode).label}"
         else -> "扫码登录"
     }
     val (label, action) = when (error.action) {

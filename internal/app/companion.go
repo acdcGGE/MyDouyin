@@ -120,7 +120,7 @@ func (a *app) stopCompanion() {
 
 func (a *app) companionHandlers() companion.Handlers {
 	return companion.Handlers{
-		Export:    companionExport,
+		Export:    a.companionExport,
 		History:   a.hub,
 		YTPrepare: a.companionYT,
 		WebEval:   a.companionWebEval,
@@ -136,6 +136,7 @@ var companionFiles = map[string][]string{
 		"Douyin/settings.json",
 		"Douyin/live-follows.json",
 		"Douyin/ximalaya-subs.json",
+		"Douyin/dongpian-history.json",
 		"Douyin/fanqie/fanqie-shelf.json",
 		"Douyin/tvbox/tvbox-state.json",
 		"Douyin/tvbox/tvbox-favorites.json",
@@ -149,6 +150,7 @@ var companionFiles = map[string][]string{
 		"Douyin/hongguo-session.json",
 		"Douyin/hongguo-device.json",
 		"Douyin/ximalaya-session.json",
+		"Douyin/dongpian-session.json",
 		"Douyin/huya-cookies.json",
 		"Douyin/douyu-cookies.json",
 		"Douyin/cookies.json",
@@ -172,21 +174,49 @@ func readDesktopFanqieSession() (string, error) {
 	return newFQKeychainSecretStore(mygo.Secrets).Get(fq.AuthSecretKey)
 }
 
-func companionExport(_ context.Context, parts []string) (companion.Export, error) {
+func companionExport(ctx context.Context, parts []string) (companion.Export, error) {
+	return companionExportWithPlugins(ctx, parts, nil)
+}
+
+func (a *app) companionExport(ctx context.Context, parts []string) (companion.Export, error) {
+	return companionExportWithPlugins(ctx, parts, a.pluginIDs())
+}
+
+func companionExportWithPlugins(_ context.Context, parts []string, extraPluginIDs []string) (companion.Export, error) {
 	root, err := os.UserConfigDir()
 	if err != nil {
 		return companion.Export{}, err
 	}
 	var out companion.Export
+	seenPath := map[string]bool{}
+	addFile := func(rel string) {
+		if seenPath[rel] {
+			return
+		}
+		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			return // not signed in there, or never set up
+		}
+		seenPath[rel] = true
+		out.Files = append(out.Files, companion.File{Path: rel, Data: b})
+	}
 	for _, part := range parts {
 		for _, rel := range companionFiles[part] {
-			b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-			if err != nil {
-				continue // not signed in there, or never set up
-			}
-			out.Files = append(out.Files, companion.File{Path: rel, Data: b})
+			addFile(rel)
 		}
-		if part == companion.PartSessions {
+		switch part {
+		case companion.PartConfig:
+			for _, id := range extraPluginIDs {
+				if cleanID := sanitizePluginFileID(id); cleanID != "" {
+					addFile("Douyin/" + cleanID + "-history.json")
+				}
+			}
+		case companion.PartSessions:
+			for _, id := range extraPluginIDs {
+				if cleanID := sanitizePluginFileID(id); cleanID != "" {
+					addFile("Douyin/" + cleanID + "-session.json")
+				}
+			}
 			if companionFanqieSessionFn != nil {
 				if raw, err := companionFanqieSessionFn(); err == nil && strings.TrimSpace(raw) != "" {
 					if encoded, err := fq.EncodeFileSecret(fq.AuthSecretKey, raw); err == nil {

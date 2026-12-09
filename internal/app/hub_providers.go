@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"douyin/internal/hg"
 	"douyin/internal/hub"
 	livepkg "douyin/internal/live"
+	"douyin/internal/plugin"
 	"douyin/internal/yt"
 )
 
@@ -37,6 +39,10 @@ func (a *app) hubEnsure(src hub.Source) {
 		a.ensureLive()
 	case hub.Ximalaya:
 		a.ensureXM()
+	default:
+		if m, ok := a.lookupPluginManifest(string(src)); ok {
+			a.ensurePlugin(m.ID)
+		}
 	}
 }
 
@@ -73,6 +79,11 @@ func (a *app) hubProviders() []hub.Provider {
 	}
 	if a.xm != nil && a.xm.svc != nil {
 		ps = append(ps, xmHubProvider{x: a.xm})
+	}
+	for _, m := range a.pluginManifests() {
+		if strings.TrimSpace(m.ID) != "" {
+			ps = append(ps, pluginHubProvider{a: a, manifest: m})
+		}
 	}
 	return ps
 }
@@ -599,6 +610,110 @@ func (p xmHubProvider) Search(ctx context.Context, q string) ([]hub.Item, error)
 			Title:  al.Title,
 			Author: al.Author,
 			Cover:  al.CoverURL,
+		})
+	}
+	return out, nil
+}
+
+type pluginHubProvider struct {
+	a        *app
+	manifest plugin.Manifest
+}
+
+func (p pluginHubProvider) Source() hub.Source {
+	return hub.Source(strings.TrimSpace(p.manifest.ID))
+}
+
+func (p pluginHubProvider) Recent(context.Context) ([]hub.Item, error) {
+	if p.a == nil {
+		return nil, nil
+	}
+	id := strings.TrimSpace(p.manifest.ID)
+	if id == "" {
+		return nil, nil
+	}
+	var hist *plugin.HistoryStore
+	if p.a.plugins != nil {
+		if pa := p.a.plugins[id]; pa != nil && pa.hist != nil {
+			hist = pa.hist
+		}
+	}
+	if hist == nil {
+		hp := p.a.pluginHistoryPath(id)
+		if !localFileExists(hp) {
+			return nil, nil
+		}
+		var err error
+		hist, err = plugin.NewHistoryStore(hp)
+		if err != nil || hist == nil {
+			return nil, nil
+		}
+	}
+	entries := hist.List()
+	src := hub.Source(id)
+	out := make([]hub.Item, 0, len(entries))
+	for _, e := range entries {
+		if strings.TrimSpace(e.VariantID) == "" {
+			continue
+		}
+		out = append(out, hub.Item{
+			Source:    src,
+			ID:        e.VariantID,
+			Episode:   e.EpisodeNum,
+			Title:     pluginFirstNonEmpty(e.Title, e.VariantID),
+			Author:    e.Remarks,
+			Cover:     e.PosterURL,
+			Duration:  pluginSecDuration(e.DurationSec),
+			Progress:  pluginSecDuration(e.PositionSec),
+			WatchedAt: e.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (p pluginHubProvider) Search(ctx context.Context, q string) ([]hub.Item, error) {
+	if p.a == nil {
+		return nil, nil
+	}
+	id := strings.TrimSpace(p.manifest.ID)
+	if id == "" {
+		return nil, nil
+	}
+	if len(p.manifest.Capabilities) > 0 && !p.manifest.HasCapability(plugin.CapSearch) {
+		return nil, nil
+	}
+	reg := p.a.ensurePluginRegistry()
+	if reg == nil {
+		return nil, nil
+	}
+	inst, err := reg.Open(id)
+	if err != nil || inst == nil {
+		return nil, err
+	}
+	res, err := inst.BrowseCatalog(ctx, plugin.BrowseQuery{
+		Query: strings.TrimSpace(q),
+		Page:  1,
+		Limit: hubSearchPerSource,
+	})
+	if err != nil {
+		if errors.Is(err, plugin.ErrUnsupported) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	src := hub.Source(id)
+	out := make([]hub.Item, 0, len(res.Cards))
+	for _, c := range res.Cards {
+		if strings.TrimSpace(c.ID) == "" {
+			continue
+		}
+		meta := strings.TrimSpace(strings.Join(rrNonEmpty(c.Area, pluginKindLabel(c.ContentKind), c.Remarks), " · "))
+		out = append(out, hub.Item{
+			Source: src,
+			ID:     c.ID,
+			Title:  c.Title,
+			Author: meta,
+			Cover:  c.PosterURL,
 		})
 	}
 	return out, nil

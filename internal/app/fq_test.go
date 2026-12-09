@@ -262,7 +262,7 @@ func TestFanqieSettingsRoundTripAndZeroCache(t *testing.T) {
 	os.WriteFile(clampedFile, []byte(`{"fqFontSize":99,"fqLineHeight":50,"fqPageWidth":2500,"fqPaperTheme":"bogus","fqPageMode":"weird","fqCacheLimitMB":99999}`), 0o644)
 	clamped := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	clamped.loadSettings(clampedFile)
-	if clamped.fqFontSizeValue() != 32 || clamped.fqLineHeightPctValue() != 130 || clamped.fqPageWidthValue() != 1200 ||
+	if clamped.fqFontSizeValue() != 32 || clamped.fqLineHeightPctValue() != 130 || clamped.fqPageWidthValue() != fqMaxPageWidth ||
 		clamped.fqPaperThemeValue() != "follow" || clamped.fqPageModeValue() != "scroll" || clamped.fqCacheLimitMBValue() != 2048 {
 		t.Fatalf("clamp mismatch: font=%d line=%d width=%d theme=%q mode=%q cache=%d",
 			clamped.fqFontSizeValue(), clamped.fqLineHeightPctValue(), clamped.fqPageWidthValue(),

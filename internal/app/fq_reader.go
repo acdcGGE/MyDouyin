@@ -1759,6 +1759,20 @@ func (a *app) fqReaderTopBar(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRe
 	})
 }
 
+// fqShouldAutoAdvanceScroll reports whether a scroll input event in scroll
+// reading mode should advance to the next chapter (#432). Only a fresh
+// non-momentum downward scroll when the reader was already at the bottom
+// advances, so kinetic coasting never skips chapter endings.
+func fqShouldAutoAdvanceScroll(ev ui.InputEvent, rd *fqReaderState, nextID string) bool {
+	if ev.Kind != ui.InputScroll || ev.Momentum || ev.DY <= 0 || ev.Mods&(ui.Shift|ui.Ctrl|ui.Alt|ui.Super) != 0 {
+		return false
+	}
+	if rd == nil || rd.loading || nextID == "" || !rd.layoutDone || rd.pendingPara >= 0 || rd.pendingRestoreRatio >= 0 {
+		return false
+	}
+	return rd.scroll.Y >= rd.scroll.MaxY-2
+}
+
 func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqReaderPalette, nb fqNeighborInfo, sidePad, fontSize, lineH float32, paged bool) {
 	ch := rd.chapter
 	prevScrollY := rd.prevScrollY
@@ -1767,6 +1781,14 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 		AlignItems(ui.Stretch).Padding(0, sidePad, 0, sidePad)
 	if paged {
 		sc.Scrollbars(false)
+	} else {
+		sc.HandleInput(func(ev ui.InputEvent) bool {
+			if !fqShouldAutoAdvanceScroll(ev, rd, nb.nextID) {
+				return false
+			}
+			a.fqOpenChapter(rd.sourceID, rd.bookID, nb.nextID, nb.nextOrder)
+			return true
+		})
 	}
 	if rd.autoRead.active {
 		sc.OnClick(func() {
@@ -2234,7 +2256,7 @@ func (a *app) fqReaderTypoPopover(c *ui.Context, rd *fqReaderState, rp fqReaderP
 			func() { a.fqLineHeightPct = clampFQLineHeightPct(linePct + fqLineHeightStepPct) },
 		)
 
-		// Page width stepper (520..1200)
+		// Page width stepper (520..1800)
 		fqReaderStepperRow(c, rp, "width", "版心宽度", fmt.Sprintf("%dpx", pageW),
 			pageW <= fqMinPageWidth, pageW >= fqMaxPageWidth,
 			"收窄版心", "加宽版心",

@@ -3634,7 +3634,7 @@ var enText = map[string]string{
 	"小说正文行高倍数（1.30～2.40）":  "Reader line-height multiplier (1.30–2.40)",
 	"番茄小说默认行距":             "Fanqie default line height",
 	"默认版心宽度":               "Default page width",
-	"正文栏最大宽度（520～1200 px）": "Maximum text column width (520–1200 px)",
+	"正文栏最大宽度（520～1800 px）": "Maximum text column width (520–1800 px)",
 	"番茄小说默认版心宽度":           "Fanqie default page width",
 	"阅读纸张主题":               "Paper theme",
 	"阅读器背景与配色方案":           "Reader background and palette",

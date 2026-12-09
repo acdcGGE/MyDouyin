@@ -84,3 +84,16 @@ func TestLiveFLVStartupLatency(t *testing.T) {
 		})
 	}
 }
+
+func TestDarwinDisguisedImageURLAndQueryM3U8UseLoopbackProxy(t *testing.T) {
+	t.Parallel()
+	if !urlNeedsDarwinProxy("https://p6-volc-community-sign.byteimg.com/tos-cn-i-tlddhu82om/32c8d.jpg~tplv-tlddhu82om-image.image?rk3s=1", true) {
+		t.Fatal("expected disguised .image VOD URL to require loopback proxy on macOS")
+	}
+	if !urlNeedsDarwinProxy("https://110.42.52.12/doapi/m3u8/U0NEMuLlKq?auth_key=1792733408151693775.m3u8", true) {
+		t.Fatal("expected query-param .m3u8 VOD URL to require loopback proxy on macOS")
+	}
+	if urlNeedsDarwinProxy("https://cdn.example.com/video/episode1.mp4", true) {
+		t.Fatal("clean .mp4 VOD URL without options should still allow direct AVFoundation open")
+	}
+}

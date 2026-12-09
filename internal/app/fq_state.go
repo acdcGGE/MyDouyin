@@ -35,7 +35,7 @@ const (
 	fqMaxLineHeightPct     = 240
 	fqDefaultPageWidth     = 760
 	fqMinPageWidth         = 520
-	fqMaxPageWidth         = 1200
+	fqMaxPageWidth         = 1800
 	fqDefaultPaperTheme    = "follow"
 	fqDefaultPageMode      = "scroll"
 	fqMaxCacheLimitMB      = 2048

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"douyin/internal/live"
+	"douyin/internal/plugin"
 )
 
 // The phone's web remote: the TV shows remoteWebUrl as a QR code, and the
@@ -43,6 +44,8 @@ func (c *Core) remoteRoutes() http.Handler {
 			c.handle(fn)(w, r)
 		})
 	}
+	h("GET /remote/api/modes", c.usingModes(c.listModes))
+	h("GET /api/v1/modes", c.usingModes(c.listModes))
 	h("POST /remote/api/search", c.remoteSearch)
 	h("POST /remote/api/open", c.remoteOpen)
 	h("POST /remote/api/live", c.usingModes(c.remoteLive))
@@ -79,7 +82,7 @@ func (c *Core) remoteSearch(r *http.Request) (any, error) {
 	if body.Query == "" {
 		return nil, errBadRequest("搜索词是空的")
 	}
-	if _, ok := parseMode(body.Mode); !ok {
+	if _, ok := c.parseMode(body.Mode); !ok {
 		body.Mode = "all"
 	}
 	c.env.events.Emit(EvRemoteSearch, map[string]string{"query": body.Query, "mode": body.Mode})
@@ -93,14 +96,14 @@ func (c *Core) remoteOpen(r *http.Request) (any, error) {
 	if err := decodeBody(r, &body); err != nil {
 		return nil, err
 	}
-	target, ok := parseOpen(body.Text)
+	target, ok := c.parseOpen(body.Text)
 	if !ok {
-		q := strings.TrimSpace(body.Text)
+		q, mode := c.parseOpenSearchFallback(body.Text)
 		if q == "" {
 			return nil, errBadRequest("内容是空的")
 		}
-		c.env.events.Emit(EvRemoteSearch, map[string]string{"query": q, "mode": "all"})
-		return map[string]any{"ok": true, "searched": true}, nil
+		c.env.events.Emit(EvRemoteSearch, map[string]string{"query": q, "mode": mode})
+		return map[string]any{"ok": true, "searched": true, "mode": mode}, nil
 	}
 	c.env.events.Emit(EvRemoteOpen, target)
 	return map[string]any{"ok": true, "source": target.Source, "id": target.ID}, nil
@@ -123,17 +126,34 @@ var (
 	reDYVideo = regexp.MustCompile(`/(?:video|note)/(\d+)`)
 )
 
+func (c *Core) parseOpen(text string) (openTarget, bool) {
+	return parseOpenWithPlugins(text, c.plugins)
+}
+
+func (c *Core) parseOpenSearchFallback(text string) (query, mode string) {
+	return parseOpenSearchFallbackWithPlugins(text, c.plugins)
+}
+
 // parseOpen reads what a phone shared: a BV or av number, or a link to a
 // video on one of the modes' sites (a share text with words around it is
 // fine). Short links (b23.tv, v.douyin.com, vm.tiktok.com) go as url, for
 // the mode to resolve.
 func parseOpen(text string) (openTarget, bool) {
+	return parseOpenWithPlugins(text, nil)
+}
+
+func parseOpenWithPlugins(text string, reg *plugin.Registry) (openTarget, bool) {
 	text = strings.TrimSpace(text)
 	if m := reBV.FindStringSubmatch(text); m != nil {
 		return openTarget{Source: ModeBili, ID: m[1]}, true
 	}
 	raw := reURL.FindString(text)
 	if raw == "" {
+		if reg != nil {
+			if pid, itemID, _, _, ok := reg.MatchOpen(text); ok && itemID != "" {
+				return openTarget{Source: Mode(pid), ID: itemID}, true
+			}
+		}
 		if m := reAVID.FindStringSubmatch(text); m != nil {
 			return openTarget{Source: ModeBili, ID: "av" + m[1]}, true
 		}
@@ -191,6 +211,16 @@ func parseOpen(text string) (openTarget, bool) {
 	case host == "ximalaya.com" || strings.HasSuffix(host, ".ximalaya.com") || host == "xmly.com" || strings.HasSuffix(host, ".xmly.com"):
 		return parseXimalayaOpen(u, segs, raw), true
 	}
+	if reg != nil {
+		for _, m := range reg.Manifests() {
+			if m.MatchesHost(u.Hostname()) {
+				if itemID, _, _, matched := m.MatchOpen(raw); matched && itemID != "" {
+					return openTarget{Source: Mode(m.ID), ID: itemID, URL: raw}, true
+				}
+				return openTarget{}, false
+			}
+		}
+	}
 	// Any other link: a stream or page MyTV may play.
 	return openTarget{Source: ModeTVBox, URL: raw}, true
 }
@@ -244,6 +274,31 @@ func parseXimalayaOpen(u *url.URL, segs []string, raw string) openTarget {
 	default:
 		return openTarget{Source: ModeXimalaya, URL: raw}
 	}
+}
+
+func parseOpenSearchFallbackWithPlugins(text string, reg *plugin.Registry) (query, mode string) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return "", "all"
+	}
+	if reg != nil {
+		if raw := reURL.FindString(trimmed); raw != "" {
+			if u, err := url.Parse(raw); err == nil {
+				for _, m := range reg.Manifests() {
+					if !m.MatchesHost(u.Hostname()) {
+						continue
+					}
+					if _, _, sq, matched := m.MatchOpen(raw); matched && sq != "" {
+						return sq, m.ID
+					}
+					if around := strings.TrimSpace(strings.Replace(trimmed, raw, "", 1)); around != "" {
+						return around, m.ID
+					}
+				}
+			}
+		}
+	}
+	return trimmed, "all"
 }
 
 func (c *Core) remoteSource(r *http.Request) (any, error) {
@@ -419,7 +474,7 @@ func (c *Core) remoteCookie(r *http.Request) (any, error) {
 		return nil, err
 	}
 	modeRaw, subPlatform, hasSub := strings.Cut(strings.TrimSpace(body.Mode), ":")
-	m, ok := parseMode(modeRaw)
+	m, ok := c.parseMode(modeRaw)
 	if !ok {
 		return nil, errBadRequest("请选择要登录的模式")
 	}
@@ -448,7 +503,7 @@ func (c *Core) remoteCookie(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.env.events.Emit(EvToast, map[string]string{"message": modeMeta[m].Label + " 已导入登录", "level": "info"})
+	c.env.events.Emit(EvToast, map[string]string{"message": c.modeMetaOf(m).Label + " 已导入登录", "level": "info"})
 	return st, nil
 }
 

@@ -1,5 +1,27 @@
 # PROGRESS
 
+## 第十一波第一批 Issue 修复：全屏四角露白、清屏底边进度条、摸鱼订阅源 UA、弱网 CENC 预检续期与番茄双端排版（2026-12-09，#436 #426 #425 #433 #432）
+
+- **做了什么**：
+  - **浅色主题全屏与网页全屏消除四角露白（#436，`b2bd473`）**：`internal/app/ui.go` 的 `stage`、`albumPicture` 与 `mainVideo.video` 在 `a.theater`（含 `toggleFullScreen` 开启的全屏态）下将 `12 DIP` 圆角归零，同时统一 `hgStage` 与 `biliStage` 在 `a.theater` 展开侧栏时保持舞台 `0` 圆角，避免无内边距舞台四角裁切露出浅色主题白色 `pal.bg`。
+  - **短视频清屏沉浸态底边细进度条（#426，`b2bd473`）**：在非直播、非图文短视频开启 `a.clear` 清屏且完整控制栏淡出期间，于舞台最底边绘制 `2.5 DIP` 高的 `PassThrough` 半透明进度细线（播放时按 `30fps` 动画帧平滑推进，不拦截点击，唤起控制栏时按 `1 - alpha` 平滑让位）。
+  - **MyTV 订阅源 `okhttp/3.15` User-Agent 协商与回退（#425，`59e17c5`）**：`internal/tvbox/decoder.go` 拉取远程 HTTP(S) 订阅配置时优先携带 `User-Agent: okhttp/3.15`，若拉取或解析失败（排除多仓父配置已解析成功后的子仓错误）再单次回退默认浏览器 `c.ua`；实测 `https://www.y456y.com` 直接解析出 `104` 个站点、Spider JAR 与 `1` 路直播源。
+  - **弱网抖音 CENC 加密流预检按字节推进续期（#432 / #408，`59e17c5`）**：修复 `internal/media/proxy.go` 中 `len(opts.DecryptKey) == 16` 分支遗留的 `15s` 固定总超时，统一改为 `withIdleDeadline`（空闲 `12s`、总上限 `90s`），无论是否启用 `vodCache` 均在收到响应头与每个字节块时自动续期，无字节死流仍在 `12s` 报 `context.DeadlineExceeded`。
+  - **番茄小说 Android 手机/TV 与 Windows 桌面端排版修复（#433、#432，`2c5eaa2`、`b2bd473`）**：Android 端 `AppViewModel` 与 `ReaderScreen` 按 `isTv` 区分字号范围与默认值（触屏 `14..36sp` 默认 `18sp`，TV `20..44sp` 默认 `28sp`），新增持久化的「版心宽度」三档切换（触屏单侧总边距 `16/24/44dp`，TV `56/120/192dp`），修复 `ReaderMenu` 半透明遮罩点击穿透翻页并适配触屏单行底栏提示；桌面端独立 `MyFanqie` 模式最小窗口宽度从 `960 DIP` 放宽至 `500 DIP`（切回视频模式时识别最小宽度上调、不误触 `autoTheater`）、最大版心宽度上限从 `1200` 提至 `1800`，并在滚动阅读模式已达章末（距底 `<= 2 DIP`）后再次主动下滚时自动加载下一章（过滤惯性滑动防误跳）。
+- **已知局限**：
+  - **#425 `y456y.com` 站点类型依赖 T3 引擎**：`https://www.y456y.com` 订阅内的 `104` 个点播源均为 `type: 3` JAR Spider 源，配置解析已打通，实际点播检索需桌面端或无头伴侣已启用 Android 源引擎（JVM companion）。
+  - **#433 / #436 真机目视边界**：Android 手机端字号/版心档位与 Windows 10 浅色全屏圆角修复已通过 JVM 单测、双变体 Kotlin 编译、跨平台 `go vet` 与无头 UI 几何单测，尚未在 ColorOS 17 手机与 Windows 10 22H2 物理显示器上人工截图复核。
+
+## 无头 Linux / Docker 独立客厅伴侣服务端与响应式 WebUI 管理台（2026-12-09，#416）
+
+- **做了什么**：
+  - **纯 Go 无头客厅伴侣守护进程与物理端口/鉴权隔离（#416，`cmd/mydouyin-companion`、`internal/companiond`）**：新增零 GUI / 零 CGO 依赖（`CGO_ENABLED=0` 静态编译 `linux/amd64` 与 `linux/arm64`）的无头伴侣服务；`43220`（TCP）与 `43219`（UDP）仅承载面向 Android TV 的 X25519 + AES-GCM 伴侣同步协议（如实广播 `export`、`history`、`tvbox-engine` 能力，TV 端对网页脚本签名自动回退本机），`43221` 独立监听局域网管理后台并强制校验 32 位随机管理员 Token（`Bearer` / `X-Admin-Token` / `HttpOnly; SameSite=Strict` 会话 Cookie + 状态写接口 CSRF `Content-Type: application/json` 校验）；打通配对码生成与设备解绑、`<dataDir>/Douyin/settings.json`（代理、TikTok 地区、弹幕屏蔽词及 OpenAI 兼容 TTS 参数）、`tvbox.Client` 订阅源/TMDB/T3 JVM 引擎安装启停，以及十平台（B 站、喜马拉雅、虎牙、斗鱼纯 Go 扫码与 PNG 二维码直出，加全十平台多格式 Cookie / 会话导入与登出）。
+  - **零外部依赖单文件响应式 WebUI（#416，`internal/companiond/webui`）**：通过 `//go:embed` 内嵌无任何外部 CDN 依赖的响应式暗色管理台（兼容 375px 双手机扫码/导 Cookie 与桌面 NAS 浏览器，含纯 HTTP 局域网剪贴板回退、二维码高亮白框留白与 2 秒自动轮询）。
+  - **多架构 Docker 镜像与真实 TV 内核端到端闭环验证（#416，`Dockerfile`、`docker-compose.yml`、`deploy/`、`internal/companiond/e2e`）**：提供 `golang:1.27-bookworm` 静态交叉编译 + `eclipse-temurin:21-jre-jammy` 非 root（`10001:10001`）运行镜像（开箱支持 TVBox T3 Spider 引擎与 `/healthz` 探针）及 NAS 部署指南；新增真实 `internal/core.Start` Android TV 内核与 `companiond` + `webui` 的端到端联调单测，验证配对、配置、TVBox 订阅源、多平台登录态与观看历史双向合并全链路。
+- **已知局限**：
+  - **无头环境不捆绑 Chromium 浏览器**：`mydouyin-companion` 不宣告 `web-eval` 与 `yt-sign`，由 Android TV 本机系统 WebView 与纯 Go 签名自动回退处理；暂未在本机无 `docker` CLI 环境下实跑一次 `docker build`，已通过 `Dockerfile` 语法不变量检查与双架构 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64/arm64` 静态编译校验。
+  - **TTS 范围边界**：v1 在 WebUI 支持持久化与同步 OpenAI 兼容 TTS 接口参数（`apiUrl` / `apiKey` / `model` / `voice`），不在容器内内置本地大体积语音合成模型。
+
 ## 抖音 / TikTok / 本地短视频长作品简介「展开 / 收起」可滚动阅读修复（2026-12-09，#424）
 
 - **做了什么**：

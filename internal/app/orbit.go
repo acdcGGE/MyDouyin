@@ -1105,6 +1105,8 @@ func (a *app) topRight(c *ui.Context) {
 			a.liveTopRight(c)
 		} else if a.mode == modeXimalaya && a.xm != nil {
 			a.xmTopRight(c, nameW)
+		} else if a.mode.isPlugin() && a.activePlugin() != nil {
+			a.pluginTopRight(c, nameW)
 		}
 		if !horizSplit {
 			ui.Box(c.Key("settings-wrap")).Children(func() {

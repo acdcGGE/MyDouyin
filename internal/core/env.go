@@ -9,6 +9,7 @@ import (
 
 	"douyin/internal/hub"
 	"douyin/internal/media"
+	"douyin/internal/plugin"
 )
 
 // env is what every mode shares: where data goes, the settings, the hub's
@@ -25,6 +26,7 @@ type env struct {
 	token   string
 
 	settings *settingsStore
+	plugins  *plugin.Registry
 	hub      *hub.Log
 	events   *events
 	bridge   *bridge

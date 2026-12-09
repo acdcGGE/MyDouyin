@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/MoeForge/moejs"
 )
 
 const (
@@ -22,9 +22,14 @@ const (
 	signEvalTimeout     = 500 * time.Millisecond
 )
 
+var lookupSignFnScript, _ = moejs.CompileScript(
+	"douyu_lookup_ub98484234",
+	`typeof ub98484234 === "function" ? ub98484234 : undefined`,
+)
+
 type signCacheEntry struct {
 	rid       string
-	program   *goja.Program
+	program   *moejs.Script
 	expiresAt time.Time
 }
 
@@ -41,7 +46,7 @@ func newSignerCache() *signerCache {
 	}
 }
 
-func (s *signerCache) get(rid string, now time.Time) (*goja.Program, bool) {
+func (s *signerCache) get(rid string, now time.Time) (*moejs.Script, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -59,7 +64,7 @@ func (s *signerCache) get(rid string, now time.Time) (*goja.Program, bool) {
 	return entry.program, true
 }
 
-func (s *signerCache) put(rid string, prog *goja.Program, now time.Time) {
+func (s *signerCache) put(rid string, prog *moejs.Script, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -115,19 +120,19 @@ func (s *signerCache) len() int {
 	return s.order.Len()
 }
 
-func compileSignProgram(realRID, jsCode string) (*goja.Program, error) {
+func compileSignProgram(realRID, jsCode string) (*moejs.Script, error) {
 	code := strings.TrimSpace(jsCode)
 	if code == "" {
 		return nil, errors.New("douyu: empty homeH5Enc script")
 	}
-	prog, err := goja.Compile("homeH5Enc_"+realRID, code, false)
+	prog, err := moejs.CompileScript("homeH5Enc_"+realRID, code)
 	if err != nil {
 		return nil, fmt.Errorf("douyu: compile homeH5Enc for room %s: %w", realRID, err)
 	}
 	return prog, nil
 }
 
-func evalSignProgram(ctx context.Context, prog *goja.Program, realRID, did string, ts int64) (string, error) {
+func evalSignProgram(ctx context.Context, prog *moejs.Script, realRID, did string, ts int64) (string, error) {
 	if prog == nil {
 		return "", errors.New("douyu: nil sign program")
 	}
@@ -138,55 +143,74 @@ func evalSignProgram(ctx context.Context, prog *goja.Program, realRID, did strin
 		did = DefaultDID
 	}
 
-	vm := goja.New()
-	cryptoJS := vm.NewObject()
-	_ = cryptoJS.Set("MD5", func(call goja.FunctionCall) goja.Value {
-		var input string
-		if len(call.Arguments) > 0 && !goja.IsUndefined(call.Arguments[0]) && !goja.IsNull(call.Arguments[0]) {
-			input = call.Arguments[0].String()
-		}
-		sum := md5.Sum([]byte(input))
-		digest := hex.EncodeToString(sum[:])
-		word := vm.NewObject()
-		_ = word.Set("toString", func(goja.FunctionCall) goja.Value {
-			return vm.ToValue(digest)
-		})
-		return word
+	rt := moejs.NewRuntime(moejs.Options{MemoryLimit: 8 << 20})
+	err := rt.SetGlobal("CryptoJS", map[string]any{
+		"MD5": moejs.NativeFunc(func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			var input string
+			arg := moejs.Arg(args, 0)
+			if !arg.IsNullish() {
+				s, err := r.ToString(arg)
+				if err != nil {
+					return moejs.Undefined(), err
+				}
+				input = s.GoString()
+			}
+			sum := md5.Sum([]byte(input))
+			digest := hex.EncodeToString(sum[:])
+			return r.FromGo(map[string]any{
+				"toString": moejs.NativeFunc(func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+					return moejs.String(digest), nil
+				}),
+			})
+		}),
 	})
-	_ = vm.Set("CryptoJS", cryptoJS)
+	if err != nil {
+		return "", fmt.Errorf("douyu: install CryptoJS: %w", err)
+	}
 
 	timer := time.AfterFunc(signEvalTimeout, func() {
-		vm.Interrupt("douyu sign eval timeout")
+		rt.Interrupt(errors.New("douyu sign eval timeout"))
 	})
 	defer timer.Stop()
 
 	stopCtx := context.AfterFunc(ctx, func() {
-		vm.Interrupt(ctx.Err())
+		rt.Interrupt(context.Cause(ctx))
 	})
 	defer stopCtx()
 
-	if _, err := vm.RunProgram(prog); err != nil {
+	if _, err := rt.RunScript(prog); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", ctxErr
 		}
 		return "", fmt.Errorf("douyu: run homeH5Enc program: %w", err)
 	}
 
-	fn, ok := goja.AssertFunction(vm.Get("ub98484234"))
-	if !ok {
+	fn, err := rt.RunScript(lookupSignFnScript)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		return "", fmt.Errorf("douyu: lookup ub98484234: %w", err)
+	}
+	if fn.IsNullish() {
 		return "", errors.New("douyu: ub98484234 function missing in homeH5Enc script")
 	}
-	val, err := fn(goja.Undefined(), vm.ToValue(realRID), vm.ToValue(did), vm.ToValue(ts))
+
+	val, err := rt.CallFunction(fn, moejs.Undefined(), moejs.String(realRID), moejs.String(did), moejs.Int(ts))
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", ctxErr
 		}
 		return "", fmt.Errorf("douyu: invoke ub98484234: %w", err)
 	}
-	if goja.IsUndefined(val) || goja.IsNull(val) {
+	if val.IsNullish() {
 		return "", errors.New("douyu: ub98484234 returned empty value")
 	}
-	out := strings.TrimSpace(val.String())
+	strVal, err := rt.Realm().ToString(val)
+	if err != nil {
+		return "", fmt.Errorf("douyu: stringify ub98484234 output: %w", err)
+	}
+	out := strings.Clone(strings.TrimSpace(strVal.GoString()))
 	if out == "" || !strings.Contains(out, "sign=") {
 		return "", fmt.Errorf("douyu: invalid ub98484234 output %q", out)
 	}
@@ -195,7 +219,7 @@ func evalSignProgram(ctx context.Context, prog *goja.Program, realRID, did strin
 
 // Sign compiles (or reuses a cached compiled program for) the room's homeH5Enc
 // ub98484234 cipher and evaluates v=...&did=...&tt=...&sign={32hex} in an
-// isolated pure-Go goja runtime.
+// isolated pure-Go moejs runtime.
 func (c *Client) Sign(ctx context.Context, realRID, did string, ts int64) (string, error) {
 	query, _, err := c.signWithCache(ctx, realRID, did, ts, false)
 	return query, err

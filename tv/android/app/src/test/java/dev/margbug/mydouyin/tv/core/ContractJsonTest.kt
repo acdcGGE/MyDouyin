@@ -207,12 +207,14 @@ class ContractJsonTest {
             """{"type":"remote.open","payload":{"source":"youtube","id":"abc"}}""" to CoreEvent.RemoteOpen(Mode.YOUTUBE, "abc"),
             """{"type":"remote.open","payload":{"source":"live","id":"huya:660000"}}""" to CoreEvent.RemoteOpen(Mode.LIVE, "huya:660000"),
             """{"type":"remote.open","payload":{"source":"ximalaya","id":"12580785:98765432"}}""" to CoreEvent.RemoteOpen(Mode.XIMALAYA, "12580785:98765432"),
+            """{"type":"remote.open","payload":{"source":"dongpian","id":"av_Rc6xUdcbw0rx"}}""" to CoreEvent.RemoteOpen(Mode.DONGPIAN, "av_Rc6xUdcbw0rx"),
             """{"type":"remote.source_added","payload":{"kind":"sub","name":"饭太硬"}}""" to CoreEvent.SourceAdded("sub", "饭太硬"),
             """{"type":"remote.proxy_updated","payload":{"proxyUrl":"http://10.0.0.2:7890"}}""" to CoreEvent.ProxyUpdated("http://10.0.0.2:7890"),
             """{"type":"remote.key","payload":{"key":"play_pause"}}""" to CoreEvent.RemoteKeyPressed("play_pause"),
             """{"type":"companion.status","payload":{"paired":true,"online":true,"peerName":"书房"}}""" to CoreEvent.CompanionChanged(true, true, "书房"),
             """{"type":"auth.updated","payload":{"mode":"bili","signedIn":true,"account":"u"}}""" to CoreEvent.AuthUpdated(Mode.BILI, true, "u"),
             """{"type":"auth.updated","payload":{"mode":"ximalaya","signedIn":true,"account":"客厅听友"}}""" to CoreEvent.AuthUpdated(Mode.XIMALAYA, true, "客厅听友"),
+            """{"type":"auth.updated","payload":{"mode":"dongpian","signedIn":true,"account":"懂片影迷"}}""" to CoreEvent.AuthUpdated(Mode.DONGPIAN, true, "懂片影迷"),
             """{"type":"toast","payload":{"message":"已添加","level":"warn"}}""" to CoreEvent.Toast("已添加", ToastLevel.WARN),
             """{"type":"future.thing","payload":{}}""" to CoreEvent.Unknown("future.thing"),
         )
@@ -370,5 +372,77 @@ class ContractJsonTest {
             """{"sessionId":"qr-tv-1","qrUrl":"data:image/png;base64,iVBORw0KGgo=","expiresInSec":120,"pollIntervalSec":2,"hint":"打开喜马拉雅 App 扫码登录"}""",
         )
         assertTrue(qr.qrUrl.startsWith("data:image/png;base64,"))
+    }
+
+    @Test
+    fun dongpianModeModelsAndStreamsRoundTrip() {
+        assertEquals(Mode.DONGPIAN, Mode.fromId("dongpian"))
+        assertEquals("dongpian", Mode.DONGPIAN.id)
+        assertEquals("MyDongpian", Mode.DONGPIAN.fallbackName)
+        assertEquals("懂片帝", Mode.DONGPIAN.fallbackLabel)
+        assertFalse(Mode.DONGPIAN.vertical)
+
+        val info = CoreJson.decodeFromString(
+            ModeInfo.serializer(),
+            """{"id":"dongpian","name":"MyDongpian","label":"懂片帝","accentColor":"#6366F1","ready":true,"signedIn":false}""",
+        )
+        assertEquals(Mode.DONGPIAN, info.id)
+        assertFalse(info.signedIn)
+
+        val detail = CoreJson.decodeFromString(
+            Detail.serializer(),
+            """{"card":{"source":"dongpian","id":"av_fanren_s1","title":"凡人修仙传","aspect":"2:3","badge":"更新至203集","score":"9.6","totalEpisodes":2},"routes":[{"id":"auto","name":"智能优选","episodes":[{"index":0,"id":"av_tok_101|av_ep_101","title":"第1集"}]},{"id":"bytevod-lv5","name":"专享4K-Y","episodes":[{"index":0,"id":"av_tok_101|av_ep_101","title":"第1集"}]}],"resumeRouteId":"auto","resumeEpisodeIndex":0,"resumePositionSec":0}""",
+        )
+        val detailCard = requireNotNull(detail.card)
+        assertEquals(Mode.DONGPIAN, detailCard.source)
+        assertEquals(Aspect.POSTER, detailCard.aspect)
+        assertEquals(2, detail.routes.size)
+
+        val camouflagedMp4 = CoreJson.decodeFromString(
+            PlaySession.serializer(),
+            """{"sessionId":"dp-1","source":"dongpian","id":"av_fanren_s1","title":"凡人修仙传","subtitle":"第1集","streamUrl":"http://127.0.0.1:43211/stream/camouflaged.jpg","streamType":"mp4","currentEpisodeIndex":0}""",
+        )
+        assertEquals(Mode.DONGPIAN, camouflagedMp4.source)
+        assertEquals(StreamType.PROGRESSIVE, camouflagedMp4.streamKind)
+        assertEquals(StreamType.HLS, camouflagedMp4.copy(streamType = "hls").streamKind)
+    }
+
+    @Test
+    fun dynamicRuntimePluginModeDeserializesAndRoundTripsAcrossWireModels() {
+        val modesPayload = CoreJson.decodeFromString(
+            ModesResponse.serializer(),
+            """{"modes":[{"id":"tvbox","name":"MyTV","label":"影视","group":"vod_drama","accentColor":"#0EA5E9","ready":true},{"id":"novavod","name":"NovaVOD","label":"新影视","group":"vod_drama","accentColor":"#8B5CF6","ready":true,"signedIn":false,"capabilities":["home","detail","search","cookie_auth"],"iconUrl":"/api/v1/modes/novavod/icon","isPlugin":true}]}""",
+        )
+        assertEquals(2, modesPayload.modes.size)
+        val novaInfo = modesPayload.modes[1]
+        val nova = Mode.of("novavod")
+        assertTrue(nova === novaInfo.id)
+        assertEquals(nova, Mode.fromId("novavod"))
+        assertEquals("novavod", nova.id)
+        assertEquals(0, nova.icon)
+        assertEquals("vod_drama", novaInfo.group)
+        assertEquals("#8B5CF6", novaInfo.accentColor)
+        assertTrue(novaInfo.isPlugin)
+        assertEquals("/api/v1/modes/novavod/icon", novaInfo.iconUrl)
+        assertEquals(listOf("home", "detail", "search", "cookie_auth"), novaInfo.capabilities)
+        // Mode.entries stays fixed at the 11 canonical built-ins.
+        assertEquals(11, Mode.entries.size)
+
+        assertEquals(
+            CoreEvent.RemoteOpen(nova, "nv_1001"),
+            CoreEvent.parse("""{"type":"remote.open","payload":{"source":"novavod","id":"nv_1001"}}"""),
+        )
+        assertEquals(
+            CoreEvent.AuthUpdated(nova, true, "新影视会员"),
+            CoreEvent.parse("""{"type":"auth.updated","payload":{"mode":"novavod","signedIn":true,"account":"新影视会员"}}"""),
+        )
+
+        val settings = TvSettings(defaultMode = nova, hiddenModes = listOf(Mode.TIKTOK), knownModes = Mode.entries + nova)
+        val roundTripped = CoreJson.decodeFromString(
+            TvSettings.serializer(),
+            CoreJson.encodeToString(TvSettings.serializer(), settings),
+        )
+        assertEquals(nova, roundTripped.defaultMode)
+        assertTrue(nova in roundTripped.knownModes)
     }
 }

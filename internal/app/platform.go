@@ -93,6 +93,17 @@ func (a *app) applyProxySetting(raw string) error {
 			}
 		}
 	}
+	if a.pluginReg != nil {
+		if err := a.pluginReg.SetProxy(trimmed); err != nil {
+			return err
+		}
+	}
+	for _, p := range a.plugins {
+		if p != nil {
+			p.proxyURL = trimmed
+			p.initImages(a)
+		}
+	}
 	a.proxyURL = trimmed
 	a.proxyDraft = trimmed
 	return nil

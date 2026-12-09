@@ -20,10 +20,21 @@ import (
 )
 
 const (
-	maxConfigBytes = 32 << 20
-	maxDepotDepth  = 3
-	maxSkipNames   = 12
+	maxConfigBytes       = 32 << 20
+	maxDepotDepth        = 3
+	maxSkipNames         = 12
+	configFetchUserAgent = "okhttp/3.15"
 )
+
+// depotError marks failures after a multi-repo subscription's top-level JSON
+// already parsed, so loadConfig does not re-fetch the parent URL with a
+// fallback User-Agent.
+type depotError struct {
+	err error
+}
+
+func (e *depotError) Error() string { return e.err.Error() }
+func (e *depotError) Unwrap() error { return e.err }
 
 // LoadConfig fetches a TVBox subscription (remote URL or local file), decodes
 // the FongMi-compatible wrappers, and resolves multi-repo depots.
@@ -61,7 +72,25 @@ func (c *Client) useConfig(cfg *LoadedConfig, err error) (*LoadedConfig, error) 
 }
 
 func (c *Client) loadConfig(ctx context.Context, subURL, depotURL string, depth int, allowLocal bool) (*LoadedConfig, error) {
-	body, finalURL, err := c.fetchSource(ctx, subURL, nil, maxConfigBytes, allowLocal)
+	if !isHTTP(subURL) {
+		return c.loadConfigWithHeaders(ctx, subURL, depotURL, depth, allowLocal, nil)
+	}
+	// Disguised TVBox shortlinks (e.g. y456y.com) serve HTML to browser UAs
+	// and only return the real config to a TVBox okhttp User-Agent (#425).
+	// Fall back once to c.ua when the okhttp attempt fails to fetch or parse.
+	cfg, err := c.loadConfigWithHeaders(ctx, subURL, depotURL, depth, allowLocal, map[string]string{"User-Agent": configFetchUserAgent})
+	if err == nil || c.ua == configFetchUserAgent || ctx.Err() != nil {
+		return cfg, err
+	}
+	var de *depotError
+	if errors.As(err, &de) {
+		return nil, err
+	}
+	return c.loadConfigWithHeaders(ctx, subURL, depotURL, depth, allowLocal, nil)
+}
+
+func (c *Client) loadConfigWithHeaders(ctx context.Context, subURL, depotURL string, depth int, allowLocal bool, headers map[string]string) (*LoadedConfig, error) {
+	body, finalURL, err := c.fetchSource(ctx, subURL, headers, maxConfigBytes, allowLocal)
 	if err != nil {
 		return nil, err
 	}
@@ -144,10 +173,10 @@ func (c *Client) parseConfig(ctx context.Context, text, subURL, finalURL, depotU
 			depots = append(depots, Depot{Name: strings.TrimSpace(string(d.Name)), URL: resolved})
 		}
 		if len(depots) == 0 {
-			return nil, fmt.Errorf("tvbox: multi-repo subscription has no depot urls")
+			return nil, &depotError{fmt.Errorf("tvbox: multi-repo subscription has no depot urls")}
 		}
 		if depth >= maxDepotDepth {
-			return nil, fmt.Errorf("tvbox: multi-repo nesting deeper than %d", maxDepotDepth)
+			return nil, &depotError{fmt.Errorf("tvbox: multi-repo nesting deeper than %d", maxDepotDepth)}
 		}
 		active := depots[0].URL
 		if depotURL != "" && slices.ContainsFunc(depots, func(d Depot) bool { return d.URL == depotURL }) {
@@ -155,7 +184,7 @@ func (c *Client) parseConfig(ctx context.Context, text, subURL, finalURL, depotU
 		}
 		child, err := c.loadConfig(ctx, active, "", depth+1, childAllowLocal)
 		if err != nil {
-			return nil, fmt.Errorf("tvbox: load depot %s: %w", active, err)
+			return nil, &depotError{fmt.Errorf("tvbox: load depot %s: %w", active, err)}
 		}
 		child.Depots = depots
 		child.ActiveDepot = active

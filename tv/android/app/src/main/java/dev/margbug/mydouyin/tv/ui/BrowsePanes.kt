@@ -119,7 +119,7 @@ private fun HeroHeader(card: MediaCard?) {
 @Composable
 private fun ShelvesFeed(vm: AppViewModel, key: String, page: FeedPage) {
     val isTv = LocalIsTv.current
-    val horizontal = !vm.mode.vertical
+    val horizontal = !vm.modeInfo().isVertical
     val continueRow = vm.history.valueOrNull?.filter { it.source == vm.mode && it.progressSec > 0 }.orEmpty()
     val shelves = buildList {
         if (horizontal && continueRow.isNotEmpty()) add(Shelf("continue", "继续观看", Aspect.LANDSCAPE, continueRow.take(20)))
@@ -147,7 +147,7 @@ private fun ShelvesFeed(vm: AppViewModel, key: String, page: FeedPage) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ShelfRow(vm: AppViewModel, key: String, shelf: Shelf, first: Boolean) {
-    val aspect = if (vm.mode.vertical && shelf.aspect == Aspect.LANDSCAPE) Aspect.VERTICAL else shelf.aspect
+    val aspect = if (vm.modeInfo().isVertical && shelf.aspect == Aspect.LANDSCAPE) Aspect.VERTICAL else shelf.aspect
     Column {
         SectionTitle(shelf.title)
         CompositionLocalProvider(LocalBringIntoViewSpec provides RowPivot) {
@@ -178,7 +178,7 @@ private fun ShelfRow(vm: AppViewModel, key: String, shelf: Shelf, first: Boolean
 private fun GridFeed(vm: AppViewModel, key: String, tab: ChannelTab, page: FeedPage, state: FeedState) {
     val items = page.items.ifEmpty { page.shelves.flatMap { it.items } }
     val aspect = when {
-        vm.mode.vertical -> Aspect.VERTICAL
+        vm.modeInfo().isVertical -> Aspect.VERTICAL
         items.isNotEmpty() -> items.first().aspect
         else -> Aspect.LANDSCAPE
     }

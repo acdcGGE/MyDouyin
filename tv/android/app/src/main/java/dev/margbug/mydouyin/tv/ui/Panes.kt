@@ -68,6 +68,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.core.SearchResponse
 import dev.margbug.mydouyin.tv.core.TvSettings
 import dev.margbug.mydouyin.tv.core.TvUpdate
@@ -400,13 +401,16 @@ internal data class PlatformSettingsVisibility(
     val accountModes: List<Mode>,
 )
 
-internal fun platformSettingsVisibility(hiddenModes: Set<Mode>): PlatformSettingsVisibility {
+internal fun platformSettingsVisibility(
+    hiddenModes: Set<Mode>,
+    modeInfos: List<ModeInfo> = emptyList(),
+): PlatformSettingsVisibility {
     val shortVideoVisible = Mode.DOUYIN !in hiddenModes || Mode.TIKTOK !in hiddenModes
     return PlatformSettingsVisibility(
         showShortVideoQuality = shortVideoVisible,
         showShortVideoSkipLive = shortVideoVisible,
         showTikTokRegion = Mode.TIKTOK !in hiddenModes,
-        accountModes = accountSettingsModes(hiddenModes),
+        accountModes = accountSettingsModes(hiddenModes, modeInfos),
     )
 }
 
@@ -416,8 +420,12 @@ internal fun shortVideoSettingsHeader(hiddenModes: Set<Mode>): String = when {
     else -> "TikTok"
 }
 
-internal fun nextDefaultMode(current: Mode, hiddenModes: Set<Mode>): Mode {
-    val visible = ModeGroup.visibleModes(hiddenModes)
+internal fun nextDefaultMode(
+    current: Mode,
+    hiddenModes: Set<Mode>,
+    modeInfos: List<ModeInfo> = emptyList(),
+): Mode {
+    val visible = ModeGroup.visibleModes(hiddenModes, modeInfos)
     if (visible.isEmpty()) return current
     val idx = visible.indexOf(current)
     return if (idx < 0) visible.first() else visible[(idx + 1).mod(visible.size)]
@@ -476,11 +484,11 @@ private fun LazyListScope.generalSettingsItems(
     hidden: Set<Mode>,
     set: ((TvSettings) -> TvSettings) -> Unit,
 ) {
-    val effectiveDefault = if (s.defaultMode in hidden) ModeGroup.visibleModes(hidden).firstOrNull() ?: s.defaultMode else s.defaultMode
+    val effectiveDefault = if (s.defaultMode in hidden) ModeGroup.visibleModes(hidden, vm.modes).firstOrNull() ?: s.defaultMode else s.defaultMode
     item { SettingsHeader("启动与播放") }
     item {
         SettingRow("默认启动平台", vm.modeInfo(effectiveDefault).label) {
-            set { it.copy(defaultMode = nextDefaultMode(it.defaultMode, hidden)) }
+            set { it.copy(defaultMode = nextDefaultMode(it.defaultMode, hidden, vm.modes)) }
         }
     }
     item { SettingRow("自动连播下一集", onOff(s.autoplayNext)) { set { it.copy(autoplayNext = !it.autoplayNext) } } }
@@ -525,8 +533,10 @@ private fun LazyListScope.platformManagementItems(
         }
     }
     ModeGroup.entries.forEach { group ->
+        val groupModes = group.modes(vm.modes)
+        if (groupModes.isEmpty()) return@forEach
         item(key = "grp-${group.name}") { SettingsHeader(group.title) }
-        items(group.modes, key = { "vis-${it.id}" }) { m ->
+        items(groupModes, key = { "vis-${it.id}" }) { m ->
             val enabled = m !in hidden
             val info = vm.modeInfo(m)
             SettingRow(
@@ -547,7 +557,7 @@ private fun LazyListScope.platformAccountSettingsItems(
     isTv: Boolean,
     set: ((TvSettings) -> TvSettings) -> Unit,
 ) {
-    val vis = platformSettingsVisibility(hidden)
+    val vis = platformSettingsVisibility(hidden, vm.modes)
     if (vis.showShortVideoQuality || vis.showShortVideoSkipLive || vis.showTikTokRegion) {
         item { SettingsHeader(shortVideoSettingsHeader(hidden)) }
         if (vis.showShortVideoQuality) {
@@ -580,7 +590,7 @@ private fun LazyListScope.platformAccountSettingsItems(
                 signedIn -> listOfNotNull("已登录", st?.account?.takeIf { it.isNotBlank() }, "管理").joinToString(" · ")
                 m == Mode.LIVE -> "未导入 · 用手机导入虎牙/斗鱼 Cookie"
                 !isTv && WebLoginSite.forMode(m) != null -> "未登录 · 网页登录"
-                !modeSupportsQrLogin(m) -> "未登录 · 手机导入 / 桌面伴侣"
+                !modeSupportsQrLogin(m, info) -> "未登录 · 手机导入 / 桌面伴侣"
                 isTv -> "未登录 · OK 扫码"
                 else -> "未登录 · 扫码登录"
             }
@@ -589,7 +599,7 @@ private fun LazyListScope.platformAccountSettingsItems(
                     signedIn -> vm.openAccount(m)
                     m == Mode.LIVE -> vm.openPhoneRemote()
                     !isTv && WebLoginSite.forMode(m) != null -> vm.startLogin(m, preferWeb = true)
-                    !modeSupportsQrLogin(m) -> vm.openPhoneRemote(m)
+                    !modeSupportsQrLogin(m, info) -> vm.openPhoneRemote(m)
                     else -> vm.startLogin(m, preferWeb = !isTv)
                 }
             }
@@ -694,8 +704,22 @@ private fun ReleaseNotes(notes: String) {
 
 private fun onOff(v: Boolean) = if (v) "开" else "关"
 
-internal fun accountSettingsModes(hiddenModes: Set<Mode> = emptySet()): List<Mode> =
-    Mode.entries.filter { it != Mode.TVBOX && it !in hiddenModes }
+internal fun modeSupportsAccount(mode: Mode, info: ModeInfo? = null): Boolean {
+    if (mode == Mode.TVBOX) return false
+    if (info?.isPlugin == true || mode !in Mode.entries) {
+        val caps = info?.capabilities.orEmpty()
+        return caps.isEmpty() || caps.any { it.equals("cookie_auth", ignoreCase = true) || it.equals("qr_auth", ignoreCase = true) }
+    }
+    return true
+}
+
+internal fun accountSettingsModes(
+    hiddenModes: Set<Mode> = emptySet(),
+    modeInfos: List<ModeInfo> = emptyList(),
+): List<Mode> =
+    ModeGroup.allModes(modeInfos).filter { m ->
+        m !in hiddenModes && modeSupportsAccount(m, modeInfos.firstOrNull { it.id == m })
+    }
 
 @Composable
 private fun SettingsHeader(text: String) {

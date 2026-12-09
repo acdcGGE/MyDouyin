@@ -85,8 +85,10 @@ func (s *companionState) built(m Mode, a adapter) {
 func (s *companionState) updateEngine() {
 	s.c.profileMu.RLock()
 	defer s.c.profileMu.RUnlock()
-	if a := s.c.modes[ModeTVBox].loaded(); a != nil {
-		s.built(ModeTVBox, a)
+	if l := s.c.lazyModeOf(ModeTVBox); l != nil {
+		if a := l.loaded(); a != nil {
+			s.built(ModeTVBox, a)
+		}
 	}
 }
 
@@ -117,7 +119,7 @@ func (s *companionState) onEvent(ev companion.Event) {
 	if json.Unmarshal(ev.Payload, &h) != nil || h.Item.ID == "" {
 		return
 	}
-	if _, ok := parseMode(string(h.Item.Source)); !ok {
+	if _, ok := s.c.parseMode(string(h.Item.Source)); !ok {
 		return
 	}
 	s.c.env.events.Emit(EvHandoff, map[string]any{
@@ -358,7 +360,15 @@ func (c *Core) importFiles(files []companion.File) (int, error) {
 		if n == 0 {
 			// Close may flush local state. Do it before the first importable file.
 			c.profileMu.Lock()
-			defer c.profileMu.Unlock()
+			defer func() {
+				if c.plugins != nil {
+					_ = c.plugins.Close()
+					_ = c.plugins.Reload()
+					c.syncPluginModes()
+					c.env.settings.updateAllModes(c.allModes())
+				}
+				c.profileMu.Unlock()
+			}()
 			c.resetModes()
 		}
 		if rel == "Douyin/settings.json" {
@@ -446,7 +456,7 @@ func (c *Core) importFanqieShelf(shelfPath string, raw []byte) error {
 // importLiveFollows merges desktop live subscriptions additively into the TV's
 // live-follows.json so TV-local follows, remarks and custom groups are kept.
 func (c *Core) importLiveFollows(followsPath string, raw []byte) error {
-	if l := c.modes[ModeLive]; l != nil {
+	if l := c.lazyModeOf(ModeLive); l != nil {
 		if a := l.loaded(); a != nil {
 			if lm, ok := a.(*liveMode); ok && lm.hub != nil && lm.hub.Follows() != nil {
 				_, err := lm.hub.Follows().ImportBackup(raw)

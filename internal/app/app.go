@@ -33,6 +33,7 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/live/livehub"
 	"douyin/internal/media"
+	"douyin/internal/plugin"
 	"douyin/internal/rr"
 	"douyin/internal/tiktok"
 	"douyin/internal/tvbox"
@@ -418,6 +419,7 @@ type app struct {
 	mentionSeq int // invalidates a pending mention lookup on another click or navigation
 
 	speeds         [modeCount]float64 // each mode's own speed (#217); 0 plays at 1x
+	pluginSpeeds   map[string]float64 // per-plugin speeds keyed by plugin ID
 	speedStep      float64            // 调速步进, one of speedSteps; 0 for the default
 	keys           keyBindings        // every action's keys (shortcuts.go); zero for the defaults
 	keyOverrides   map[string]string
@@ -469,6 +471,7 @@ type app struct {
 	mineFrom    []*page // the pages 我的 was opened over, which its back button returns to
 	autoTheater bool    // 网页全屏 came on as the window shrank, and goes as it grows (syncMinSize)
 	wasSmall    bool    // the window was smaller than the regular layout needs, as last laid out
+	lastMinW    int     // last modeMinSize width seen by syncMinSize
 	regularSize [2]int  // the window's size as the regular layout last had it
 	minSize     [2]int  // the least size last given the window
 	qualityOpen bool    // the bar's menus
@@ -594,29 +597,30 @@ type app struct {
 	historyWait int    // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
 	historyFind string // what is typed in 观看历史's search field (#61)
 
-	settingsOpen          bool            // the settings dialog (settings.go)
-	settingsPage          settingsPage    // the page of it shown
-	settingsModeGroup     modeGroupID     // active group in 各模式专属
-	settingsCollapsedMode [modeCount]bool // sibling mode cards collapsed in 各模式专属
-	settingsQuery         string          // live global search query in settings nav
-	settingsSearchBox     ui.Handle       // focus handle for global settings search input
-	settingsKeyQuery      string          // live search query on 快捷键
-	settingsKeyBox        ui.Handle       // focus handle for 快捷键 search input
-	settingsKeyScope      string          // active scope filter pill on 快捷键 ("", "all", "window", "player", "short", "hongguo", "bili", "fanqie")
-	settingsAISubOpen     bool            // collapsible AI 实时字幕接口 panel
-	settingsTVAdvOpen     bool            // collapsible MyTV 高级 · TMDB 与安卓源引擎 panel
-	settingsExtAdvOpen    bool            // collapsible 外部播放器高级选项 panel
-	settingsCompOpen      bool            // collapsible 客厅电视伴侣 panel
-	settingsDAVOpen       bool            // collapsible WebDAV 云同步 panel
-	settingsSponsorOpen   bool            // collapsible B 站空降助手 panel (#278)
-	settingsFQTTSOpen     bool            // collapsible 番茄小说听书 panel (#355)
-	sponsor               sponsorSettings
-	settingsFile          string      // where the settings are kept, "" not to keep them
-	dl                    dyDownloads // 抖音 and TikTok's 下载列表 (dy_download.go)
-	lv                    localVideos // 抖音's 本地, the videos of folders here (dy_local.go)
-	saved                 settings    // latest settings queued for disk
-	settingsSave          settingsWriter
-	backup                backupState // the settings' 备份 page (#189)
+	settingsOpen             bool            // the settings dialog (settings.go)
+	settingsPage             settingsPage    // the page of it shown
+	settingsModeGroup        modeGroupID     // active group in 各模式专属
+	settingsCollapsedMode    [modeCount]bool // sibling mode cards collapsed in 各模式专属
+	settingsCollapsedPlugins map[string]bool // plugin cards collapsed in 各模式专属
+	settingsQuery            string          // live global search query in settings nav
+	settingsSearchBox        ui.Handle       // focus handle for global settings search input
+	settingsKeyQuery         string          // live search query on 快捷键
+	settingsKeyBox           ui.Handle       // focus handle for 快捷键 search input
+	settingsKeyScope         string          // active scope filter pill on 快捷键 ("", "all", "window", "player", "short", "hongguo", "bili", "fanqie")
+	settingsAISubOpen        bool            // collapsible AI 实时字幕接口 panel
+	settingsTVAdvOpen        bool            // collapsible MyTV 高级 · TMDB 与安卓源引擎 panel
+	settingsExtAdvOpen       bool            // collapsible 外部播放器高级选项 panel
+	settingsCompOpen         bool            // collapsible 客厅电视伴侣 panel
+	settingsDAVOpen          bool            // collapsible WebDAV 云同步 panel
+	settingsSponsorOpen      bool            // collapsible B 站空降助手 panel (#278)
+	settingsFQTTSOpen        bool            // collapsible 番茄小说听书 panel (#355)
+	sponsor                  sponsorSettings
+	settingsFile             string      // where the settings are kept, "" not to keep them
+	dl                       dyDownloads // 抖音 and TikTok's 下载列表 (dy_download.go)
+	lv                       localVideos // 抖音's 本地, the videos of folders here (dy_local.go)
+	saved                    settings    // latest settings queued for disk
+	settingsSave             settingsWriter
+	backup                   backupState // the settings' 备份 page (#189)
 
 	hub     *hub.Log   // the cross-mode watch timeline and recent searches (hub_ui.go)
 	hubUI   hubUIState // its 历史 / 全部来源搜索 panel
@@ -653,11 +657,25 @@ type app struct {
 	acfunHistory []acfun.HistoryItem
 	// acfunLikeScanAt is when 我的点赞 last scanned 观看历史/收藏 for outside
 	// likes, Unix milliseconds.
-	acfunLikeScanAt int64
-	fq              *fqApp
-	ml              *liveApp
-	xm              *xmApp
-	guestSigner     guestLiveSigner
+	acfunLikeScanAt     int64
+	fq                  *fqApp
+	ml                  *liveApp
+	xm                  *xmApp
+	activePluginID      string
+	pluginReg           *plugin.Registry
+	plugins             map[string]*pluginApp
+	pluginLogos         map[string]cachedPluginLogo
+	pluginMarketURLs    []string
+	pluginMarketItems   []plugin.MarketItem
+	pluginMarketSeeded  bool
+	pluginMarketLoading bool
+	pluginMarketFilter  string
+	pluginMarketDraft   string
+	pluginMarketURLBox  ui.Handle
+	pluginURLPulling    bool
+	pluginInstalling    map[string]bool
+	pluginVerifying     map[string]bool
+	guestSigner         guestLiveSigner
 
 	// MyTikTok's state (platform.go, tt_web.go).
 	tt                   *tiktok.Client
@@ -720,6 +738,7 @@ type app struct {
 	openLiveStream       func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
 	newXMService         func(xm.Config) xm.Service
 	openXMAudio          func(ctx context.Context, rawURL string, opts media.StreamOptions) (xmAudioPlayer, error)
+	openPluginStream     func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
 	fqFontSize           int    // default 18 (13..32)
 	fqLineHeightPct      int    // default 175 (130..240 -> 1.30..2.40)
 	fqPageWidth          int    // default 760 (520..1200)
@@ -1596,6 +1615,7 @@ func (a *app) setVolume(v float64, muted bool) {
 	a.tvApplyVolume(a.sound(modeTVBox))
 	a.liveApplyVolume()
 	a.xmApplyVolume(a.sound(modeXimalaya))
+	a.pluginsApplyVolume()
 }
 
 // setLoudnessNorm turns 音量均衡 on or off for every stream, open or not.
@@ -1863,7 +1883,16 @@ const minSpeed, maxSpeed = 0.25, 4.0
 // and the ones to come; the other modes keep their own (#217). What is not a
 // speed plays at 1x.
 func (a *app) setSpeed(m appMode, s float64) {
-	a.speeds[m] = clampSpeed(s)
+	cs := clampSpeed(s)
+	if int(m) >= 0 && int(m) < modeCount {
+		a.speeds[m] = cs
+	}
+	if m.isPlugin() {
+		if a.pluginSpeeds == nil {
+			a.pluginSpeeds = map[string]float64{}
+		}
+		a.pluginSpeeds[a.resolvePluginID(m)] = cs
+	}
 	a.speedDue = time.Time{}
 	a.applyRate()
 }
@@ -1882,7 +1911,16 @@ const speedSettle = 120 * time.Millisecond
 // keySpeed records the speed a key chose; settleSpeed plays it once the
 // presses stop.
 func (a *app) keySpeed(s float64) {
-	a.speeds[a.mode] = clampSpeed(s)
+	cs := clampSpeed(s)
+	if int(a.mode) >= 0 && int(a.mode) < modeCount {
+		a.speeds[a.mode] = cs
+	}
+	if a.mode.isPlugin() {
+		if a.pluginSpeeds == nil {
+			a.pluginSpeeds = map[string]float64{}
+		}
+		a.pluginSpeeds[a.resolvePluginID(a.mode)] = cs
+	}
 	a.speedDue = time.Now().Add(speedSettle)
 }
 
@@ -1922,6 +1960,7 @@ func (a *app) applyRate() {
 	a.tvApplySpeed(a.rateOf(modeTVBox))
 	a.acfunApplySpeed(a.rateOf(modeAcfun))
 	a.xmApplySpeed(a.rateOf(modeXimalaya))
+	a.pluginsApplySpeed()
 }
 
 func (s *slot) pruneDanmaku(at, flightDur time.Duration) {
@@ -2695,6 +2734,10 @@ func (a *app) escape() {
 	}
 	if a.mode == modeXimalaya {
 		a.xmEscape()
+		return
+	}
+	if a.mode.isPlugin() {
+		a.pluginEscape()
 		return
 	}
 	if a.dmSettingsOpen || a.subtitleOpen || a.qualityOpen || a.speedOpen || a.volumeOpen || a.moreOpen || a.shareOpen {
@@ -4001,6 +4044,11 @@ func (a *app) syncAwake() {
 		on, display = true, true
 	case a.mode == modeXimalaya && a.xmActivelyPlaying():
 		on, display = true, false
+	case a.pluginPlaying():
+		if p := a.activePlugin(); p != nil && p.player != nil {
+			vp := p.player.pl.vp
+			on, display = vp != nil && vp.Playing(), true
+		}
 	}
 	if sp, ok := a.sidePlayback(); !on && ok && sp.vp != nil && sp.vp.Playing() { // 分屏's side plays on
 		on, display = true, true
@@ -4175,6 +4223,12 @@ func (a *app) followVideo() {
 	case a.tvPlaying():
 		if tp := a.tv.player; tp != nil {
 			follow(tp.pl.vp)
+		}
+	case a.pluginPlaying():
+		if p := a.activePlugin(); p != nil && p.player != nil {
+			pl := p.player
+			follow(pl.pl.vp)
+			a.pluginTick(p, pl, pl.at(), pl.duration())
 		}
 	case a.mode == modeXimalaya && a.xmPlaying():
 		a.xmTick()
@@ -4755,6 +4809,7 @@ func Run() error {
 			a.fqClose()
 			a.liveClose()
 			a.xmClose()
+			a.pluginsClose()
 			a.stopCompanion()
 			a.keepWatched()
 			if a.hub != nil {
@@ -4822,7 +4877,12 @@ func Run() error {
 			a.mode = modeDouyin
 			a.switchMode(modeTikTok)
 		default:
-			a.startDouyinServices()
+			if a.mode.isPlugin() {
+				a.ensureActivePlugin()
+				a.pluginEnsureActiveLoaded()
+			} else {
+				a.startDouyinServices()
+			}
 		}
 		if launchNotice != "" {
 			a.hgOpenReleaseNotice(launchNotice)

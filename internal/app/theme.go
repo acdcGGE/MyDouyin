@@ -1,6 +1,8 @@
 package app
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -125,17 +127,36 @@ var (
 )
 
 var (
-	douyinAccent   = ui.Hex("#fe2c55")
-	hongguoAccent  = ui.Hex("#ff4d3d")
-	biliAccent     = ui.Hex("#fb7299")
-	youtubeAccent  = ui.Hex("#ff0033")
-	renrenAccent   = ui.Hex("#0a84ff")
-	tvboxAccent    = ui.Hex("#7c5cff")
-	fanqieAccent   = ui.Hex("#fa541c")
-	liveAccent     = ui.Hex("#10b981")
-	ximalayaAccent = ui.Hex("#f86442")
-	acfunAccent    = ui.Hex("#fd4c5c")
+	douyinAccent        = ui.Hex("#fe2c55")
+	hongguoAccent       = ui.Hex("#ff4d3d")
+	biliAccent          = ui.Hex("#fb7299")
+	youtubeAccent       = ui.Hex("#ff0033")
+	renrenAccent        = ui.Hex("#0a84ff")
+	tvboxAccent         = ui.Hex("#7c5cff")
+	fanqieAccent        = ui.Hex("#fa541c")
+	liveAccent          = ui.Hex("#10b981")
+	ximalayaAccent      = ui.Hex("#f86442")
+	defaultPluginAccent = ui.Hex("#6366f1")
+	acfunAccent         = ui.Hex("#fd4c5c")
 )
+
+func parsePluginAccent(raw string) ui.Color {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
+	switch len(s) {
+	case 3:
+		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
+	case 6:
+	default:
+		return defaultPluginAccent
+	}
+	for i := range len(s) {
+		ch := s[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+			return defaultPluginAccent
+		}
+	}
+	return ui.Hex("#" + s)
+}
 
 // paletteFor returns the window palette for the given appearance and app mode
 // without mutating lightPal or darkPal. Every mode shares one ground (pure
@@ -143,6 +164,14 @@ var (
 // accent only.
 func paletteFor(dark bool, mode appMode) palette {
 	p := onOff(dark, darkPal, lightPal)
+	if mode.isPlugin() {
+		if m, ok := knownPluginManifest(mode.pluginID()); ok {
+			p.accent = parsePluginAccent(m.EffectiveAccent())
+		} else {
+			p.accent = defaultPluginAccent
+		}
+		return p
+	}
 	switch mode {
 	case modeHongguo:
 		p.accent = hongguoAccent
@@ -166,6 +195,20 @@ func paletteFor(dark bool, mode appMode) palette {
 		p.accent = douyinAccent
 	}
 	return p
+}
+
+func (a *app) paletteFor(dark bool, mode appMode) palette {
+	if mode.isPlugin() {
+		p := onOff(dark, darkPal, lightPal)
+		id := a.resolvePluginID(mode)
+		if m, ok := a.lookupPluginManifest(id); ok {
+			p.accent = parsePluginAccent(m.EffectiveAccent())
+		} else {
+			p.accent = defaultPluginAccent
+		}
+		return p
+	}
+	return paletteFor(dark, mode)
 }
 
 // orbitIsDark reports whether the window is dark: as chosen, or as the system is.

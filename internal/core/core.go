@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,17 +25,20 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/media"
 	"douyin/internal/netproxy"
+	"douyin/internal/plugin"
 )
 
 // Config is startCore's configJson.
 type Config struct {
-	DeviceID        string `json:"deviceId"`
-	DeviceName      string `json:"deviceName"`
-	AppVersion      string `json:"appVersion"`
-	SystemProxy     string `json:"systemProxy"`
-	EnableRemoteWeb bool   `json:"enableRemoteWeb"`
-	APIPort         int    `json:"apiPort"`
-	RemotePort      int    `json:"remotePort"`
+	DeviceID        string           `json:"deviceId"`
+	DeviceName      string           `json:"deviceName"`
+	AppVersion      string           `json:"appVersion"`
+	SystemProxy     string           `json:"systemProxy"`
+	EnableRemoteWeb bool             `json:"enableRemoteWeb"`
+	APIPort         int              `json:"apiPort"`
+	RemotePort      int              `json:"remotePort"`
+	ConfigDir       string           `json:"-"`
+	Plugins         *plugin.Registry `json:"-"`
 }
 
 // Info is what startCore returns.
@@ -48,10 +52,16 @@ type Info struct {
 
 // Core is one running core.
 type Core struct {
-	cfg   Config
-	env   *env
-	modes map[Mode]*lazyMode
-	info  Info
+	cfg         Config
+	env         *env
+	plugins     *plugin.Registry
+	ownsPlugins bool
+
+	modesMu     sync.Mutex
+	modes       map[Mode]*lazyMode
+	pluginModes map[Mode]plugin.Manifest
+	modeList    []Mode
+	info        Info
 
 	// profileMu keeps users of an adapter's profile files out of a companion
 	// import, from the old adapters' final flush through the last file write.
@@ -102,29 +112,54 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 	if err != nil {
 		profile = dataDir
 	}
+	configDir := strings.TrimSpace(cfg.ConfigDir)
+	if configDir == "" {
+		configDir = profile
+	}
+	profileDir := filepath.Join(configDir, "Douyin")
 	log, err := hub.OpenLog(filepath.Join(dataDir, "hub.json"))
 	if err != nil {
 		return nil, err
 	}
+	settings := openSettings(filepath.Join(dataDir, "tv-settings.json"))
+	reg := cfg.Plugins
+	ownsPlugins := false
+	if reg == nil {
+		reg, err = plugin.NewRegistry(plugin.RegistryOptions{
+			PluginsDir: plugin.DefaultPluginsDir(configDir),
+			ProfileDir: profileDir,
+			ProxyURL:   strings.TrimSpace(settings.Get().ProxyURL),
+		})
+		if err != nil {
+			return nil, err
+		}
+		ownsPlugins = true
+	}
 	c := &Core{
-		cfg:       cfg,
-		modes:     map[Mode]*lazyMode{},
-		remoteKey: randHex(6),
-		hidden:    openHidden(filepath.Join(dataDir, "hub-hidden.json")),
+		cfg:         cfg,
+		plugins:     reg,
+		ownsPlugins: ownsPlugins,
+		modes:       map[Mode]*lazyMode{},
+		pluginModes: map[Mode]plugin.Manifest{},
+		remoteKey:   randHex(6),
+		hidden:      openHidden(filepath.Join(dataDir, "hub-hidden.json")),
 	}
 	c.env = &env{
 		dataDir:    dataDir,
 		cacheDir:   cacheDir,
-		profileDir: filepath.Join(profile, "Douyin"),
+		profileDir: profileDir,
 		token:      randHex(32),
-		settings:   openSettings(filepath.Join(dataDir, "tv-settings.json")),
+		settings:   settings,
+		plugins:    reg,
 		hub:        log,
 		events:     &events{},
 		bridge:     &bridge{},
 	}
-	for _, m := range modes {
+	for _, m := range builtinModes {
 		c.modes[m] = &lazyMode{mode: m}
 	}
+	c.syncPluginModes()
+	c.env.settings.updateAllModes(c.allModes())
 	registerEnvCore(c.env, c)
 	if err := c.listen(); err != nil {
 		c.Stop()
@@ -271,6 +306,15 @@ func pickLANIP(routeIP net.IP, ifaces []lanIface) string {
 // Info is the running core's addresses and token.
 func (c *Core) Info() Info { return c.info }
 
+// Plugins returns the core's dynamic plugin registry.
+func (c *Core) Plugins() *plugin.Registry { return c.plugins }
+
+// Close is an alias for Stop.
+func (c *Core) Close() error {
+	c.Stop()
+	return nil
+}
+
 // Stop saves state and closes the listeners and every mode.
 func (c *Core) Stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -292,6 +336,9 @@ func (c *Core) Stop() {
 	}
 	c.profileMu.Lock()
 	c.resetModes()
+	if c.plugins != nil {
+		_ = c.plugins.Close()
+	}
 	c.profileMu.Unlock()
 	unregisterEnvCore(c.env)
 	if c.env.hub != nil {
@@ -299,11 +346,140 @@ func (c *Core) Stop() {
 	}
 }
 
+// syncPluginModes reconciles c.modes, c.modeList, and hub sources with c.plugins.Manifests().
+// It never opens plugin instances so unloaded plugins stay lazy.
+func (c *Core) syncPluginModes() {
+	if c.plugins == nil {
+		return
+	}
+	manifests := c.plugins.Manifests()
+	var stale []*lazyMode
+
+	c.modesMu.Lock()
+	nextList := make([]Mode, 0, len(builtinModes)+len(manifests))
+	nextList = append(nextList, builtinModes...)
+	seen := make(map[Mode]bool, len(manifests))
+	for _, m := range manifests {
+		id := strings.TrimSpace(m.ID)
+		if id == "" {
+			continue
+		}
+		mode := Mode(id)
+		if constructors[mode] != nil {
+			continue
+		}
+		seen[mode] = true
+		c.pluginModes[mode] = m
+		if l, exists := c.modes[mode]; !exists || l == nil {
+			pid := id
+			c.modes[mode] = &lazyMode{
+				mode: mode,
+				newFn: func(e *env) (adapter, error) {
+					return newPluginMode(e, c.plugins, pid)
+				},
+			}
+		} else if a := l.loaded(); a != nil {
+			if pm, ok := a.(*pluginMode); ok {
+				if cur := c.plugins.Loaded(id); cur == nil || cur != pm.inst {
+					stale = append(stale, l)
+				}
+			}
+		}
+		nextList = append(nextList, mode)
+		hub.RegisterSource(hub.Source(id), m.Label)
+	}
+	for oldMode := range c.pluginModes {
+		if !seen[oldMode] {
+			delete(c.pluginModes, oldMode)
+			if l := c.modes[oldMode]; l != nil {
+				stale = append(stale, l)
+				delete(c.modes, oldMode)
+			}
+			hub.UnregisterSource(hub.Source(oldMode))
+		}
+	}
+	c.modeList = nextList
+	c.modesMu.Unlock()
+
+	for _, l := range stale {
+		l.reset()
+	}
+}
+
+func (c *Core) allModes() []Mode {
+	c.syncPluginModes()
+	c.modesMu.Lock()
+	defer c.modesMu.Unlock()
+	if len(c.modeList) == 0 {
+		if len(c.modes) > 0 {
+			out := make([]Mode, 0, len(c.modes))
+			for _, m := range AllModes {
+				if c.modes[m] != nil {
+					out = append(out, m)
+				}
+			}
+			for m := range c.modes {
+				if !slices.Contains(out, m) {
+					out = append(out, m)
+				}
+			}
+			return out
+		}
+		return append([]Mode(nil), AllModes...)
+	}
+	out := make([]Mode, len(c.modeList))
+	copy(out, c.modeList)
+	return out
+}
+
+func (c *Core) parseMode(s string) (Mode, bool) {
+	return parseModeIn(s, c.allModes())
+}
+
+func (c *Core) lazyModeOf(m Mode) *lazyMode {
+	c.syncPluginModes()
+	c.modesMu.Lock()
+	l := c.modes[m]
+	c.modesMu.Unlock()
+	return l
+}
+
+func (c *Core) pluginManifest(m Mode) (plugin.Manifest, bool) {
+	c.modesMu.Lock()
+	pm, ok := c.pluginModes[m]
+	c.modesMu.Unlock()
+	if ok {
+		return pm, true
+	}
+	c.syncPluginModes()
+	c.modesMu.Lock()
+	pm, ok = c.pluginModes[m]
+	c.modesMu.Unlock()
+	return pm, ok
+}
+
+func (c *Core) modeMetaOf(m Mode) ModeInfo {
+	if pm, ok := c.pluginManifest(m); ok {
+		return pluginModeInfo(pm)
+	}
+	return modeMeta[m]
+}
+
+func (c *Core) snapshotLazyModes() []*lazyMode {
+	c.modesMu.Lock()
+	out := make([]*lazyMode, 0, len(c.modes))
+	for _, l := range c.modes {
+		out = append(out, l)
+	}
+	c.modesMu.Unlock()
+	return out
+}
+
 // Trim answers Android's onTrimMemory: the modes drop their caches, and the
 // heap goes back to the OS.
 func (c *Core) Trim(level int) {
 	c.profileMu.RLock()
-	for _, l := range c.modes {
+	for _, l := range c.snapshotLazyModes() {
 		if a := l.loaded(); a != nil {
 			a.Trim()
 		}
@@ -322,7 +498,7 @@ func (c *Core) mode(m Mode) (adapter, error) {
 // modeLocked builds m on first use. The caller holds profileMu for as
 // long as the operation can write through the adapter.
 func (c *Core) modeLocked(m Mode) (adapter, error) {
-	l := c.modes[m]
+	l := c.lazyModeOf(m)
 	if l == nil {
 		return nil, errNotFound("未知模式：" + string(m))
 	}
@@ -331,7 +507,7 @@ func (c *Core) modeLocked(m Mode) (adapter, error) {
 
 // resetModes closes all loaded adapters while the caller holds profileMu for writing.
 func (c *Core) resetModes() {
-	for _, l := range c.modes {
+	for _, l := range c.snapshotLazyModes() {
 		l.reset()
 	}
 }
@@ -340,11 +516,22 @@ func (c *Core) resetModes() {
 // one built now if m has a login saved, else nil. After a restart only the
 // mode opened is built, and the others still show their logins.
 func (c *Core) signInMode(m Mode) adapter {
-	if a := c.modes[m].loaded(); a != nil {
+	l := c.lazyModeOf(m)
+	if l == nil {
+		return nil
+	}
+	if a := l.loaded(); a != nil {
 		return a
 	}
 	if m == ModeLive {
 		if !hasLiveCookieFiles(c.env.profileDir) {
+			return nil
+		}
+		a, _ := c.modeLocked(m)
+		return a
+	}
+	if pm, ok := c.pluginManifest(m); ok {
+		if _, err := os.Stat(filepath.Join(c.env.profileDir, pm.SessionFileName())); err != nil {
 			return nil
 		}
 		a, _ := c.modeLocked(m)
