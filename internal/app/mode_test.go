@@ -1009,3 +1009,14 @@ func TestSideModeSwitcherGroupsSideableModes(t *testing.T) {
 		t.Fatalf("expected [人人 | MyTV] side-by-side on one row: rr=%+v tv=%+v", rrBox, tvBox)
 	}
 }
+
+// A group of three shows a +2 badge, so the third mode is not hidden by the
+// one sibling logo a pair shows.
+func TestModeGroupBadgeCountsThirdMember(t *testing.T) {
+	a, tt := allModesApp(t)
+	a.brandMenuOpen = true
+	tt.Frame()
+	if !tt.HasText("+2") {
+		t.Fatalf("video group badge: %q", tt.Texts())
+	}
+}

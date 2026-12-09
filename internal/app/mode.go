@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -1333,14 +1334,21 @@ func modeKeyName(m appMode) string {
 	return (modeLayout{}).modeKeyName(m)
 }
 
-// modeLogoWithBadge renders primary's logo with a small circular sibling badge
-// tucked into its bottom-right corner so dual-source entries are recognizable.
-func modeLogoWithBadge(c *ui.Context, primary, sibling appMode, size, badgeSize float32) {
+// modeLogoWithBadge renders primary's logo with what else the group holds in
+// a small circular badge at its bottom-right corner: the sibling's logo when
+// there is one, or a +N count for a group of three or more, so that the third
+// mode is not left out of the badge.
+func modeLogoWithBadge(c *ui.Context, primary appMode, siblings []appMode, size, badgeSize float32) {
 	ui.Box(c).Size(size, size).Shrink(0).Children(func() {
 		ui.Image(c, modeLogo(primary)).Size(size, size)
 		ui.Box(c).Absolute().Right(-2).Bottom(-2).Size(badgeSize+2, badgeSize+2).Radius((badgeSize + 2) / 2).
 			Background(pal.popover).Center().Children(func() {
-			ui.Image(c, modeLogo(sibling)).Size(badgeSize, badgeSize)
+			if len(siblings) == 1 {
+				ui.Image(c, modeLogo(siblings[0])).Size(badgeSize, badgeSize)
+				return
+			}
+			ui.Text(c, fmt.Sprintf("+%d", len(siblings))).FontSize(badgeSize * 0.62).FontWeight(700).
+				TextColor(pal.strong).SingleLine()
 		})
 	})
 }
@@ -1516,7 +1524,7 @@ func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx int) {
 					Padding(0, 4).Gap(9).Radius(8).AlignItems(ui.Center).FocusRing(false).
 					Label(tl("切换到 " + modeTitle(primary))).Drag(modeDrag{mode: primary})
 				pb.Children(func() {
-					modeLogoWithBadge(c, primary, siblings[0], 28, 14)
+					modeLogoWithBadge(c, primary, siblings, 28, 14)
 					ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, tl(modeTitle(primary))).FontSize(13.5).FontWeight(onOff(groupActive, 700, 600)).
@@ -1819,11 +1827,13 @@ func (a *app) dockItem(c *ui.Context, g modeGroup, groupIdx int) (centerY float3
 	}
 	b.Children(func() {
 		if multi {
-			sib := g.modes[0]
-			if sib == primary {
-				sib = g.modes[1]
+			siblings := make([]appMode, 0, len(g.modes)-1)
+			for _, m := range g.modes {
+				if m != primary {
+					siblings = append(siblings, m)
+				}
 			}
-			modeLogoWithBadge(c, primary, sib, 26, 13)
+			modeLogoWithBadge(c, primary, siblings, 26, 13)
 		} else {
 			ui.Image(c, modeLogo(primary)).Size(26, 26)
 		}
