@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -127,6 +128,7 @@ type Client struct {
 	login             atomic.Pointer[login]
 	cookieSaveMu      sync.Mutex
 	savedCookies      []byte
+	savedProtected    bool
 	webMu             sync.RWMutex
 	web               dy.Web
 	pageMu            sync.RWMutex // held to write by a trip to the LIVE page (liveFeed), to read by API calls through web
@@ -143,7 +145,7 @@ func New() (*Client, error) {
 	c.media = &http.Client{Transport: tr}
 	c.region.Store("US")
 	c.lang.Store("en")
-	if err := c.ReloadCookies(); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission) {
+	if err := c.ReloadCookies(); err != nil && !errors.Is(err, os.ErrNotExist) && (errors.Is(err, ErrCookieStore) || !errors.Is(err, os.ErrPermission)) {
 		return c, err
 	}
 	return c, nil
@@ -197,73 +199,56 @@ func (c *Client) httpClient() *http.Client { return c.http }
 // through TikTok's proxy, with no time limit on a stream's body.
 func (c *Client) MediaClient() *http.Client { return c.media }
 
-func cookieFile() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "TikTok", "cookies.json"), nil
-}
-
-// ReloadCookies reads TikTok/cookies.json into memory.
+// ReloadCookies reads persisted TikTok cookies into memory, migrating legacy
+// plaintext cookies.json to cookies.dpapi when a CookieProtector is active.
 func (c *Client) ReloadCookies() error {
-	path, err := cookieFile()
-	if err != nil {
-		return err
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	var cs []dy.Cookie
-	if err := json.Unmarshal(raw, &cs); err != nil {
-		return err
-	}
-	l := loginFromCookies(cs)
-	c.login.Store(&l)
-	return nil
-}
-
-// SaveCookies updates in-memory credentials immediately and persists cs to
-// TikTok/cookies.json so playback headers see fresh tokens even if disk write fails.
-func (c *Client) SaveCookies(cs []dy.Cookie) error {
-	l := loginFromCookies(cs)
-	b, _ := json.Marshal(cs)
 	c.cookieSaveMu.Lock()
 	defer c.cookieSaveMu.Unlock()
-	c.login.Store(&l)
-	if bytes.Equal(b, c.savedCookies) {
-		return nil
-	}
-	file, err := cookieFile()
+	p := activeCookieProtector()
+	cs, raw, err := loadPersistedCookies(p, true)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(file+".tmp", b, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(file+".tmp", file); err != nil {
-		return err
-	}
-	c.savedCookies = b
+	l := loginFromCookies(cs)
+	c.login.Store(&l)
+	c.savedCookies = raw
+	c.savedProtected = p != nil
 	return nil
 }
 
-// Logout clears saved TikTok cookies and resets the session to anonymous.
+// SaveCookies persists cs (encrypted via CookieProtector when active, e.g.
+// Windows DPAPI) and updates in-memory credentials once persistence succeeds.
+func (c *Client) SaveCookies(cs []dy.Cookie) error {
+	l := loginFromCookies(cs)
+	b, err := json.Marshal(cs)
+	if err != nil {
+		return err
+	}
+	c.cookieSaveMu.Lock()
+	defer c.cookieSaveMu.Unlock()
+	p := activeCookieProtector()
+	if bytes.Equal(b, c.savedCookies) && c.savedProtected == (p != nil) {
+		c.login.Store(&l)
+		return nil
+	}
+	if err := savePersistedCookies(p, b); err != nil {
+		return err
+	}
+	c.login.Store(&l)
+	c.savedCookies = b
+	c.savedProtected = p != nil
+	return nil
+}
+
+// Logout clears saved TikTok cookie files (protected and legacy, plus .tmp)
+// and resets the session to anonymous.
 func (c *Client) Logout() error {
 	c.cookieSaveMu.Lock()
+	defer c.cookieSaveMu.Unlock()
 	c.savedCookies = nil
-	c.cookieSaveMu.Unlock()
+	c.savedProtected = false
 	c.login.Store(&login{})
-	if p, err := cookieFile(); err == nil {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
+	return removeAllCookieFiles()
 }
 
 func (c *Client) cookies() login {
@@ -280,7 +265,9 @@ func (c *Client) SyncCookies() {
 		return
 	}
 	if cs, err := w.Cookies(); err == nil && len(cs) > 0 {
-		_ = c.SaveCookies(cs)
+		if err := c.SaveCookies(cs); err != nil {
+			log.Printf("tiktok: save synced cookies: %v", err)
+		}
 	}
 }
 

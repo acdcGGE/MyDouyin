@@ -393,8 +393,10 @@ func TestYTModeSwitchLazyInitAndPersistence(t *testing.T) {
 		t.Fatalf("expected lazy YT init in Douyin mode, got yt=%v calls=%d", a.yt, initCalls)
 	}
 
-	// Cmd+5 enters MyYouTube mode.
-	tt.Key(ui.Cmd, ui.Key5)
+	// Cmd+3 enters Video Community (MyBili), pressing Cmd+3 again flips to MyYouTube.
+	tt.Key(ui.Cmd, ui.Key3)
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.Key3)
 	waitYTPost(t, a, tt, func() bool {
 		return a.yt != nil && a.yt.home.loaded && len(a.yt.home.items) == 1
 	})

@@ -59,7 +59,7 @@ type updates struct {
 // watchUpdates checks for a newer version now and every updateEvery, when
 // the build can update itself.
 func (a *app) watchUpdates() {
-	if !mygo.Updater.Enabled() {
+	if !mygo.Updater.Enabled() || strings.Contains(appVersion(), "-dev") {
 		return
 	}
 	mygo.Updater.SetHTTPClient(&http.Client{Transport: netproxy.WithReleaseMirror(mygonetproxy.Transport().Clone())})

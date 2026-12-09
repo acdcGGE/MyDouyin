@@ -128,7 +128,7 @@ func newScope(e *env) *PlayScope {
 // Stream exposes source through the loopback media proxy for as long as
 // the session lives, and returns the URL the player opens.
 func (s *PlayScope) Stream(ctx context.Context, source string, opts media.StreamOptions, vod bool) (string, error) {
-	u, release, err := media.ExposeProxy(ctx, source, opts, vod)
+	u, release, err := media.ExposeCoreProxy(ctx, source, opts, vod)
 	if err != nil {
 		return "", err
 	}

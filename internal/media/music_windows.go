@@ -21,6 +21,7 @@ import (
 type Music struct {
 	p       *audio.Player
 	norm    *atomic.Bool // 音量均衡, read by the decoder ahead of the player
+	ended   atomic.Bool
 	release func()
 
 	mu     sync.Mutex
@@ -67,6 +68,33 @@ func OpenMusic(ctx context.Context, source string, opts StreamOptions, start, en
 		p.Seek(start)
 	}
 	m := &Music{p: p, norm: norm, release: release, vol: 1}
+	m.apply()
+	return m, nil
+}
+
+func OpenAudio(ctx context.Context, source string, opts StreamOptions) (*Music, error) {
+	if source == "" {
+		return nil, errors.New("media: empty music address")
+	}
+	ensureMTAAnchor()
+	proxyURL, release, err := localProxy.registerOptions(ctx, source, opts, true)
+	if err != nil {
+		return nil, err
+	}
+	dec, err := openAudioDecoder(proxyURL)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	norm := &atomic.Bool{}
+	norm.Store(opts.LoudnessNorm)
+	proc := NewLoudnessProcessor()
+	proc.Reset(sampleRate, 2, opts.Loudness)
+	p := audio.NewPlayer(&levelledAudio{AudioDecoder: dec, proc: proc, on: norm})
+	p.SetLoop(false)
+	p.SetPreservesPitch(true)
+	m := &Music{p: p, norm: norm, release: release, vol: 1}
+	p.OnEnd(func() { m.ended.Store(true) })
 	m.apply()
 	return m, nil
 }
@@ -145,6 +173,20 @@ func (m *Music) SetLoudnessNorm(on bool) { m.norm.Store(on) }
 func (m *Music) Position() time.Duration { return m.p.Position() }
 func (m *Music) Duration() time.Duration { return m.p.Duration() }
 func (m *Music) Playing() bool           { return m.p.Playing() }
+func (m *Music) Ended() bool             { return m.ended.Load() }
+
+func (m *Music) Seek(at time.Duration) {
+	m.p.Seek(max(0, at))
+	m.ended.Store(false)
+}
+
+func (m *Music) SetSpeed(rate float64) {
+	if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return
+	}
+	m.p.SetPreservesPitch(true)
+	m.p.SetSpeed(rate)
+}
 
 // Err is why the music stopped: mygo/audio's output failing, nil otherwise.
 func (m *Music) Err() error { return audio.Err() }

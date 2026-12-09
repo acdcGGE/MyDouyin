@@ -60,6 +60,7 @@ func (a *app) fqSyncAuthTransition(f *fqApp) {
 	if f == nil || f.authUI.authBusy {
 		return
 	}
+	a.fqProgressSyncAuth(f)
 	st := &f.shelfSync
 	auth := f.authStatus
 	switch {
@@ -172,8 +173,15 @@ func (a *app) fqSyncCloudShelf(manual bool) {
 				return
 			}
 			st.lastSyncAt = fqShelfNow(f)
+			if manual {
+				f.progressSync.dismissed = nil
+				f.progressSync.lastFetchAt = st.lastSyncAt
+			}
 			if len(res.Warnings) > 0 {
 				st.warning = strings.Join(res.Warnings, "；")
+			}
+			if top := f.top(); top != nil && top.kind == fqPageReader && f.reader.bookID != "" {
+				a.fqProgressEvaluateActive(f)
 			}
 			if st.writeGen != writeGen {
 				if st.inFlightWrite > 0 {
@@ -346,7 +354,15 @@ func (a *app) fqShelfSyncBanner(c *ui.Context, f *fqApp, inset float32) {
 			if !st.syncing {
 				onRetry = func() { a.fqSyncCloudShelf(true) }
 			}
-			a.fqErrorBanner(c, "shelf-sync-warn", tl(fmt.Sprintf("云书架部分元数据加载失败：%s", st.warning)), onRetry)
+			warnMsg := fmt.Sprintf("云书架部分元数据加载失败：%s", st.warning)
+			if strings.Contains(st.warning, "read_history:") {
+				if strings.Contains(st.warning, "multidetail:") || strings.Contains(st.warning, "simple/info:") {
+					warnMsg = fmt.Sprintf("云书架及阅读进度部分同步失败：%s", st.warning)
+				} else {
+					warnMsg = fmt.Sprintf("云端阅读进度同步失败：%s", st.warning)
+				}
+			}
+			a.fqErrorBanner(c, "shelf-sync-warn", tl(warnMsg), onRetry)
 		})
 	}
 }

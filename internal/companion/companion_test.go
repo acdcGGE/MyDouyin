@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -216,5 +217,123 @@ func TestAuthedMapsStatusAndUnpairedErrors(t *testing.T) {
 				t.Fatalf("status = %d, want %d (body=%q)", rec.Code, tc.wantStatus, rec.Body.String())
 			}
 		})
+	}
+}
+
+func freeTCPPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	return port
+}
+
+func TestServerPersistsAndRebindsPortAcrossRestarts(t *testing.T) {
+	dir := t.TempDir()
+	wantPort := freeTCPPort(t)
+
+	s1 := NewServer(ServerConfig{StateDir: dir, Name: "书房电脑", Port: wantPort}, Handlers{})
+	if err := s1.Start(); err != nil {
+		t.Fatalf("first Start(%d): %v", wantPort, err)
+	}
+	if s1.Port() != wantPort {
+		s1.Close()
+		t.Fatalf("first Port() = %d, want %d", s1.Port(), wantPort)
+	}
+	s1.Close()
+
+	// Restart with Port: 0 must load and rebind the exact persisted port.
+	s2 := NewServer(ServerConfig{StateDir: dir, Name: "书房电脑"}, Handlers{})
+	if err := s2.Start(); err != nil {
+		t.Fatalf("second Start(): %v", err)
+	}
+	defer s2.Close()
+	if s2.Port() != wantPort {
+		t.Fatalf("restarted Port() = %d, want %d", s2.Port(), wantPort)
+	}
+}
+
+func TestServerDefaultPortAndOccupiedFallback(t *testing.T) {
+	// Occupy a known port and seed companion.json with it.
+	occupy, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	occupiedPort := occupy.Addr().(*net.TCPAddr).Port
+	t.Cleanup(func() { occupy.Close() })
+
+	dir := t.TempDir()
+	raw, err := json.Marshal(serverState{PeerID: "peer1", Port: occupiedPort, Devices: map[string]Device{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "companion.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s1 := NewServer(ServerConfig{StateDir: dir, Name: "书房电脑"}, Handlers{})
+	if err := s1.Start(); err != nil {
+		t.Fatalf("Start with occupied preferred port: %v", err)
+	}
+	if s1.Port() <= 0 || s1.Port() == occupiedPort {
+		s1.Close()
+		t.Fatalf("fallback Port() = %d, want non-zero port different from occupied %d", s1.Port(), occupiedPort)
+	}
+	s1.Close()
+
+	// Fallback must NOT overwrite the saved preferred port in companion.json.
+	b, err := os.ReadFile(filepath.Join(dir, "companion.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st serverState
+	if err := json.Unmarshal(b, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Port != occupiedPort {
+		t.Fatalf("persisted port = %d after fallback, want preserved %d", st.Port, occupiedPort)
+	}
+
+	// Once the preferred port frees up, restarting rebinds it.
+	occupy.Close()
+	s2 := NewServer(ServerConfig{StateDir: dir, Name: "书房电脑"}, Handlers{})
+	if err := s2.Start(); err != nil {
+		t.Fatalf("Start after port freed: %v", err)
+	}
+	defer s2.Close()
+	if s2.Port() != occupiedPort {
+		t.Fatalf("rebound Port() = %d, want %d", s2.Port(), occupiedPort)
+	}
+}
+
+func TestServerBindsDefaultPortWhenFree(t *testing.T) {
+	probe, err := net.Listen("tcp", ":"+strconv.Itoa(DefaultPort))
+	if err != nil {
+		t.Skipf("DefaultPort %d is busy on this host: %v", DefaultPort, err)
+	}
+	probe.Close()
+
+	dir := t.TempDir()
+	s1 := NewServer(ServerConfig{StateDir: dir, Name: "书房电脑"}, Handlers{})
+	if err := s1.Start(); err != nil {
+		t.Fatalf("Start(): %v", err)
+	}
+	if s1.Port() != DefaultPort {
+		s1.Close()
+		t.Fatalf("Port() = %d, want DefaultPort %d", s1.Port(), DefaultPort)
+	}
+	s1.Close()
+
+	// Verify DefaultPort was persisted and is rebound on restart.
+	s2 := NewServer(ServerConfig{StateDir: dir, Name: "书房电脑"}, Handlers{})
+	if err := s2.Start(); err != nil {
+		t.Fatalf("restart Start(): %v", err)
+	}
+	defer s2.Close()
+	if s2.Port() != DefaultPort {
+		t.Fatalf("restarted Port() = %d, want DefaultPort %d", s2.Port(), DefaultPort)
 	}
 }

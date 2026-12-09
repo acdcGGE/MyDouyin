@@ -1,5 +1,145 @@
 # PROGRESS
 
+## 抖音 / TikTok / 本地短视频长作品简介「展开 / 收起」可滚动阅读修复（2026-12-09，#424）
+
+- **做了什么**：
+  - **长作品简介按截断检测展示「展开 / 收起」与滚轮隔离（#424）**：核对确认抖音与 TikTok 上游接口返回的 `Video.Desc` 原本就是完整无截断文案，此前仅因 `descText`、`ui.go` 与 `dy_local.go` 写死 `MaxLines(2)` 且无展开入口导致超过两行的正文无法阅读。现统一通过 `captionDesc` 与 `descTextAt` 检测段落 `.Truncated()`（短简介不显示按钮）；超两行时显示「展开」，点击后在半透明深色底衬内展开为最高不超过舞台高度 `42%`（上限 `280 DIP`）的可滚动完整富文本（保留全部 `#话题`、`@某人` 点击与文本框选复制），展开期间固定底栏浮层不自动渐隐、指针位于展开框内滚动滚轮仅滚动简介而不误切下一条视频，底部常驻「收起」且切视频时自动折叠。
+- **已知局限**：
+  - 展开态滚轮隔离按指针位于展开简介浮层矩形内生效；在浮层外上方画面区域滚动滚轮仍保持正常的上下切视频体验。
+
+## 第十波新提 Issue 修复与体验对齐：MyBili 网页/Cookie 登录、番茄云进度与自动阅读提速、抖音验证风暴/macOS 直播秒开、红果桌面「相关作品」（2026-12-09，#418 #419 #420 #421 #422 #423）
+
+- **做了什么**：
+  - **MyBili Cookie 导入与内置网页登录（#418，`c69a372`）**：`internal/bili` 新增 `ImportCookie`（兼容 HTTP `Cookie` 请求头、Cookie-Editor JSON 数组/对象、Netscape `cookies.txt` 与换行键值对），经 `/x/web-interface/nav` 校验通过后无损写入多账号库（失败不污染现有账号）；`biliLoginDialog` 升级为「扫码登录 / 网页登录 / Cookie 登录」三标签（同时支持首次登录与 `+ 添加账号`），网页登录加载静音独立 `mygo.WebView` 自动提取 `.bilibili.com` Cookie 与 `ac_time_value`。
+  - **番茄小说跨端云进度自动推进与防旧章回写（#422，`a8def6e`）**：`AutoSyncCloudProgress` 默认开启（保留显式关闭持久化），`Store.MergeCloudProgress` 在云端进度更新时直接推进书架卡片与续读定位的 `LastItemID`/`LastOrder`/`LastTitle`/`LastReadAt`（本地更新时保留本地）；`read_history` 切换为 `full_field=true`、拉取上限扩至 4 页（200 本），补充提取 `book_shelf_info` 与 `multidetail` 上的阅读进度字段并联动缓存目录补齐章号；修复打开未推进的旧保存章节时刷写 `LocalReadAt` 与退出时反向上传旧进度覆盖手机端进度的陷阱，手动「同步」显式展示 `read_history` 异常。
+  - **番茄小说自动阅读提速至 `2000 字/分`（#420，`a8def6e`）**：上限从 `300` 提至 `2000 字/分`，翻页最短停留阈值降至 `0.35s`（高速档 `50ms` 轮询），新增 `10/25/50/100` 自适应分段步进与「慢 100 / 中 200 / 快 450 / 极速 900」四档预设。
+  - **Windows 抖音搜索/评论验证死循环修复与 macOS 推荐直播秒开（#421、#419，`9d461bd`）**：为 `page`、`sheet`、`thread` 增加 `verifying`/`verifyHold` 门控并拦截 `ui.List` 空网格在 `p.msg != ""` 时每帧重调 `a.more(p)` 的 150ms 请求风暴，按目标去重 `verifyFor` 队列；`passVerification` 改为解析探测响应 JSON（剔除 HTTP 200 下 `status_code != 0`、`verify_data`、`search_nil_type=verify`、`X-Vc-Bdturing-Parameters` 等假通过载荷），并将无真实鼠标移动时的单次预热合成移动扩展至全平台 WebView；推荐流已携带新鲜直播流地址的卡片标记 `liveFreshAt` 直接起播（失败再回退 `LiveRoom`），macOS `live_darwin.go` 启用 `fragStartBack = 2000` 复用 CDN GOP 突发缓存（实测 `AVPlayer` `WaitReady` 从 `1.55s–2.10s` 降至 `291ms–376ms`，0 卡顿）。
+  - **红果桌面端「相关作品」与播放页「简介」内嵌「原著 → 改编作品」清单（#423，`355d7d7` + follow-up）**：将 TV 端 `#399` 的同系列多季、原著定位与同原著/同名改编聚合下沉为 `internal/hg/related.go` 的共享 `hg.ResolveRelated`（删除 `mode_hongguo.go` 256 行重复逻辑）；桌面端红果详情页新增「相关作品」区块，播放页与「刷剧」侧栏抽屉保持清爽四标签（`选集 / 简介 / 评论 / 弹幕`）并将番茄原著卡片（支持一键跳 `MyFanqie` 阅读）、含「正在观看」标记在内的完整改编清单（标注「真人短剧 / 漫剧」、集数、演员与热度，点击直接切剧播放并同步 `刷剧` 队列）及「同类型漫剧推荐」直接内嵌在「简介」底部，离线/超时静默降级不报错。
+- **已知局限**：
+  - **#422 超长历史未在书架且滑出前 200 条边界**：若某本书既不在云书架内、又在手机阅读历史中排在 200 本之后，首次同步不会扫到该书进度；常规在架或近期阅读的 200 本内书籍均已覆盖，仍需真实双端番茄账号联调核对 `full_field=true` 字段表现。
+  - **#421 / #418 Windows 真机 WebView2 交互边界**：`verifyProbePassed` 与 `biliLoginDialog` 内置 WebView 登录已通过跨平台 `go vet` 与单测，尚未在 Windows 11 真机上实走一次字节跳动滑块验证码与 B 站国际版账号网页登录。
+  - **#423 上游未挂 `RelatedNovel` 的异名改编边界**：与 TV `#399` 一致，若两部同源改编剧在红果上游均未返回 `RelatedNovel` 字段且剧名核心词完全不同，服务端搜索无法自动归并进同一原著清单。
+
+## 第九波第二批体验与安全增强：手机沉浸式状态栏播放、TV 设置分类/平台显隐与 Windows TikTok DPAPI 加密的已知局限（2026-12-09，#407 #414 #404）
+
+- **做了什么**：
+  - **Android 手机端（`!isTv`）沉浸式可见状态栏全屏播放（#407，`5f2cf4e`）**：`MainActivity` 仅在 `!isTv` 分支开启 `WindowCompat.setDecorFitsSystemWindows(window, false)`、透明系统栏、刘海屏 `LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES` 与浅色状态栏图标，保持状态栏常显；移除 `TouchShortFeed` 与 `TouchLongPlayer` 视频舞台容器上的 `safeDrawingPadding()`，新增 `touchShortVideoScale` 在 `9:16..9:21` 竖屏手机上对竖屏短剧启用 `RESIZE_MODE_ZOOM` 消除顶部黑带与左右黑边（横屏片源与平板维持 `FIT`），并为清屏态顶部状态栏补齐轻薄渐变衬底与弹幕/音频/阅读页安全区内边距。
+  - **Android TV 设置页四栏分类与平台显隐管理（#414，`e95cb57`）**：`internal/core/settings.go` 与 `TvSettings` 向后兼容新增 `hiddenModes`、`newModesDisabled`、`knownModes`（至少保留 1 个启用平台，隐藏当前或默认平台时自动平滑回退首可见平台，开启「新增平台默认隐藏」后未来新版本出现的新平台自动归入隐藏）；`ModeGroups`、`ModePickerOverlay` 与 `Rail` 按可见平台自动折叠多模式组或隐藏整组；`SettingsPane` 整理为「通用与播放 / 弹幕与字幕 / 平台管理 / 平台与账号」四标签，隐藏某平台时同步隐藏其专属设置与账号项。
+  - **Windows MyTikTok 零 CGO DPAPI 会话加密与平滑迁移（#404，`2bad6d6`）**：`internal/tiktok` 基于 `golang.org/x/sys/windows` 实现绑定当前 Windows 用户的 `CryptProtectData`/`CryptUnprotectData`（带独立熵值，解密后擦除明文缓冲），落盘前在内存完成加密并原子写入 `TikTok/cookies.dpapi`（临时与正式文件均无明文）；启动时自动校验迁移旧版 `cookies.json` 并在读回解密比对一致后清理旧明文文件（失败保留原文件下次重试，加解密或落盘异常显式报错且绝不静默回退明文）；退出登录同步清理磁盘四文件与 WebView `tiktok.com` 全站 Cookie；`companionExport` 改为内存解密导出至端到端加密的伴侣同步载荷。
+- **已知局限**：
+  - **#407 极细长带鱼屏手机边缘裁切与真机目视边界**：`9:16` 短剧在 `9:20` 等细长竖屏手机上采用等比 `ZOOM` 铺满宽与高，左右边缘各有约 `5%–10%` 画面自然出界（与红果原生 App 一致，宽画幅视频仍保持完整 `FIT`）；尚未在多品牌异形挖孔屏 Android 手机真机上逐台截图核验。
+  - **#414 全局聚合搜索范围边界**：隐藏平台当前收起 TV 端模式切换器、侧栏同组切换、默认启动项及设置/账号项，尚未在 `internal/core` 全源聚合搜索（`在所有来源中搜索`）服务端强制剔除已隐藏模式。
+  - **#404 保护边界与其他模式范围**：Windows DPAPI 保护范围为配置文件或备份目录被复制到其他设备/用户时的静态凭据隔离，同 Windows 登录用户权限下的本地进程仍属同一信任域；本次按 `#404` 仅覆盖 `MyTikTok`（macOS/Linux 维持 `0600` 文件存储，`Douyin`/`huya`/`douyu` 暂未切换 DPAPI）。
+
+## 第九波第一批高频修复：红果清屏弹幕、喜马拉雅历史、弱网播放、Windows 三键热区、TV 自更新与伴侣固定端口的已知局限（2026-12-09，#405 #413 #408 #412 #410 #417）
+
+- **做了什么**：
+  - **红果清屏保留「弹」按钮对弹幕的独立控制（#405，`2f61938`）**：解除 `hg_player.go` 与小窗 `ui.go` 中红果弹幕层对 `!a.clear` 的硬绑定；清屏仅负责隐藏左上角剧名并在自动切集时保持底栏静默，弹幕显隐交由「弹」开关单独决定。
+  - **喜马拉雅云端历史切至 `nyx` 同步库并补齐左栏「我的 / 历史」（#413，`7695055`）**：`Client.History` 改为分页读取官方多端共用的 `/nyx/v1/history/query/android`（兼容 `type` `1`/`9`、过滤 `deleteTime > 0` 并按专辑保留最新记录，仅在异常时回退 `/fmobile-playhistory`），同时将左栏导航更新为直观的「我的」与独立「历史」入口。
+  - **弱网（50–150 KB/s）防重开死循环与 B 站超时自动降档（#408，`6a5bcb2`）**：`internal/media` 本地代理追踪上游实时字节推进并将 `mp4Split.fetchBlock` 的 15 秒固定总超时改为有字节推进即续期的空闲超时且逐块即时刷出；`streamPlayer` 在底层仍有字节流入时抑制 10 秒无画面重开（上限 60 秒，0 字节死流维持 10 秒重开）；MyBili 会话级保持用户手动所选清晰度，并在高码率 DASH 索引拉取超时后自动跳过同档编码、向下降一档重试。
+  - **Windows 标题栏三键命中框收紧与右上角缩放边透传（#412，mygo `faca4c9a`）**：`mygo` 的 `internal/windows/titlebar.go` 将三键命中区收紧至 `36×28 DIP` 视觉圆角胶囊，非最大化可缩放窗口在顶边与关闭键外侧右边缘返回 `HTTOP`/`HTTOPRIGHT`/`HTRIGHT` 并转发非客户区按下事件至主窗口，胶囊外空白返回 `HTTRANSPARENT`，最大化状态下保留屏幕顶/右边缘贴边命中，已推送并接入 `go.mod`（`v0.11.2-0.20261209033438-faca4c9a7a4f`）。
+  - **Android TV 自更新改走 `PackageInstaller.Session` 与包预检（#410，`8ad2bd7`）**：`ApkInstall` 先经 `getPackageArchiveInfo` 校验包名与归档完整性，再由本进程将已校验 APK 流式写入系统 `PackageInstaller.Session`（`openWrite` + `fsync` + `commit` + `ApkInstallReceiver` 拉起确认页），避免切后台后 `FileProvider` 进程被回收或 `cacheDir` 清理导致「解析安装包异常」；`ACTION_VIEW` 兜底路径同步补齐 API < 24 下 `dataDir` 可执行权限遍历。
+  - **桌面客厅伴侣固定默认 TCP 端口 `43220` 持久化（#417，`e3277ab`）**：`companion.Server` 默认优先绑定 `companion.json` 已保存端口或 `DefaultPort`（`43220`）并落盘（端口冲突时回退临时端口且不覆盖原配置），同时支持 `MYDOUYIN_COMPANION_PORT` 环境变量覆盖，配合 `v0.2.99` TV 端「手动输入地址」即可跨网单 TCP 端口稳定转发。
+- **已知局限**：
+  - **#412 Windows 真机拖拽手感待复核**：`faca4c9a` 已接入 `go.mod` 并通过双架构交叉编译与 16 项多 DPI 命中几何单测，待在 Windows 11 真机上复核右上角拖拽缩放与 Snap Layout 悬停手感。
+  - **#408 极弱网与跨国 CDN 物理带宽上限**：当真实带宽低于当前平台最低档视频码率（如 360P/540P 仍高于 50 KB/s）时，首帧虽不再被 10 秒死循环掐断，播放中途仍需正常等待缓冲；B 站手动清晰度当前为会话级记忆，重启应用恢复默认策略。
+  - **#410 / #413 真机联调边界**：`PackageInstaller.Session` 安装确认弹窗与异常状态回调已在 JVM 单测与双变体（标准版 + API 22）编译验证，尚未在 32 位 `armeabi-v7a` 物理电视盒上实装走查；喜马拉雅 `nyx` 历史分页未在超长历史账号上压测多页翻页。
+
+## 第八波红果漫剧详情页推荐与「上新」日历类型筛选的已知局限（2026-12-09，#401 #402）
+
+- **做了什么**：
+  - **红果漫剧详情页「相关推荐」优先显示漫剧（#401，`4ba7b24`）**：实测确认红果漫剧 `GetSeries` 返回 `ContentType = 1004`（`motion_comic`，而 `Category` 为题材名），且漫剧调 `SeriesRecommend` 时上游仅返回 `ContentType = 1` 的通用真人剧列表，同时 `hgSwitchSeason` 切季重建 `p.series` 会丢弃原季 `ContentType`。现于 `hgPage` 与 `hgDetailCacheEntry` 持久化 `isComic` 与 `recFallback`、切季保留 `ContentType` 与漫剧身份，并按「`SeriesRecommend` 中的漫剧 → 本地已缓存的发现『漫剧』列表 → 实时拉取 `Discover("漫剧")` → 按题材关键词 `Search(..., hg.SearchComic)`」依次补充漫剧推荐、异步 `GetSeriesBatch` 补齐封面热度、剔除当前剧及同系列全部季；仅当所有漫剧来源均无结果而回退通用推荐时，将底部标题标为「更多好剧」（`More Dramas`）。
+  - **红果「上新」日历按全部 / 真人剧 / 漫剧筛选（#402，`ab789fd`）**：实测确认上游 `NewReleases`（`/reading/user/subscribe/list/`）不支持服务端类型参数且漫剧 `categories` 不含「漫剧」字样，但原始 JSON 已携带精确类型（已上线剧集为 `subscribe_data.content_type`，未上线预告为 `detail_schema` 中的 `video_content_type`，`1` 为真人短剧、`1004` 为漫剧）。现于 `internal/hg` 在同一次 `NewReleases` 响应中零额外请求提取并回填 `Series.ContentType`（缺失时由 `GetSeriesBatch` 异步补全并缓存），在「上新」日期栏正下方新增「全部（默认）/ 真人剧 / 漫剧」筛选胶囊：切换日期严格保留筛选选中态，过滤结果不足 12 部且有下一页时自动续拉（上限 8 页，避免第 1 页全为真人剧时点「漫剧」首屏空白），无匹配条目时展示对应类型的空状态文案。
+- **已知局限**：
+  - **#401 无显式标记漫剧与候选多样性边界**：若用户从非漫剧入口打开一部既无 `ContentType = 1004` 又无漫剧关键词标签的漫剧，前端无法仅凭上游响应识别其漫剧身份，会展示原始 `SeriesRecommend`；因平台无专属「相似漫剧」接口，补充顺序优先复用本地「发现 → 漫剧」缓存，不同漫剧详情页可能共享部分热门漫剧候选（已排除当前剧与同系列各季）。
+  - **#402 未来预告新类型编码与自动补拉上限边界**：未来预告日期中出现的非 `1004` 新编码（实测见 `video_content_type = 1002` 虚拍短剧与 `1007`）当前归入「真人剧」组，若后续上游将新编码划归漫剧体系需在 `hgClassifyNewSeries` 补充常量；单日期自动续拉安全上限为 8 页，极端情况下前 8 页全为另一类型时需继续向下滚动触发按需翻页。
+
+## 第七波红果片尾尾音、发现热度/TV 相关作品与 MyBili 快捷键/播放列表的已知局限（2026-12-08，#398 #400 #399 #395 #397）
+
+- **做了什么**：
+  - **红果短剧片尾对白完整排空（#398，`db20ab1`）**：移除 `hgPlayer.ended` 提前 `300ms` 判完捷径并改走 `Live.Ended()` 统一真相源（距末尾 `500ms` 内位置静止满 `1.5s` 才触发死锁兜底，片尾 2s 轮询提至 `100ms`）；修复 Windows `splitAudio` 在视频末帧静止 `200ms` 后误调 `s.p.Pause()` 掐断尾音、`mp4Sound`/`splitDecoder` `250ms` 窄 EOF 容差误触发 `restoreNative`、以及 `AudioDecoder.Read` 在 `mfStreamFlagEOS` 同帧丢弃尾包的问题。
+  - **红果桌面「发现」封面热度与 TV「相关作品」（#400、#399，`9f4a0cd`）**：因发现页上游原始 JSON 不含 `hot_score`，`hgLoadDiscover` 首屏直出卡片后按 10 部一批经 `GetSeriesBatch` 异步补齐热度与集数/分类并回写缓存，封面统一为左下集数/状态 + 右下热度（无热度留空）；TV 端 `hongguoMode.Detail` 在 4s 预算内并发聚合「同系列多季 → 同原著/同名不同版（带主演与热度）→ 相关推荐」，并在 TV 红果播放页操作坞与侧边抽屉（`选集 / 相关作品 / 评论`）及详情页支持一键切剧播放。
+  - **MyBili 网页快捷键同步/改键与稍后再看/收藏夹播放列表（#395、#397，`74b8ccf`）**：`scopeBili` 补齐 13 项快捷键（`F` 全屏、`Shift+T` 宽屏、`Q` 点赞、`Shift+Q` 三连、`C` 投币、`E` 收藏、`B` 弹幕、`Shift+M` 静音、`L` 稍后再看、`G` 关注、`P/PageUp` 与 `N/PageDown` 上下条、`Cmd+[`/`Alt+Left`/`Backspace` 返回上一页）并接入「设置 → 快捷键」持久化改绑；稍后再看与收藏夹新增 `biliPlaylist`（支持顺序 / 倒序 / 确定性 PCG 随机洗牌、顶栏一键起播或单卡直开自动挂队列、侧栏播放列表面板、底栏上下条切换、分页续拉与多 P 播完自动连播）。
+- **已知局限**：
+  - **#398 Windows 真机听感与其余播放器边界**：`split_ending_windows_test.go` 已通过 Windows 双架构交叉编译，但 `msi` 离线尚未在 Windows 真机跑 WASAPI + Media Foundation 真片 `1.5x` 听感复核；本次仅调整 `hg_player.go`，`bili_player.go`/`rr_player.go`/`tv_player.go` 暂维持原有结束判定。
+  - **#400 / #399 上游字段与真机焦点边界**：发现页热度依赖二次批量查询，弱网或限流时右下角自然留空；若同本小说的不同改编短剧启用了完全不同的剧名且上游未挂载 `RelatedNovel`，不会自动归入「同原著不同版」；TV 侧边抽屉标签切换焦点尚未在物理电视上目视走查。
+  - **#395 / #397 默认避让键位与快照边界**：因 `W`（全局保留上下切换）、`D`（通用快进）、`T`（分屏）、`M`（切模式）已被全局/通用层占用，B 站投币/弹幕/宽屏/静音默认采用 `C` / `B` / `Shift+T` / `Shift+M`（可在设置中按需交换，`W` 除外）；播放器已挂载的「稍后再看」列表为进入时快照，移除条目后重进列表即可同步。
+
+## Android TV 番茄小说账号登录、客厅伴侣同步与云端书架闭环的已知局限（2026-12-08，#394）
+
+- **做了什么**：
+  - **TV 端账号入口与网页登录**：解除 `SettingsPane` 对 `Mode.FANQIE` 的排除，在侧边栏（`Rail.kt`）补齐当前模式账号入口、在番茄空书架补齐未登录引导按钮；`WebLoginSite` 新增 `FANQIE`（登录页 `https://fanqienovel.com/main/writer/login`，Cookie 域 `https://fanqienovel.com/`）；纯遥控器电视端（`isTv == true`）点击无原生扫码接口的模式（番茄小说、TikTok）直接弹出手机扫码辅助登录弹窗（指引手机导入 Cookie、桌面伴侣一键同步或外接鼠标网页登录），并在收到 `auth.updated` 后自动关闭并刷新；伴侣配对与同步完成后同步刷新 `auth`、模式状态与全部频道缓存。
+  - **手机扫码助手（`/remote`）**：补齐番茄小说 Cookie 导入下拉项、搜索标签，以及 `fanqienovel.com/page/<bookID>` 链接直达识别。
+  - **Go Core 番茄认证持久化与云端书架/进度闭环**：新增 `fq.FileSecretStore`（`0600` 原子写入，退出登录自动清理文件），接入 `fanqieMode` 与 `sessionFiles[ModeFanqie]`；实现 `Info`、`Auth`、`ImportAuth`、`Logout`，导入后校验会话并自动同步云端书架与阅读进度，访问书架频道带 60s 冷却自动拉云端书架，保存阅读进度时异步上报云端。
+  - **桌面客厅伴侣导出与 TV 无损合并导入**：桌面端 `companionExport` 纳入 `Douyin/fanqie/fanqie-shelf.json` 并从钥匙串（单测走注入钩子，不触发系统弹窗）导出 `Douyin/fanqie/fanqie-session.json`；TV 端 `importFiles` 对 `fanqie-session.json` 按 `0600` 原子落盘、对 `fanqie-shelf.json` 走 `fq.Store.ImportJSON` 时间戳无损合并。
+- **验证到哪一步**：
+  - `gofmt -l` 全部变更 Go 文件输出为空；`go vet . ./internal/...`、`GOOS=windows GOARCH=amd64 go vet`、`GOOS=windows GOARCH=arm64 go vet` 全绿；`go test -short . ./internal/...` 全包通过（含新增 `TestFileSecretStore`、`TestFanqieAuthImportCloudShelfProgressAndRemote`、`TestCompanionSyncFanqieSessionAndLosslessShelfMerge`、`TestCompanionExportIncludesFanqieSessionAndShelf`）。
+  - Android TV `./gradlew compileDebugKotlin testDebugUnitTest --no-daemon`（116/116 通过，含新增 `WebLoginSite.FANQIE` 与 `PhoneRemoteTest` 用例，并同步修正基线 10 模式下的 `ModePickerTest` 末尾枚举断言）与 `-Papi22=true compileDebugKotlin --no-daemon` 双包全绿，随后已彻底清理 Gradle/Kotlin/adb 守护进程。
+- **已知局限**：
+  - **真实已登录番茄账号端到端未实测**：云端书架拉取、云端阅读进度合并与异步上报仅通过本地 mock 服务验证，尚需真实已登录番茄账号走通一次实机联调。
+  - **纯遥控器 TV 端无官方原生扫码接口**：番茄小说未开放 TV 扫码登录协议，纯电视遥控场景依赖手机扫码助手导入 Cookie、桌面伴侣一键同步或外接鼠标使用内置网页登录。
+  - **真机/模拟器 UI 与遥控器焦点未目视走查**：本次未重编 `libmydouyin_core.so` 安装到 Android TV 模拟器或真机上做端到端视觉与焦点验证。
+
+## 第六波全平台功能增强与稳定性修复的已知局限（2026-12-08，#385 #369 #379 #383 #386 #388 #384 #387 #389 #390 #391 #392 #393）
+
+- **做了什么**：
+  - **TV 模式切换双行网格与纯 Spider 源搜索诊断（#385、#369，`db1738d`）**：`ModePickerOverlay` 改为每行最多 5 张的居中双行网格（首帧全量组合）+ 3 帧焦点重试；TV 端无安卓源引擎/未配对伴侣搜索纯 `type: 3` Spider 订阅时返回精准 `need_companion` 引导。
+  - **MyTV 内置播放器 MKV 多音轨与内嵌文本字幕（#379，`60ae316`）**：解析 EBML 音轨/字幕元数据并在分片重封装同一趟扫描中实时提取 `UTF-8`/`ASS`/`SSA`/`WEBVTT`（含 zlib 解压与 ASS 绘图/样式清理），底栏新增「音轨」无缝切轨续播菜单与「字幕」内嵌轨选项。
+  - **Windows 弹窗避让三键、MyLive `300%` 音量与番茄自动阅读（#383、#386、#388，`5092307`）**：`hubOverlay` 与 `settingsDialog` 接入 `dialogSafeSize` 避让 Windows 右上角原生三键热区；MyLive 关闭无元数据直播默认 `-6 dB` 压限并将单元格音量放开至 `0%–300%`（含 `100%` 一键重置）；番茄阅读页新增 `50–300 字/分` 滚动/翻页双模式自动阅读。
+  - **Windows ARM64 原生构建与桌面 CLI 支持（#384 `abed72e`、#387 `f2d436c`、`7d5a1d2`）**：默认发版矩阵加入 `windows/arm64`（过滤非 `windows-amd64` 裸 `MyDouyin.exe` 防发布冲突）、官网与 `install.ps1` 自动识别 ARM64、TVBox 引擎支持 Prism x64 Java 回退；桌面端支持全十模式 CLI 唤起与单实例转发（`mydouyin hg <剧名>` 自动搜索开播，以及不抢焦点的 `toggle`/`pause`/`next`/`prev`/`mute` 后台控播）。
+  - **番茄云端阅读进度同步、MyBili 多账号借用大会员高清流、抖音双击空格点赞与加载加速、Windows 原生回退防卡死（#389 `812fe57`、#390 `fcb5d8e`、#391+#392 `e4d9f35`、#393 `bfcf9ad`）**：番茄书架同步双向拉取/上报 `read_history` 与 `read_progress` 并在阅读页提示跨端新进度；MyBili 无损迁移多账号存储并自动借用大会员账号拉取 4K/高码率流（失败自动回退、清晰度菜单提示借用账号）；抖音支持双击空格点赞爆红心、本地代理 `24 MiB/64 MiB` 分块内存缓存（含 CENC 解密流）、32 连接池与重试、`HEAD` 预热、倒数第二条翻页预取及 Seek `300ms` 缓冲胶囊；Windows `restoreNative` 改为后台异步建流 + `mp4Split` 回退前置停用与 `fetchBlock` 半块断流断点续拉。
+- **已知局限**：
+  - **#379 MKV 轨道边界**：`PGS`/`VOBSUB` 位图字幕与 `DTS`/`TrueHD` 音轨当前安全跳过不渲染，仍需外置播放器；多音轨与内嵌字幕枚举仅覆盖经本地代理转封装的 MKV（原生 MP4/HLS 多音轨暂未接入）；Windows Media Foundation 真机切轨听感待实机复核。
+  - **#383 / #386 / #388 桌面细节边界**：`dialogSafeSize` 本次接入了观看历史/全局搜索与设置弹窗，其余独立小弹窗（如更新、下载弹窗）未改；MyLive 在走原生 HLS（`AVPlayer` / `IMFMediaEngine`）而非软件音频管线的流上，底层硬件播放器音量仍钳位在 `1.0`（但已消除 `-6 dB` 压限）；番茄自动阅读开启期间为支持点击正文空白暂停/继续会暂时关闭正文划词选中，且速度档位保持会话级记忆不跨重启自动滚。
+  - **#384 Windows ARM64 真机未实测**：双架构 NSIS 安装包（PE `0xaa64`）与 `publish-release.sh --dry-run` 已在 Mac 实跑通过，尚未在骁龙 Windows 11 ARM64 物理真机上实测 Media Foundation 硬解、自更新与 Prism 转译 JRE 表现。
+  - **#387 CLI Windows 控制台子系统限制**：Windows GUI 子系统（`-H=windowsgui`）下从 cmd/PowerShell 直接运行 `--help`/`--version` 默认不附着父控制台标准输出；真窗口双进程转发与托盘/老板键唤起待真机走查。
+  - **#389 / #390 线上真账号联调边界**：番茄云端阅读进度读写（书架同步默认拉前 2 页共 100 条近期记录）与 B 站双账号（普通号 + 大会员号）线网真流借用均基于 `httptest.Server` 完整验证，待真实双端账号实机走查；非活跃状态的大会员账号不会在后台轮询刷新 Cookie，过期时自动回退当前活跃账号。
+  - **#391 / #392 / #393 桌面播放边界**：双击空格采用「首击 0 延迟翻转、250ms 内次击还原」方案，极慢速双击可能有百毫秒级瞬时停顿；代理 `24 MiB` 分块缓存仅针对单文件 HTTP Range 点播流（普通 MP4 与 CENC MP4）；`#393` 的 4 项 Windows Media Foundation 真机单测（`split_restore_windows_test.go`）因测试机 `msi` 当前离线（`Tailscale offline`）仅完成双架构交叉编译，待 `msi` 上线后补跑。
+
+## 第五波回归修复：Windows 后台省电与回环直连、TV 短视频单容器舞台与客厅伴侣 5G 发现的已知局限（2026-12-08，#372 #258 #267 #265 #373）
+
+- **做了什么**：
+  - **Windows 最小化/托盘省电停视频解码与还原对齐（#372，mygo `b8242a09`、MyDouyin `ad847db`）**：`mfEngine` 仅在 `unseenGrace`（`2s`）内维持 `100ms` `OnVideoStreamTick`，超过 `2s` 无 `Frame()` 取帧即进入 `dormant` 省电态并退出后台 tick 协程；音画合一单流由 MF 内部继续播声音、还原首帧通过 `SetPlaybackRate(rate*1.001) → SetPlaybackRate(rate)` 解除 MFT 1fps 关键帧丢弃态；音画拆轨纯画面流在 `dormant` 时直接 `enginePause` 并切到 `splitAudio` 音频主时钟推进进度、循环与结束检测，还原窗口时立即将视频引擎 `Seek` 到当前音频位置。
+  - **Windows 系统代理下 MF 回环直连加固与诊断（#258，mygo `b8242a09`、MyDouyin `ad847db`）**：`IMFMediaEngine` 与 `IMFSourceReader` 的回环属性存储同时写入 `MFNETSOURCE_PROXYLOCATORFACTORY`、`MFNETSOURCE_PROXYSETTINGS = MFNET_PROXYSETTING_NONE`、`MFNETSOURCE_PROXYRERUNAUTODETECTION = 1` 与 `MFNETSOURCE_PROXYBYPASSFORLOCAL = 1`，补齐 `QueryInterface` `AddRef` 与代理回调计数；`MF server not found` 日志新增实际交给 MF 的回环 URL、`localProxy` 监听地址及代理定位器回调次数。
+  - **Android TV 短视频单容器舞台与首帧封面生命周期（#267、#265，`ff26920`）**：拆除 `ShortFeedScreen` 横竖双分支（`Row` / `Box`），统一为单 `Box` + `shortStageLayout` 自适应几何（消除 `640×360dp` 等低逻辑宽度屏幕挤压与横竖切条销毁重建 `SurfaceView`）；`ActionDock`、`SideDrawer`、`PlaybackOptionsPanel` 移出 `AnimatedVisibility` 直接渲染在舞台之上、锁定背景焦点并带 3 帧焦点重试；切条/切集瞬间 `prepareSwitch` 立即停掉旧流音画，首帧前铺纯黑底 + `alpha = 1f` 不透明封面，监听 `onRenderedFirstFrame`（带 `>= 150ms` 播放推进兜底）撤除封面并刷新 `requestTransparentRegion` 打孔。
+  - **客厅伴侣 5G 同频发现回退与 TV 手动地址配对（#373，`be4f049`）**：桌面端 mDNS 改为遍历活跃组播网卡逐一监听；`Discover` 在 `350ms` 内未收到广播/组播响应时自动对本机前 2 个掩码 `>= /24` 的私有局域网段单播探测 `:43219`；桌面端「设置 → 客厅伴侣服务」展示本机局域网 `地址 <IP>:<端口>`；TV 端「桌面 / NAS 伴侣」新增「手动输入地址」面板（支持仅填 `IP` 自动单播查端口或填 `IP:端口` 直连）。
+- **验证到哪一步**：
+  - MSI（Win11 `22621`，Intel Arc + RTX 4070 Laptop）实测 1080p60 后台 `GPU Engine(*engtype_VideoDecode*)` 占用从旧版 `13.0%–13.5%` 降至 `0%`；还原后单流 60fps 源出帧 `[45, 60, 61]` fps、拆轨 30fps 源首帧延迟 `17ms` 且出帧 `[30, 30, 30]` fps；回环 HLS 打开触发 `directProxyLocator` 回调 5 次并正常出帧，`mygo/ui/video` 10/10 与 `internal/media` 定向 9/9 单测全绿。
+  - Mac 本机全仓 `go vet`、Windows 交叉编译、`go test -short . ./internal/...`、`internal/companion` 与 `internal/core` `-race` 单测，以及 `tv/android` `:app:compileDebugKotlin` + `testDebugUnitTest`（109 项 JUnit 单测）全绿。
+- **已知局限**：
+  - **#258 Win11 26H2 (`26300`) + Mihomo 现场未直接复现**：MSI 为 `22621`，未在 `26300` 开启 Mihomo 系统代理下端到端复测；若仍触发 `0xc00d0035`，新版 `MF server not found` 日志可直接从回环 URL、监听端口与 `locator_calls` 计数分辨拦截位置。
+  - **#372 拆轨还原首帧 1–2 帧过渡**：`Live.Sync()` 在还原后的第 2 帧触发 `vp.Seek(audioPos)`，叠加约 `17ms` seek 落地，总计约 `33ms` 对齐画面，音频全程不中断。
+  - **#267 / #265 未在海信 VIDAA 投影仪真机与模拟器真流上点按**：本次未重编 `libmydouyin_core.so` 进模拟器跑真流，UI 渲染与 `SurfaceView` 打孔刷新待打包 APK 后在模拟器及海信 VIDAA Android 11 真机复核。
+  - **#373 彻底 AP 客户端隔离限制**：若路由器在 5G 频段连无线客户端之间的单播 UDP/TCP 一并隔离，自动单播回退与手动输入地址仍会被路由器阻断，需关闭路由器 AP 隔离或改走有线/跨频段；自动单播回退不扫 `/16` 宽网段与 Tailscale `100.64.0.0/10`（此类网络用「手动输入地址」填完整 `IP:端口` 直连）。
+
+## MyLive 交互整理与虎牙原生扫码的已知局限（2026-12-08）
+
+- **做了什么**：顶栏只留布局与全局静音，右侧按 `topRightX` 让出主题/置顶/账号/设置，窄窗口布局按钮只留图标；「弹幕」「互动」「分屏」移出顶栏（分屏本在品牌菜单）。每格底栏改成与 B 站直播同款渐变条、鼠标静止 2.5 秒自动隐藏：左侧播放、弹、弹幕设置，右侧线路、适应/铺满、小窗、网页全屏、互动（最右下角，三态：开到本格 / 切到本格 / 收起）。格子画面双击放大（单屏时网页全屏）、滚轮调本格音量、右键菜单；多宫格焦点格描边，「与 #1 主画面互换」不重新缓冲；所有布局都能开本格音量滑块；`1x2/2x1` 不再丢线路按钮。MyLive 接入小窗（滚轮/↑↓ 在有直播的格子间切换）。快捷键 H/Y/J/Space 走通用 `playerKeys`，X 互动、Enter 互动并聚焦输入框、B 本格弹幕、P 小窗、Shift+=/- 调本格音量。账号入口按焦点格平台直达并在登录成功后自动关窗，锁定画质可点去扫码，B 站只读互动栏有「去登录」。左栏点主播优先填空闲格；订阅/分组删除改为二次确认；「返回订阅」与 Esc 清空搜索词。虎牙扫码改为 Go 直接调 `udblgn.huya.com` 的 `getQrId → getQrImg → tryQrLogin`，不再从隐藏 WebView 截二维码。
+- **验证到哪一步**：全仓 `go test -short . ./internal/...` 与 `go vet` 通过（`TestBiliPhase3DynamicMineSpacePGCAndLive` 全量跑时偶发超时一次，单跑 5/5 通过，与本次改动无关）；虎牙接口用真请求拿到 qrId、300×300 PNG 和 `stage 0`，httptest 覆盖「等待 → 确认带 Cookie」「拒绝即过期」。`macbox` 真窗口走查：1x1/2x2 底栏、窄格收起、互动右下角打开、右键菜单、小窗打开/回到主窗口、窄窗口顶栏不重叠、虎牙弹窗直接出码。
+- **已知局限**：
+  - 虎牙扫码确认后的 `stage` 值（按前端 SDK 约定取 2）与 Cookie 下发方式（`Set-Cookie` 或 `domainUrlList`）**没有真扫过**；每次状态变化会写一行 `huya qr: stage N, M cookies` 日志，扫一次即可核对。确认后没拿到 `yyuid/udb_*` 时提示改用网页密码登录或粘贴 Cookie。
+  - 斗鱼仍走隐藏 WebView 截二维码，没改；若斗鱼也出不来码，可照虎牙改成原生接口。
+  - 网页全屏下格子标题栏兼作拖窗区，右上角互动栏展开时 Windows 标题栏三键可能压在互动栏头部，没在 Windows 真机看过。
+  - 「与主画面互换」只在格子标题栏按钮和右键菜单，没做拖拽标题栏互换。
+
+## Android TV 番茄小说（MyFanqie）的已知局限（2026-12-08，#374）
+
+- **做法**：内核新增第九个 TV 模式 `fanqie`（`internal/core/mode_fanqie.go`），直接用桌面的 `internal/fq`，数据放在 `Douyin/fanqie`（和桌面同样的目录结构，但在电视本机）。频道依次是推荐、书架、最近在读、排行；搜索走 `fq.Service.Search`。书的详情页把目录当成唯一一条线路的选集；加入书架走 `Interact` 的 collect。另加两个接口：`GET /api/v1/fanqie/chapter`（不带 item 时从上次读到的那一章、那一段开始）和 `POST /api/v1/fanqie/progress`。进度写进 `fanqie-shelf.json`，同时按桌面 `fqRecordHubProgress` 的格式写进 hub，所以「继续观看 · 七端同步」里会出现这本书；桌面自定义书源的条目（`src:` 开头）在 TV 历史里滤掉。电视端新加 `RemoteState.Reader` 和 `ui/ReaderScreen.kt`：→ ↓ 频道下、OK 单击翻到下一页，← ↑ 频道上翻到上一页；翻过章末进下一章（下一章已预取），翻过章首回到上一章的最后一页；长按 OK 或按菜单键打开字号、上一章/下一章、目录、退出的面板；字号存在电视本机。触屏上点左三分之一往前翻、点右三分之一往后翻、点中间打开面板。
+- **验证到哪一步**：Go 端假站点测试覆盖「读第一章 → 记到第二章第 3 段 → 重新打开从那一段开始、从目录点进去从章首开始、最近在读与继续观看都显示读到第 2 章」；契约夹具加了 `readChapter`、`readProgress`，Kotlin 端解码通过；状态机测试覆盖翻页、长按 OK 开面板、返回键退出。Android TV 12 模拟器（1080p）连真实番茄接口实测：推荐、排行有封面；《国医圣手》662 章目录分组正常；阅读器翻页、调字号、章末自动进下一章、往回翻落到上一章最后一页、退出后详情页显示「继续阅读 第2章」、重启 App 后进度和书架都还在；内核直连真实接口搜「十日终焉」返回 9 本，读第一本第 1 章（共 1496 章）拿到 66 段正文。电视界面上的搜索（九宫格输入）没点过。
+- **已知局限**：
+  - 阅读进度只存在电视本机，不和电脑的书架、进度同步（客厅伴侣没有同步 `fanqie` 目录），也没接番茄云书架。
+  - 付费、锁定章节只显示「需要在番茄小说 App 里购买或登录后才能读」，电视上没有番茄登录。用了番茄私有字体、而内置字表又对不上的章节，会提示「有些字显示不出来」，没有像桌面那样下载字体来渲染。
+  - 按屏幕高度减一行来翻页，页底最后一行可能只露出半截（下一页会从它开始）；没有按行精确分页。
+  - 没在真实电视和触屏平板上走过，也没测过付费书、自定义书源（TV 上只显示内置番茄源的书）。
+  - 详情页的目录一次把全部章节传给电视，几千章的书 JSON 会到几百 KB，没在低端盒子上量过打开速度。
+
+## 第四波桌面播放底层与小窗/下载/隐身体验的已知局限（2026-12-08，#310 #372 #313 #363 #366 #371 #370）
+
+- **Windows 本机回环流 `IStream` Range 读取（#310，mygo `5e105276`）**：`v0.2.96` 提报者日志确认 Windows 11 26300 上系统 Media Foundation 网络源对本机回环 HTTP 流不给 `MFMEDIASOURCE_CAN_SEEK`（`source flags 0x4, seekable none`）。现改为对回环、总长已知且支持 Range 的非清单流由 Go 直接发 Range 请求封装 `IStream` + `MFCreateMFByteStreamOnStream` 喂给引擎（含断流续读与释放即取消请求），HLS/DASH/直播流维持原网络源。MSI（Win11 22621）全量 `ui/video` 测试矩阵通过，**仍需提报者在 Windows 11 26300 真机复测（HLS 与 Source Reader 路径未改）**。
+- **Windows 窗口不可见时后台推进解码帧（#372、#313，mygo `5d176e48`）**：MF 帧服务模式仅在 `OnVideoStreamTick` 时放帧，此前只在窗口重绘 `Frame()` 中调用；MSI 实测窗口隐藏 15s 后恢复，带音轨视频前 4s 掉至 6–9fps（`#313`），音画拆轨的无声视频流（抖音/红果）画面与进度彻底冻在隐藏时刻（`#372`）。现改为播放中且 200ms 无窗口取帧时后台每 100ms 调一次 `OnVideoStreamTick`（不拷贝纹理，暂停/关闭即停），MSI 实测恢复后立即 30fps 且进度与真实时间一致。
+- **macOS 抖音内嵌页后台预热初始鼠标移动（#363，`9f3ec37`）**：吸收贡献者补丁思路，在 macOS 的 `web.page()` 确认安全 SDK 就绪后对尚未见过真实 `isTrusted` `mousemove` 的文档派发一次居中 `mousemove` 并等待 300ms（在 `warm()` 阶段提前消化耗时；用户已移动过真实光标的验证面板绝不补发）。`goja` 行为单测通过，**待真实抖音登录环境复测免闪窗效果**。
+- **自定义下载位置（#366，`722504f`）、小窗滚轮/快捷键与横竖屏固定（#371，`fb32464`）、隐身模式（#370，`bb578c9`、`4af2f4b`）**：「设置 → 通用 → 下载位置」与下载列表支持更改目录/恢复默认并在 WebDAV 备份 `keepLocal` 中隔离本机路径；小窗补齐透明滚轮接收层、常用播放/切集快捷键与「自动 / 竖屏 / 横屏」方向锁定；新增会话级「隐身模式」（抖音/TikTok/红果/B站/小窗控制栏眼睛按钮 + 全局快捷键），鼠标移出窗口 150ms（6px 边缘容差）后全透明 + 鼠标穿透 + 去阴影，移回即恢复。无头 UI 测试与单测全绿，**尚未在双平台多 DPI 真窗口下做人工走查**。
+
 ## 第三波桌面跨平台修复与窗口体验的已知局限（2026-12-08，#363 #300 #329 #350 #362 #345 #310 #347）
 
 - **macOS 视频宿主层遮挡网页鼠标移动（#363、#300，`3821ced`）**：播放视频后 `internal/media/layer_darwin.go` 的全窗宿主 `NSView` 即使隐藏画面仍响应 `hitTest:`，导致 WebKit `WKMouseTrackingObserver` 丢弃全部 `mousemove` / `pointermove`，仅放行点击，触发抖音验证码 `[5014][502]`。现改用 `MyDouyinVideoHostView`（`hitTest:` 返回 `0`），未采用 JS 合成事件。`macbox` 实测播视频后弹验证面板 `isTrusted` `mousemove/pointermove` 从 `0/0` 恢复为 `20/20`，原生控件遮挡区不穿透。**尚未在真实字节验证码上复测**；后台隐藏透明签名页本就收不到真实鼠标移动，不在本次修复范围内。

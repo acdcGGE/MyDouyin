@@ -34,7 +34,11 @@ const (
 	// DiscoveryPort is the UDP port the desktop answers broadcast probes on,
 	// for networks that drop multicast.
 	DiscoveryPort = 43219
-	probeMessage  = "MYDOUYIN-COMPANION?"
+	// DefaultPort is the default TCP port the desktop companion server binds
+	// when no port is configured, so port-forwarding rules stay stable across
+	// restarts (#417).
+	DefaultPort  = 43220
+	probeMessage = "MYDOUYIN-COMPANION?"
 	// Version is the protocol's.
 	Version = "1"
 	// signSkew is how far a request's time may be from the server's.

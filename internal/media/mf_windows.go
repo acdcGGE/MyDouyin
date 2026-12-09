@@ -198,6 +198,7 @@ type Live struct {
 	heldCheck     bool
 	seekPictures  uint64
 	subtitleInput subtitleLocation
+	route         *proxyRoute // loopback proxy route for upstream byte-progress tracking (#408)
 	diagRoute     *proxyRoute // cleared after logging an asynchronous Media Engine failure
 
 	// pins counts the calls on a player under way with mu unlocked
@@ -342,6 +343,18 @@ func openStreamOptions(ctx context.Context, source string, opts StreamOptions, v
 	return openProxiedVideo(ctx, proxyURL, rel, vod, opts)
 }
 
+// BytesProgress returns total upstream bytes received on this stream's
+// loopback proxy route and the timestamp of the last received chunk (#408).
+func (l *Live) BytesProgress() (int64, time.Time) {
+	if l == nil {
+		return 0, time.Time{}
+	}
+	l.mu.Lock()
+	r := l.route
+	l.mu.Unlock()
+	return r.progress()
+}
+
 // Player returns the underlying mygo/ui/video player so ui.Video presents the
 // hardware-decoded D3D11 shared textures directly without CPU pixel copies.
 func (l *Live) Player() *ui.VideoPlayer {
@@ -356,20 +369,32 @@ func (l *Live) Sync() {
 	if !l.lockOpen() {
 		return
 	}
-	pending, needPos := l.hasPending, l.seeking || l.split != nil || l.heldCheck
+	pending, hasSplit := l.hasPending, l.split != nil
+	needPos := l.seeking || hasSplit || l.heldCheck
+	wasParked := hasSplit && l.split.parked
 	vp := l.unlockPinned()
 	defer l.unpin()
 	err := vp.Err()
 	if l.restoreNative(vp, err) {
 		return // the next frame syncs the player it opened
 	}
+	unseen := video.Unseen(vp)
 	ready := pending && (vp.Ready() || vp.Duration() > 0)
 	var (
-		pos      time.Duration
-		pictures uint64
+		pos         time.Duration
+		dur         time.Duration
+		pictures    uint64
+		vpEnded     bool
+		vpBuffering bool
 	)
 	if needPos {
 		pos, pictures = vp.Position(), vp.PictureCount()
+	}
+	if hasSplit {
+		vpEnded, vpBuffering = vp.Ended(), vp.Buffering()
+		if !wasParked || !unseen {
+			dur = vp.Duration()
+		}
 	}
 	now := time.Now()
 
@@ -419,7 +444,17 @@ func (l *Live) Sync() {
 	if l.split != nil {
 		switch l.split.state() {
 		case splitOn:
-			l.split.syncLocked(l, pos)
+			switch {
+			case unseen && !l.paused && !l.seeking && !l.hasPending && l.split.p != nil:
+				l.split.enterParkedLocked(l, now)
+			case !unseen && l.split.parked:
+				target := l.split.exitParkedLocked(l, now, dur)
+				if seekTo < 0 && !l.hasPending && !l.seeking {
+					seekTo = target
+				}
+			default:
+				l.split.syncVideoLocked(l, pos, dur, vpEnded, vpBuffering, now)
+			}
 		case splitOff:
 			// Media Foundation plays the sound, as the proxy now serves it.
 			splitDone, l.split = l.split, nil
@@ -447,13 +482,32 @@ func (l *Live) Position() time.Duration {
 		l.mu.Unlock()
 		return at
 	}
+	if l.split != nil && l.split.parked && l.split.p != nil {
+		pos, ended := l.split.p.Position(), l.split.parkedEnded
+		if !ended {
+			l.mu.Unlock()
+			return pos
+		}
+		vp := l.unlockPinned()
+		defer l.unpin()
+		return max(pos, vp.Duration())
+	}
 	vp := l.unlockPinned()
 	defer l.unpin()
-	return vp.Position()
+	pos := vp.Position()
+	if vp.Ended() {
+		l.mu.Lock()
+		if !l.closed && l.vp == vp && l.split != nil && l.split.drainingTailLocked(l, time.Now()) {
+			pos = max(pos, l.split.p.Position())
+		}
+		l.mu.Unlock()
+	}
+	return pos
 }
 
-// Duration returns the total VOD duration reported by Media Foundation, or 0
-// when unknown or playing a live stream.
+// Duration returns the total VOD duration reported by Media Foundation (or the
+// split audio track when it is longer), or 0 when unknown or playing a live
+// stream.
 func (l *Live) Duration() time.Duration {
 	if !l.lockOpen() {
 		return 0
@@ -462,9 +516,42 @@ func (l *Live) Duration() time.Duration {
 		l.mu.Unlock()
 		return 0
 	}
+	var splitDur time.Duration
+	if l.split != nil && l.split.p != nil {
+		splitDur = l.split.p.Duration()
+	}
 	vp := l.unlockPinned()
 	defer l.unpin()
-	return vp.Duration()
+	return max(vp.Duration(), splitDur)
+}
+
+// Ended reports whether a non-looping VOD stream has finished playback,
+// waiting for split audio to drain its trailing samples after the muted video
+// track reaches its last frame (#398).
+func (l *Live) Ended() bool {
+	if !l.lockOpen() {
+		return false
+	}
+	if !l.vod || l.loop {
+		l.mu.Unlock()
+		return false
+	}
+	if l.split != nil && l.split.parked {
+		ended := l.split.parkedEnded
+		l.mu.Unlock()
+		return ended
+	}
+	vp := l.unlockPinned()
+	defer l.unpin()
+	if !vp.Ended() {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.vp != vp {
+		return false
+	}
+	return l.split == nil || !l.split.drainingTailLocked(l, time.Now())
 }
 
 func (l *Live) Play() {
@@ -472,6 +559,10 @@ func (l *Live) Play() {
 		return
 	}
 	l.paused = false
+	if l.split != nil && l.split.audioEnded && !l.split.parked {
+		l.split.audioEnded = false
+		l.split.tailSince = time.Time{}
+	}
 	muted, speed := l.muted, l.speed
 	vol := l.volumeLocked()
 	vp := l.unlockPinned()
@@ -491,6 +582,9 @@ func (l *Live) Pause() {
 	if l.split != nil {
 		// Here, not in Sync: a window out of sight may build no frame
 		// till the video plays again.
+		l.split.parked = false
+		l.split.parkedEnded = false
+		l.split.wakeUntil = time.Time{}
 		l.split.resumed.pause(time.Now())
 		if l.split.p != nil {
 			l.split.p.Pause()
@@ -543,7 +637,7 @@ func (l *Live) SetVolume(volume float64) {
 	if !l.lockOpen() {
 		return
 	}
-	l.userVol = max(0, min(1, volume))
+	l.userVol = max(0, min(MaxVolumeGain, volume))
 	vol := l.volumeLocked()
 	vp := l.unlockPinned()
 	defer l.unpin()
@@ -575,9 +669,21 @@ func (l *Live) Seek(at time.Duration) {
 		l.mu.Unlock()
 		return
 	}
-	if l.split != nil && l.split.mp4 != nil {
-		l.split.p.Pause()
-		l.split.seek(at, now)
+	if l.split != nil {
+		l.split.audioEnded = false
+		l.split.tailSince = time.Time{}
+		if l.split.p != nil && (l.split.mp4 != nil || l.split.parked) {
+			if l.split.parked {
+				l.split.parkedEnded = false
+				l.split.seek(at, now)
+				if !l.paused {
+					l.split.p.Play()
+				}
+			} else {
+				l.split.p.Pause()
+				l.split.seek(at, now)
+			}
+		}
 	}
 	pending := !ready && dur == 0
 	if pending {
@@ -601,6 +707,10 @@ func (l *Live) Frame() (ui.VideoFrame, error) {
 	if !l.lockOpen() {
 		return ui.VideoFrame{}, io.EOF
 	}
+	if l.vod && l.split != nil && l.split.parked && l.split.parkedEnded && !l.loop {
+		l.mu.Unlock()
+		return ui.VideoFrame{}, io.EOF
+	}
 	vod := l.vod
 	vp := l.unlockPinned()
 	defer l.unpin()
@@ -608,6 +718,12 @@ func (l *Live) Frame() (ui.VideoFrame, error) {
 		return ui.VideoFrame{}, err
 	}
 	if vod && vp.Ended() { // a looping player never ends
+		l.mu.Lock()
+		draining := !l.closed && l.vp == vp && l.split != nil && l.split.drainingTailLocked(l, time.Now())
+		l.mu.Unlock()
+		if draining {
+			return ui.VideoFrame{Duration: time.Second / 30}, nil
+		}
 		return ui.VideoFrame{}, io.EOF
 	}
 	return ui.VideoFrame{Duration: time.Second / 30}, nil
@@ -619,6 +735,15 @@ func (l *Live) SetLoop(loop bool) {
 		return
 	}
 	l.loop = loop
+	if loop && l.split != nil {
+		l.split.audioEnded = false
+		l.split.tailSince = time.Time{}
+		if l.split.parked && l.split.parkedEnded && !l.paused && l.split.p != nil {
+			l.split.parkedEnded = false
+			l.split.seek(0, time.Now())
+			l.split.p.Play()
+		}
+	}
 	vp := l.unlockPinned()
 	defer l.unpin()
 	vp.SetLoop(loop)
@@ -649,14 +774,49 @@ func (l *Live) UntilEnd() time.Duration {
 		l.mu.Unlock()
 		return time.Hour
 	}
+	if l.split != nil && l.split.parked && l.split.p != nil {
+		if l.split.parkedEnded {
+			l.mu.Unlock()
+			return 0
+		}
+		pos := l.split.p.Position()
+		vp := l.unlockPinned()
+		defer l.unpin()
+		dur := vp.Duration()
+		if dur <= 0 {
+			return time.Hour
+		}
+		return max(0, dur-pos)
+	}
 	vp := l.unlockPinned()
 	defer l.unpin()
 	dur := vp.Duration()
+	pos := vp.Position()
+	if vp.Ended() {
+		l.mu.Lock()
+		draining := !l.closed && l.vp == vp && l.split != nil && l.split.drainingTailLocked(l, time.Now())
+		var aRem time.Duration
+		if draining {
+			if adur := l.split.p.Duration(); adur > 0 {
+				aRem = adur - l.split.p.Position()
+			}
+			if aRem <= 0 {
+				aRem = 100 * time.Millisecond
+			}
+		}
+		l.mu.Unlock()
+		if draining {
+			return aRem
+		}
+		return 0
+	}
 	if dur <= 0 {
 		return time.Hour
 	}
-	return max(0, dur-vp.Position())
+	return max(0, dur-pos)
 }
+
+func mfDirectProxyCalls() uint64 { return video.DirectProxyCalls() }
 
 func (l *Live) UsePixels() error { return nil }
 
@@ -744,7 +904,7 @@ func (l *Live) Close() error {
 	l.syncMeterLocked()
 	// Detach under mu so concurrent setup/control calls immediately become no-ops.
 	vp, split, rel := l.vp, l.split, l.release
-	l.vp, l.split, l.release, l.diagRoute = nil, nil, nil, nil
+	l.vp, l.split, l.release, l.route, l.diagRoute = nil, nil, nil, nil, nil
 	// The engine shuts down on the thread of the last call on it: this one,
 	// the UI thread for a player it showed, unless a call is still under way
 	// (unlockPinned). mygo's VideoPlayer has no lock, and the frame after this
@@ -1285,6 +1445,7 @@ type AudioDecoder struct {
 	reader  uintptr
 	at      time.Duration
 	pending []float32
+	eos     bool
 	closed  bool
 }
 
@@ -1349,6 +1510,7 @@ func configureAudioReader(reader uintptr) error {
 
 func (a *AudioDecoder) seekLocked(at time.Duration) error {
 	a.pending = a.pending[:0]
+	a.eos = false
 	pv := propVariant{vt: vtI8, val: max(0, at.Nanoseconds()/100)}
 	hr := mfCall(a.reader, vtSRSetCurrentPosition, uintptr(unsafe.Pointer(&guidNull)), uintptr(unsafe.Pointer(&pv)))
 	if mfFailed(hr) {
@@ -1364,6 +1526,7 @@ func (a *AudioDecoder) SetPosition(frame int64) error {
 		return io.ErrClosedPipe
 	}
 	a.at = time.Duration(float64(max(0, frame)) / sampleRate * float64(time.Second))
+	a.eos = false
 	if a.reader != 0 {
 		return a.seekLocked(a.at)
 	}
@@ -1385,11 +1548,17 @@ func (a *AudioDecoder) Read(samples []float32) (int, error) {
 		a.pending = a.pending[n:]
 		return n, nil
 	}
+	if a.eos {
+		return 0, io.EOF
+	}
 	if err := a.openLocked(); err != nil {
 		return 0, err
 	}
 	defer logStalledRead("audio", a.at)()
 	for {
+		if a.eos {
+			return 0, io.EOF
+		}
 		var streamIdx, flags uint32
 		var ts int64
 		var sample uintptr
@@ -1406,8 +1575,10 @@ func (a *AudioDecoder) Read(samples []float32) (int, error) {
 			return 0, errors.New("media: the audio stream failed to decode")
 		}
 		if flags&mfStreamFlagEOS != 0 {
-			mfRelease(&sample)
-			return 0, io.EOF
+			if sample == 0 {
+				return 0, io.EOF
+			}
+			a.eos = true
 		}
 		if sample == 0 {
 			continue

@@ -8,9 +8,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,9 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -31,6 +31,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -41,10 +42,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.core.ToastLevel
 import dev.margbug.mydouyin.tv.core.WebLoginSite
 import dev.margbug.mydouyin.tv.player.LongPlayerScreen
@@ -153,6 +157,7 @@ private fun ReadyRoot(vm: AppViewModel) {
     if (base == RemoteState.DetailSheet) holder.SaveableStateProvider("detail") { DetailScreen(vm, blocked = remote is RemoteState.Modal) }
     if (base is RemoteState.LongPlayer) LongPlayerScreen(vm, base)
     if (base is RemoteState.ShortFeed) ShortFeedScreen(vm, base)
+    if (base is RemoteState.Reader) ReaderScreen(vm, base)
     if (remote is RemoteState.Modal) {
         when (remote.kind) {
             ModalKind.PHONE_REMOTE -> PhoneRemoteModal(vm)
@@ -167,7 +172,7 @@ private fun ReadyRoot(vm: AppViewModel) {
 private fun BrowseLayout(vm: AppViewModel, railFocus: FocusRequester, contentFocus: FocusRequester, blocked: Boolean) {
     if (!LocalIsTv.current) {
         Row(Modifier.fillMaxSize().safeDrawingPadding()) {
-            Rail(vm, railFocus)
+            Rail(vm, railFocus, contentFocus)
             Box(Modifier.weight(1f).fillMaxSize().padding(start = 8.dp, end = 12.dp, top = 8.dp)) {
                 ContentPane(vm)
             }
@@ -191,7 +196,7 @@ private fun BrowseLayout(vm: AppViewModel, railFocus: FocusRequester, contentFoc
         ) {
             ContentPane(vm)
         }
-        Rail(vm, railFocus)
+        Rail(vm, railFocus, contentFocus)
     }
 }
 
@@ -220,51 +225,96 @@ private fun ContentPane(vm: AppViewModel) {
 
 // ------------------------------------------------------------------ overlays
 
+internal val MODE_PICKER_CARD_WIDTH = 148.dp
+internal val MODE_PICKER_CARD_HEIGHT = 124.dp
+internal val MODE_PICKER_SUB_PILL_HEIGHT_TV = 32.dp
+internal val MODE_PICKER_SUB_PILL_HEIGHT_TOUCH = 36.dp
+internal val MODE_PICKER_SUB_PILL_GAP = 6.dp
+internal val MODE_PICKER_H_SPACING = 16.dp
+internal val MODE_PICKER_V_SPACING = 14.dp
+internal const val MODE_PICKER_MAX_COLUMNS = 3
+
+/** Columns per row for the mode picker: fits [availableWidth] without horizontal scrolling, capped at [maxColumns]. */
+internal fun modePickerColumns(
+    availableWidth: Dp,
+    count: Int,
+    cardWidth: Dp = MODE_PICKER_CARD_WIDTH,
+    spacing: Dp = MODE_PICKER_H_SPACING,
+    maxColumns: Int = MODE_PICKER_MAX_COLUMNS,
+): Int {
+    if (count <= 0) return 0
+    val step = cardWidth.value + spacing.value
+    val fitting = if (step <= 0f) 1 else ((availableWidth.value + spacing.value) / step).toInt().coerceAtLeast(1)
+    return minOf(count, maxColumns.coerceAtLeast(1), fitting)
+}
+
+/** Splits [groups] into eagerly composed rows so every group card mounts on frame 1 (no off-screen LazyRow, #385). */
+internal fun modePickerGroupRows(groups: List<ModeGroup>, availableWidth: Dp): List<List<ModeGroup>> {
+    val columns = modePickerColumns(availableWidth, groups.size)
+    return if (columns <= 0) emptyList() else groups.chunked(columns)
+}
+
+/** Initial focus target when opening the mode picker: the group containing [current], else the first group. */
+internal fun modePickerInitialFocusGroup(groups: List<ModeGroup>, current: Mode): ModeGroup? =
+    groups.firstOrNull { current in it.modes } ?: groups.firstOrNull()
+
+private fun modeStatusText(info: ModeInfo): String = when {
+    !info.ready -> "未就绪"
+    info.needsProxy -> "需要代理"
+    info.signedIn -> "已登录"
+    info.needsLogin -> "需要登录"
+    else -> "免登录"
+}
+
 @Composable
 private fun ModePickerOverlay(vm: AppViewModel) {
-    val first = remember { FocusRequester() }
     val isTv = LocalIsTv.current
+    val groups = ModeGroup.visibleGroups(vm.hiddenModes)
+    val requesters = remember(groups) { groups.associateWith { FocusRequester() } }
+    val targetGroup = modePickerInitialFocusGroup(groups, vm.mode)
+    val targetFocus = targetGroup?.let { requesters[it] }
+    val fallbackFocus = groups.firstOrNull()?.let { requesters[it] }
+    val subPillHeight = if (isTv) MODE_PICKER_SUB_PILL_HEIGHT_TV else MODE_PICKER_SUB_PILL_HEIGHT_TOUCH
+    fun pick(m: Mode) {
+        vm.chooseMode(m)
+        vm.intent(UiIntent.ModeChosen)
+    }
     OverlayFrame(Color(0xE6000000), { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }) {
-        Column(
-            modifier = Modifier.pointerInput(Unit) { detectTapGestures {} },
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text("切换模式", style = MaterialTheme.typography.headlineSmall, color = TvColors.text)
-            Text("模式会记住各自的浏览位置", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim, modifier = Modifier.padding(top = 6.dp, bottom = 24.dp))
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.focusRestorer(first),
-                contentPadding = PaddingValues(horizontal = if (isTv) 0.dp else 16.dp),
+        BoxWithConstraints(contentAlignment = Alignment.Center) {
+            val padH = if (isTv) 8.dp else 4.dp
+            val rows = modePickerGroupRows(groups, maxWidth - padH * 2)
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .pointerInput(Unit) { detectTapGestures {} }
+                    .padding(horizontal = padH, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                itemsIndexed(Mode.entries) { _, m ->
-                    val info = vm.modeInfo(m)
-                    val accent = accentOf(m, info)
-                    CompositionLocalProvider(LocalAccent provides accent) {
-                        TvSurface(
-                            onClick = {
-                                vm.chooseMode(m)
-                                vm.intent(UiIntent.ModeChosen)
-                            },
-                            modifier = Modifier.size(width = 112.dp, height = 150.dp).let { if (m == vm.mode) it.focusRequester(first) else it },
-                            shape = RoundedCornerShape(16.dp),
+                Text("切换模式", style = MaterialTheme.typography.headlineSmall, color = TvColors.text)
+                Text(
+                    "模式会记住各自的浏览位置 · 同组可直接切换子平台",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TvColors.textDim,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 20.dp),
+                )
+                Column(
+                    modifier = if (targetFocus != null) Modifier.focusRestorer(targetFocus) else Modifier,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(MODE_PICKER_V_SPACING),
+                ) {
+                    rows.forEach { row ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(MODE_PICKER_H_SPACING),
+                            verticalAlignment = Alignment.Top,
                         ) {
-                            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                                Image(painterResource(m.icon), null, Modifier.size(40.dp))
-                                Column {
-                                    Text(info.label, style = MaterialTheme.typography.titleSmall, color = TvColors.text)
-                                    Text(info.name, style = MaterialTheme.typography.labelSmall, color = TvColors.textDim)
-                                    Text(
-                                        when {
-                                            !info.ready -> "未就绪"
-                                            info.needsProxy -> "需要代理"
-                                            info.signedIn -> "已登录"
-                                            info.needsLogin -> "需要登录"
-                                            else -> "免登录"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (info.signedIn) TvColors.ok else TvColors.textFaint,
-                                    )
-                                }
+                            row.forEach { group ->
+                                ModeGroupTile(
+                                    vm = vm,
+                                    group = group,
+                                    requester = requesters.getValue(group),
+                                    subPillHeight = subPillHeight,
+                                    onPick = ::pick,
+                                )
                             }
                         }
                     }
@@ -272,9 +322,147 @@ private fun ModePickerOverlay(vm: AppViewModel) {
             }
         }
     }
-    if (isTv) LaunchedEffect(Unit) {
-        withFrameNanos { }
-        runCatching { first.requestFocus() }
+    if (isTv) LaunchedEffect(targetGroup) {
+        if (targetFocus != null) {
+            repeat(3) {
+                withFrameNanos { }
+                if (runCatching { targetFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+            }
+        }
+        if (fallbackFocus != null && fallbackFocus !== targetFocus) {
+            withFrameNanos { }
+            runCatching { fallbackFocus.requestFocus() }
+        }
+    }
+}
+
+@Composable
+private fun ModeGroupTile(
+    vm: AppViewModel,
+    group: ModeGroup,
+    requester: FocusRequester,
+    subPillHeight: Dp,
+    onPick: (Mode) -> Unit,
+) {
+    val hidden = vm.hiddenModes
+    val visibleModes = group.visibleModes(hidden).ifEmpty { group.modes }
+    val isMulti = visibleModes.size > 1
+    val primary = vm.primaryMode(group)
+    val sibling = group.siblingOf(primary, hidden)
+    val primaryInfo = vm.modeInfo(primary)
+    val accent = accentOf(primary, primaryInfo)
+    val isActiveGroup = vm.mode in visibleModes
+    Column(
+        modifier = Modifier.width(MODE_PICKER_CARD_WIDTH),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        CompositionLocalProvider(LocalAccent provides accent) {
+            TvSurface(
+                onClick = { onPick(primary) },
+                modifier = Modifier
+                    .size(width = MODE_PICKER_CARD_WIDTH, height = MODE_PICKER_CARD_HEIGHT)
+                    .focusRequester(requester),
+                shape = RoundedCornerShape(16.dp),
+                container = if (isActiveGroup) accent.copy(alpha = 0.18f) else TvColors.surface,
+            ) {
+                Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        if (sibling != null) {
+                            Box(Modifier.size(44.dp)) {
+                                Image(
+                                    painterResource(primary.icon),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(40.dp).align(Alignment.TopStart),
+                                )
+                                Box(
+                                    Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(20.dp)
+                                        .background(TvColors.ground, RoundedCornerShape(6.dp))
+                                        .padding(1.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        painterResource(sibling.icon),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp).clip(RoundedCornerShape(5.dp)),
+                                    )
+                                }
+                            }
+                        } else {
+                            Image(painterResource(primary.icon), null, Modifier.size(40.dp))
+                        }
+                        if (isActiveGroup) {
+                            Box(Modifier.size(8.dp).background(accent, CircleShape))
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = if (isMulti) group.title else primaryInfo.label,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TvColors.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = if (isMulti) "${primaryInfo.label} · ${primaryInfo.name}" else primaryInfo.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TvColors.textDim,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = modeStatusText(primaryInfo),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (primaryInfo.signedIn) TvColors.ok else TvColors.textFaint,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        if (isMulti) {
+            Spacer(Modifier.height(MODE_PICKER_SUB_PILL_GAP))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(MODE_PICKER_SUB_PILL_GAP),
+            ) {
+                visibleModes.forEach { m ->
+                    val subInfo = vm.modeInfo(m)
+                    val subAccent = accentOf(m, subInfo)
+                    val selected = m == primary
+                    CompositionLocalProvider(LocalAccent provides subAccent) {
+                        TvSurface(
+                            onClick = { onPick(m) },
+                            modifier = Modifier.weight(1f).height(subPillHeight),
+                            shape = RoundedCornerShape(10.dp),
+                            container = if (selected) subAccent.copy(alpha = 0.28f) else TvColors.surfaceHigh,
+                            focusedContainer = if (selected) subAccent.copy(alpha = 0.5f) else TvColors.focusFill,
+                        ) {
+                            Box(
+                                Modifier.fillMaxSize().padding(horizontal = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = subInfo.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) TvColors.text else TvColors.textDim,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Spacer(Modifier.height(MODE_PICKER_SUB_PILL_GAP + subPillHeight))
+        }
     }
 }
 
@@ -327,7 +515,10 @@ private fun AccountModal(vm: AppViewModel) {
 
 @Composable
 private fun PhoneRemoteModal(vm: AppViewModel) {
-    ModalFrame("手机扫码助手", vm::closeModal) {
+    val loginMode = vm.phoneRemoteLoginMode
+    val loginLabel = loginMode?.let { vm.modeInfo(it).label }
+    val title = if (loginLabel != null) "登录 $loginLabel" else "手机扫码助手"
+    ModalFrame(title, vm::closeModal) {
         when {
             vm.remoteWebUrl.isEmpty() -> Text("内核没有开启局域网助手", color = TvColors.textDim)
             !phoneCanReach(vm.remoteWebUrl) -> Text(
@@ -338,9 +529,19 @@ private fun PhoneRemoteModal(vm: AppViewModel) {
             else -> Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
                 QrCode(vm.remoteWebUrl, 200.dp)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("用手机相机扫码（同一 Wi-Fi），无需装 App：", style = MaterialTheme.typography.bodyMedium, color = TvColors.text)
-                    listOf("输入中文搜索词，电视直接出结果", "粘贴 BV 号、YouTube 链接、抖音分享口令直达播放", "粘贴 TVBox 订阅、网盘、直播源、代理地址", "导入各平台登录").forEach {
-                        Text("· $it", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
+                    if (loginLabel != null) {
+                        Text("$loginLabel 暂不支持直接扫码，可用以下两种方式登录：", style = MaterialTheme.typography.bodyMedium, color = TvColors.text)
+                        listOf(
+                            "手机扫码打开遥控页 → 切到「导入登录」→ 选择「$loginLabel」粘贴 Cookie",
+                            "或在左侧「桌面伴侣」一键同步电脑上已登录的账号",
+                        ).forEach {
+                            Text("· $it", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
+                        }
+                    } else {
+                        Text("用手机相机扫码（同一 Wi-Fi），无需装 App：", style = MaterialTheme.typography.bodyMedium, color = TvColors.text)
+                        listOf("输入中文搜索词，电视直接出结果", "粘贴 BV 号、YouTube 链接、抖音分享口令直达播放", "粘贴 TVBox 订阅、网盘、直播源、代理地址", "导入各平台登录").forEach {
+                            Text("· $it", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
+                        }
                     }
                     Text(vm.remoteWebUrl, style = MaterialTheme.typography.labelSmall, color = TvColors.textFaint)
                     Text(
@@ -351,7 +552,21 @@ private fun PhoneRemoteModal(vm: AppViewModel) {
                 }
             }
         }
-        if (vm.remoteWebUrl.isNotEmpty()) PillButton("重新获取地址", vm::refreshRemoteUrl)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (loginMode != null) {
+                PillButton("去桌面伴侣同步", {
+                    vm.closeModal()
+                    vm.showPage(Page.COMPANION)
+                }, selected = true)
+                if (WebLoginSite.forMode(loginMode) != null) {
+                    PillButton("网页登录", {
+                        vm.closeModal()
+                        vm.startLogin(loginMode, preferWeb = true)
+                    })
+                }
+            }
+            if (vm.remoteWebUrl.isNotEmpty()) PillButton("重新获取地址", vm::refreshRemoteUrl)
+        }
     }
 }
 
@@ -419,8 +634,13 @@ fun ErrorPane(vm: AppViewModel, error: dev.margbug.mydouyin.tv.core.ErrorDetail,
     }
     val isTv = LocalIsTv.current
     val webLogin = !isTv && WebLoginSite.forMode(vm.mode) != null
+    val loginLabel = when {
+        webLogin -> "网页登录"
+        !modeSupportsQrLogin(vm.mode) -> "登录 ${vm.modeInfo(vm.mode).label}"
+        else -> "扫码登录"
+    }
     val (label, action) = when (error.action) {
-        dev.margbug.mydouyin.tv.core.ErrorAction.LOGIN -> (if (webLogin) "网页登录" else "扫码登录") to { vm.startLogin(vm.mode, preferWeb = !isTv) }
+        dev.margbug.mydouyin.tv.core.ErrorAction.LOGIN -> loginLabel to { vm.startLogin(vm.mode, preferWeb = !isTv) }
         dev.margbug.mydouyin.tv.core.ErrorAction.PROXY -> "用手机填写代理" to { vm.openPhoneRemote() }
         dev.margbug.mydouyin.tv.core.ErrorAction.COMPANION -> "连接桌面伴侣" to { vm.showPage(Page.COMPANION) }
         else -> "重试" to retry

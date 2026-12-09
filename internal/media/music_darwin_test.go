@@ -169,3 +169,49 @@ func TestMusicRefusedFails(t *testing.T) {
 		t.Fatalf("failed after %v", took)
 	}
 }
+
+func TestOpenAudioEndsWithoutLoopAndResumesAfterSeek(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeToneWAV(t, filepath.Join(dir, "clip.wav"), 0.6)
+	srv := musicServer(t, dir)
+
+	m, err := OpenAudio(t.Context(), srv.URL+"/clip.wav", musicOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	if m.Ended() || m.Playing() {
+		t.Fatalf("initial state: ended=%v playing=%v", m.Ended(), m.Playing())
+	}
+	m.SetMuted(true)
+	m.SetSpeed(2.5)
+	m.Play()
+
+	waitEnded := func() bool {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if m.Ended() {
+				return true
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		return false
+	}
+	if !waitEnded() {
+		t.Fatalf("OpenAudio did not reach Ended(); pos=%v dur=%v err=%v", m.Position(), m.Duration(), m.Err())
+	}
+	if m.Playing() {
+		t.Fatal("expected paused once non-looping audio reached EOF")
+	}
+
+	m.Seek(100 * time.Millisecond)
+	if m.Ended() {
+		t.Fatal("Seek did not clear Ended()")
+	}
+	m.Play()
+	if !waitEnded() {
+		t.Fatalf("OpenAudio did not reach Ended() after Seek+Play; pos=%v dur=%v err=%v", m.Position(), m.Duration(), m.Err())
+	}
+}

@@ -26,6 +26,14 @@ type Music struct {
 }
 
 func OpenMusic(ctx context.Context, source string, opts StreamOptions, start, end time.Duration) (*Music, error) {
+	return openMusic(ctx, source, opts, start, true)
+}
+
+func OpenAudio(ctx context.Context, source string, opts StreamOptions) (*Music, error) {
+	return openMusic(ctx, source, opts, 0, false)
+}
+
+func openMusic(ctx context.Context, source string, opts StreamOptions, start time.Duration, loop bool) (*Music, error) {
 	if source == "" {
 		return nil, errors.New("media: empty music address")
 	}
@@ -38,10 +46,10 @@ func OpenMusic(ctx context.Context, source string, opts StreamOptions, start, en
 		release()
 		return nil, err
 	}
-	vp.SetLoop(true)
+	vp.SetLoop(loop)
 	vp.Pause()
 	start = max(0, start)
-	if start > 0 {
+	if loop && start > 0 {
 		vp.Seek(start)
 	}
 	m := &Music{vp: vp, release: release, vol: 1, start: start}
@@ -120,6 +128,36 @@ func (m *Music) Playing() bool {
 		return false
 	}
 	return m.vp.Playing()
+}
+
+func (m *Music) Seek(at time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.vp == nil {
+		return
+	}
+	m.vp.Seek(max(0, at))
+}
+
+func (m *Music) SetSpeed(rate float64) {
+	if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.vp == nil {
+		return
+	}
+	m.vp.SetRate(rate)
+}
+
+func (m *Music) Ended() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.vp == nil {
+		return false
+	}
+	return m.vp.Ended()
 }
 
 func (m *Music) Err() error {

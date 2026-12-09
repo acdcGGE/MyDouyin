@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/egoist/mygo/audio"
+	"github.com/egoist/mygo/ui/video"
 )
 
 // mp4Sound tracks this decoder's errors. The audio mixer's Err is for the
@@ -33,13 +34,20 @@ func (d *mp4Sound) Read(samples []float32) (int, error) {
 	n, err := d.AudioDecoder.Read(samples)
 	d.frame += int64(n / d.Channels())
 	if err != nil {
-		if !errors.Is(err, io.EOF) || d.frame < d.Len()-sampleRate/4 {
+		if !errors.Is(err, io.EOF) || d.shortEOF() {
 			d.failed.Store(true)
 		} else {
 			d.ended.Store(true)
 		}
 	}
 	return n, err
+}
+
+func (d *mp4Sound) shortEOF() bool {
+	if d.proxy != nil && d.proxy.failed.Load() {
+		return true
+	}
+	return splitShortEOF(d.frame, d.Len())
 }
 
 func (d *mp4Sound) SetPosition(frame int64) error {
@@ -60,9 +68,21 @@ func openProxiedVideo(ctx context.Context, original string, release func(), vod 
 	switch {
 	case route == nil:
 	case route.mp4 != nil:
-		openSplit = func() *Live { return openMP4Split(original, base, release, opts, route.mp4) }
+		openSplit = func() *Live {
+			l := openMP4Split(original, base, release, opts, route.mp4)
+			if l != nil {
+				route.setPlayerURL(base + mp4SplitVideo)
+			}
+			return l
+		}
 	case route.dash != nil && route.dash.videoOnlyInit != nil && opts.SplitAudio && vod:
-		openSplit = func() *Live { return openDASHSplit(original, base, release, opts, route.dash) }
+		openSplit = func() *Live {
+			l := openDASHSplit(original, base, release, opts, route.dash)
+			if l != nil {
+				route.setPlayerURL(base + dashSplitVideo)
+			}
+			return l
+		}
 	}
 	if openSplit != nil {
 		stop := context.AfterFunc(ctx, release)
@@ -76,6 +96,7 @@ func openProxiedVideo(ctx context.Context, original string, release func(), vod 
 			return nil, err
 		}
 		if l != nil {
+			l.route = route
 			l.diagRoute = route
 			l.subtitleInput.url = original
 			return l, nil
@@ -90,12 +111,14 @@ func openProxiedVideo(ctx context.Context, original string, release func(), vod 
 		return nil, err
 	}
 	l := newLive(vp, release, vod, opts)
+	l.route = route
 	l.diagRoute = route
 	l.subtitleInput.url = original
 	if route != nil && route.split != nil {
 		// native: the same playlist, its segments served whole once the
 		// split sound fails (restoreNative, #259)
 		l.split = &splitAudio{split: route.split, base: base + "audio.ts", native: original}
+		video.OnUnseen(vp, func() { l.onVideoUnseen(vp) })
 	}
 	return l, nil
 }
@@ -108,12 +131,12 @@ func openMP4Split(original, base string, release func(), opts StreamOptions, s *
 	go func() { sound <- openMP4Sound(base+mp4SplitAudio, s) }()
 	vp, err := openVideoURL(base + mp4SplitVideo)
 	if err != nil {
-		s.stopSplit()
+		s.disable()
 		VideoDiagf("split MP4 video open: %v", err)
 	}
 	d := <-sound
 	if err != nil || d == nil {
-		s.stopSplit()
+		s.disable()
 		if d != nil {
 			d.Close()
 		}
@@ -125,6 +148,8 @@ func openMP4Split(original, base string, release func(), opts StreamOptions, s *
 	l := newLive(vp, release, true, opts)
 	l.split = &splitAudio{mp4: d, p: audio.NewPlayer(d), native: original}
 	l.split.p.SetPreservesPitch(true)
+	l.split.attachEnd(l)
+	video.OnUnseen(vp, func() { l.onVideoUnseen(vp) })
 	vp.SetVolume(l.volumeLocked()) // l is not shared yet
 	return l
 }

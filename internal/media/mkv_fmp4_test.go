@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -849,5 +850,425 @@ func TestMKVSegmentsTimelineIsContinuous(t *testing.T) {
 			t.Fatalf("segment %d starts at %d, segment %d ended at %d", i, start, i-1, prevEnd)
 		}
 		prevEnd = end
+	}
+}
+
+func testMKVSimpleBlock(trackNum byte, relTime int16, keyframe bool, payload []byte) []byte {
+	var flags byte
+	if keyframe {
+		flags = 0x80
+	}
+	blk := make([]byte, 0, 4+len(payload))
+	blk = append(blk, 0x80|trackNum, byte(relTime>>8), byte(relTime), flags)
+	blk = append(blk, payload...)
+	return encodeTestEBML(ebmlIDSimpleBlock, blk)
+}
+
+func testMKVBlockGroup(trackNum byte, relTime int16, durTicks uint64, payload []byte) []byte {
+	blk := make([]byte, 0, 4+len(payload))
+	blk = append(blk, 0x80|trackNum, byte(relTime>>8), byte(relTime), 0x00)
+	blk = append(blk, payload...)
+	var durBytes []byte
+	switch {
+	case durTicks <= 0xFF:
+		durBytes = []byte{byte(durTicks)}
+	case durTicks <= 0xFFFF:
+		durBytes = []byte{byte(durTicks >> 8), byte(durTicks)}
+	default:
+		durBytes = []byte{byte(durTicks >> 16), byte(durTicks >> 8), byte(durTicks)}
+	}
+	return encodeTestEBML(ebmlIDBlockGroup, bytes.Join([][]byte{
+		encodeTestEBML(ebmlIDBlock, blk),
+		encodeTestEBML(ebmlIDBlockDuration, durBytes),
+	}, nil))
+}
+
+// buildSyntheticMultiTrackMKV constructs a valid Matroska stream with:
+//   - Track 1: HEVC video
+//   - Track 2: Mandarin AAC 2.0 audio (default) with marker bytes "CN_AUD"
+//   - Track 3: English AAC 5.1 audio (non-default) with marker bytes "EN_AUD"
+//   - Track 4: S_TEXT/UTF8 Chinese subtitle (default)
+//   - Track 5: S_TEXT/ASS English subtitle with CodecPrivate & style tags
+//   - Track 6: S_HDMV/PGS graphic subtitle (ignored safely)
+//   - Track 7: S_TEXT/UTF8 zlib-compressed subtitle
+//
+// Spanning 2 Clusters (0s and 8s -> 2 HLS segments) with Cues so both streaming
+// and direct seek to segment 1 are exercised.
+func buildSyntheticMultiTrackMKV(t *testing.T) []byte {
+	t.Helper()
+
+	f32 := func(v float32) []byte {
+		return binary.BigEndian.AppendUint32(nil, math.Float32bits(v))
+	}
+	audioBox := func(sr float32, ch byte) []byte {
+		return encodeTestEBML(ebmlIDAudio, bytes.Join([][]byte{
+			encodeTestEBML(ebmlIDSamplingFreq, f32(sr)),
+			encodeTestEBML(ebmlIDChannels, []byte{ch}),
+		}, nil))
+	}
+	assHeader := "[Script Info]\r\nScriptType: v4.00+\r\n\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n"
+
+	var zbuf bytes.Buffer
+	zw := zlib.NewWriter(&zbuf)
+	_, _ = zw.Write([]byte("压缩字幕内容"))
+	_ = zw.Close()
+
+	zlibEncoding := encodeTestEBML(ebmlIDContentEncodings,
+		encodeTestEBML(ebmlIDContentEncoding,
+			encodeTestEBML(ebmlIDContentCompression,
+				encodeTestEBML(ebmlIDContentCompAlgo, []byte{0}),
+			),
+		),
+	)
+
+	tracks := bytes.Join([][]byte{
+		testMKVTrack(1, 1, "V_MPEGH/ISO/HEVC", testHVCC(), testMKVVideo(),
+			encodeTestEBML(ebmlIDDefaultDuration, []byte{0x02, 0x62, 0x5A, 0x00}), // 40ms (25fps)
+		),
+		testMKVTrack(2, 2, "A_AAC", []byte{0x11, 0x90},
+			encodeTestEBML(ebmlIDTrackName, []byte("国语")),
+			encodeTestEBML(ebmlIDLanguage, []byte("chi")),
+			encodeTestEBML(ebmlIDFlagDefault, []byte{1}),
+			audioBox(48000, 2),
+		),
+		testMKVTrack(3, 2, "A_AAC", []byte{0x11, 0xB0},
+			encodeTestEBML(ebmlIDLanguageIETF, []byte("en-US")),
+			encodeTestEBML(ebmlIDFlagDefault, []byte{0}),
+			audioBox(48000, 6),
+		),
+		testMKVTrack(4, 17, "S_TEXT/UTF8", nil,
+			encodeTestEBML(ebmlIDTrackName, []byte("简中")),
+			encodeTestEBML(ebmlIDLanguageIETF, []byte("zh-Hans")),
+			encodeTestEBML(ebmlIDFlagDefault, []byte{1}),
+		),
+		testMKVTrack(5, 17, "S_TEXT/ASS", []byte(assHeader),
+			encodeTestEBML(ebmlIDTrackName, []byte("ASS 双语")),
+			encodeTestEBML(ebmlIDLanguage, []byte("eng")),
+			encodeTestEBML(ebmlIDFlagDefault, []byte{0}),
+		),
+		testMKVTrack(6, 17, "S_HDMV/PGS", nil,
+			encodeTestEBML(ebmlIDTrackName, []byte("蓝光图形字幕")),
+			encodeTestEBML(ebmlIDLanguage, []byte("chi")),
+		),
+		testMKVTrack(7, 17, "S_TEXT/UTF8", nil,
+			encodeTestEBML(ebmlIDTrackName, []byte("压缩轨")),
+			encodeTestEBML(ebmlIDLanguage, []byte("jpn")),
+			encodeTestEBML(ebmlIDFlagDefault, []byte{0}),
+			zlibEncoding,
+		),
+	}, nil)
+
+	info := encodeTestEBML(ebmlIDInfo, bytes.Join([][]byte{
+		encodeTestEBML(ebmlIDTimestampScale, []byte{0x0F, 0x42, 0x40}), // 1ms
+		encodeTestEBML(ebmlIDDuration, f32(16000)),                     // 16s
+	}, nil))
+	tracksElem := encodeTestEBML(ebmlIDTracks, tracks)
+
+	// Cluster 0 at t=0ms (covers 0s..8s -> segment 0)
+	cluster0 := encodeTestEBML(ebmlIDCluster, bytes.Join([][]byte{
+		encodeTestEBML(ebmlIDTimestamp, []byte{0}),
+		testMKVSimpleBlock(1, 0, true, []byte{0, 0, 0, 4, 0x26, 0x01, 0xAA, 0x01}),
+		testMKVSimpleBlock(2, 0, true, []byte("CN_AUD_SEG0")),
+		testMKVSimpleBlock(3, 0, true, []byte("EN_AUD_SEG0")),
+		testMKVBlockGroup(4, 1000, 2500, []byte("<i>第一行</i>\r\n第二行 &amp; 字幕")),
+		testMKVBlockGroup(5, 1500, 2000, []byte(`1,0,Default,Speaker,0,0,0,,{\pos(320,200)\b1}Hello,\NWorld!{\p1}m 0 0 l 10 10{\p0}`)),
+		testMKVBlockGroup(6, 1500, 1000, []byte{0x16, 0x00, 0x01}), // PGS binary
+		testMKVBlockGroup(7, 2000, 1500, zbuf.Bytes()),
+	}, nil))
+
+	// Cluster 1 at t=8000ms (covers 8s..16s -> segment 1, exercised via seek)
+	cluster1 := encodeTestEBML(ebmlIDCluster, bytes.Join([][]byte{
+		encodeTestEBML(ebmlIDTimestamp, []byte{0x1F, 0x40}), // 8000ms
+		testMKVSimpleBlock(1, 0, true, []byte{0, 0, 0, 4, 0x26, 0x01, 0xBB, 0x02}),
+		testMKVSimpleBlock(2, 0, true, []byte("CN_AUD_SEG1")),
+		testMKVSimpleBlock(3, 0, true, []byte("EN_AUD_SEG1")),
+		testMKVBlockGroup(4, 1000, 3000, []byte("跳转后的字幕")),
+		testMKVBlockGroup(5, 2000, 2500, []byte(`2,0,Default,,0,0,0,,{\i1}After Seek\NSecond Line`)),
+	}, nil))
+
+	c0Rel := len(info) + len(tracksElem)
+	c1Rel := c0Rel + len(cluster0)
+	cuePoint := func(ticks uint16, relPos int) []byte {
+		return encodeTestEBML(ebmlIDCuePoint, bytes.Join([][]byte{
+			encodeTestEBML(ebmlIDCueTime, []byte{byte(ticks >> 8), byte(ticks)}),
+			encodeTestEBML(ebmlIDCueTrackPositions, bytes.Join([][]byte{
+				encodeTestEBML(ebmlIDCueTrack, []byte{1}),
+				encodeTestEBML(ebmlIDCueClusterPos, []byte{byte(relPos >> 8), byte(relPos)}),
+			}, nil)),
+		}, nil))
+	}
+	cuesElem := encodeTestEBML(ebmlIDCues, bytes.Join([][]byte{
+		cuePoint(0, c0Rel),
+		cuePoint(8000, c1Rel),
+	}, nil))
+
+	segBody := bytes.Join([][]byte{info, tracksElem, cluster0, cluster1, cuesElem}, nil)
+	return append(
+		encodeTestEBML(ebmlIDHeader, encodeTestEBML(0x4282, []byte("matroska"))),
+		encodeTestEBML(ebmlIDSegment, segBody)...,
+	)
+}
+
+func TestMKVMultiAudioAndEmbeddedSubtitlesStreamingAndSeek(t *testing.T) {
+	t.Parallel()
+	mkvData := buildSyntheticMultiTrackMKV(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/x-matroska")
+		http.ServeContent(w, r, "multi.mkv", time.Time{}, bytes.NewReader(mkvData))
+	}))
+	defer srv.Close()
+
+	// 1. Default registration selects Mandarin AAC (track 2) and exposes all audio + text subtitle tracks.
+	pu1, rel1, err := localProxy.registerOptions(context.Background(), srv.URL+"/multi.mkv", StreamOptions{Client: srv.Client()}, true)
+	if err != nil {
+		t.Fatalf("registerOptions default: %v", err)
+	}
+	defer rel1()
+
+	audioTracks, activeAudio, subTracks := MKVTracksForProxy(pu1)
+	if activeAudio != 2 {
+		t.Fatalf("default activeAudio = %d, want 2", activeAudio)
+	}
+	if len(audioTracks) != 2 {
+		t.Fatalf("audioTracks len = %d, want 2: %+v", len(audioTracks), audioTracks)
+	}
+	if audioTracks[0].TrackNum != 2 || audioTracks[0].Label != "国语 · AAC 2.0" {
+		t.Fatalf("audioTracks[0] = %+v, want track 2 '国语 · AAC 2.0'", audioTracks[0])
+	}
+	if audioTracks[1].TrackNum != 3 || audioTracks[1].Label != "English · AAC 5.1" || audioTracks[1].Channels != 6 {
+		t.Fatalf("audioTracks[1] = %+v, want track 3 'English · AAC 5.1'", audioTracks[1])
+	}
+	// PGS track 6 must be skipped; UTF8(4), ASS(5), zlib-UTF8(7) must be exposed.
+	if len(subTracks) != 3 {
+		t.Fatalf("subTracks len = %d, want 3 (PGS skipped): %+v", len(subTracks), subTracks)
+	}
+	if subTracks[0].TrackNum != 4 || subTracks[0].Codec != "S_TEXT/UTF8" || !subTracks[0].Default {
+		t.Fatalf("subTracks[0] = %+v", subTracks[0])
+	}
+	if subTracks[1].TrackNum != 5 || subTracks[1].Codec != "S_TEXT/ASS" {
+		t.Fatalf("subTracks[1] = %+v", subTracks[1])
+	}
+	if subTracks[2].TrackNum != 7 || subTracks[2].Codec != "S_TEXT/UTF8" {
+		t.Fatalf("subTracks[2] = %+v", subTracks[2])
+	}
+
+	// Fetch init.mp4 and segment 0: verify Mandarin audio payload and segment-0 subtitles.
+	_, init1URL, seg1URLs := fetchMKVPlaylists(t, pu1)
+	if len(seg1URLs) != 2 {
+		t.Fatalf("expected 2 segments, got %d", len(seg1URLs))
+	}
+	init1 := []byte(getText(t, init1URL))
+	if !bytes.Contains(init1, []byte{0x11, 0x90}) {
+		t.Fatal("default init.mp4 missing track 2 ASC (0x11 0x90)")
+	}
+	seg0 := []byte(getText(t, seg1URLs[0]))
+	if !bytes.Contains(seg0, []byte("CN_AUD_SEG0")) || bytes.Contains(seg0, []byte("EN_AUD_SEG0")) {
+		t.Fatal("default segment 0 did not mux track 2 exclusively")
+	}
+
+	// UTF-8 subtitle at 2.0s (within 1.0s..3.5s): HTML stripped, entities unescaped, multiline preserved.
+	if got := MKVSubtitleAtForProxy(pu1, 4, 2*time.Second); got != "第一行\n第二行 & 字幕" {
+		t.Fatalf("UTF8 sub at 2s = %q, want %q", got, "第一行\n第二行 & 字幕")
+	}
+	if got := MKVSubtitleAtForProxy(pu1, 4, 4*time.Second); got != "" {
+		t.Fatalf("UTF8 sub at 4s = %q, want empty", got)
+	}
+	// ASS subtitle at 2.0s (within 1.5s..3.5s): override tags and vector drawing stripped, \N -> newline.
+	if got := MKVSubtitleAtForProxy(pu1, 5, 2*time.Second); got != "Hello,\nWorld!" {
+		t.Fatalf("ASS sub at 2s = %q, want %q", got, "Hello,\nWorld!")
+	}
+	// Zlib-compressed subtitle track 7 at 2.5s.
+	if got := MKVSubtitleAtForProxy(pu1, 7, 2500*time.Millisecond); got != "压缩字幕内容" {
+		t.Fatalf("zlib sub at 2.5s = %q, want %q", got, "压缩字幕内容")
+	}
+
+	// Simulate seeking directly to segment 1 (8s..16s): cues for 9s..12s and 10s..12.5s appear immediately.
+	if got := MKVSubtitleAtForProxy(pu1, 4, 10*time.Second); got != "" {
+		t.Fatalf("UTF8 sub at 10s before segment 1 fetched = %q, want empty", got)
+	}
+	_ = getText(t, seg1URLs[1])
+	if got := MKVSubtitleAtForProxy(pu1, 4, 10*time.Second); got != "跳转后的字幕" {
+		t.Fatalf("UTF8 sub at 10s after seek = %q, want %q", got, "跳转后的字幕")
+	}
+	if got := MKVSubtitleAtForProxy(pu1, 5, 11*time.Second); got != "After Seek\nSecond Line" {
+		t.Fatalf("ASS sub at 11s after seek = %q, want %q", got, "After Seek\nSecond Line")
+	}
+
+	// Re-fetching segment 0 must not duplicate cues.
+	_ = getText(t, seg1URLs[0])
+	if cues := MKVSubtitleCuesForProxy(pu1, 4); len(cues) != 2 {
+		t.Fatalf("track 4 cues len = %d, want 2 deduplicated cues: %+v", len(cues), cues)
+	}
+
+	// 2. Selecting AudioTrack: 3 switches init.mp4 and remuxed audio samples to English AAC 5.1.
+	pu2, rel2, err := localProxy.registerOptions(context.Background(), srv.URL+"/multi.mkv", StreamOptions{
+		Client:     srv.Client(),
+		AudioTrack: 3,
+	}, true)
+	if err != nil {
+		t.Fatalf("registerOptions AudioTrack=3: %v", err)
+	}
+	defer rel2()
+
+	_, activeAudio2, _ := MKVTracksForProxy(pu2)
+	if activeAudio2 != 3 {
+		t.Fatalf("AudioTrack=3 activeAudio = %d, want 3", activeAudio2)
+	}
+	_, init2URL, seg2URLs := fetchMKVPlaylists(t, pu2)
+	init2 := []byte(getText(t, init2URL))
+	if !bytes.Contains(init2, []byte{0x11, 0xB0}) {
+		t.Fatal("AudioTrack=3 init.mp4 missing track 3 ASC (0x11 0xB0)")
+	}
+	seg2_1 := []byte(getText(t, seg2URLs[1]))
+	if !bytes.Contains(seg2_1, []byte("EN_AUD_SEG1")) || bytes.Contains(seg2_1, []byte("CN_AUD_SEG1")) {
+		t.Fatal("AudioTrack=3 segment 1 did not mux track 3 exclusively")
+	}
+	// Embedded subtitles still populate on seeked segment 1 after audio switch.
+	if got := MKVSubtitleAtForProxy(pu2, 5, 11*time.Second); got != "After Seek\nSecond Line" {
+		t.Fatalf("ASS sub after audio switch at 11s = %q, want %q", got, "After Seek\nSecond Line")
+	}
+}
+
+func TestMKVRealFFmpegMultiAudioAndSubtitles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow ffmpeg integration test in short mode")
+	}
+	t.Parallel()
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not found in PATH")
+	}
+	dir := t.TempDir()
+	srtPath := filepath.Join(dir, "zh.srt")
+	assPath := filepath.Join(dir, "en.ass")
+	mkvPath := filepath.Join(dir, "multi_real.mkv")
+
+	srtBody := "1\n00:00:00,500 --> 00:00:03,000\n<i>你好世界</i>\n第二行\n\n2\n00:00:04,500 --> 00:00:07,000\n后半段字幕\n"
+	assBody := "[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 180\n\n" +
+		"[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n" +
+		"Style: Default,Arial,16,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n\n" +
+		"[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n" +
+		"Dialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,{\\b1}Hello\\NReal ASS\n" +
+		"Dialogue: 0,0:00:05.00,0:00:07.50,Default,,0,0,0,,{\\i1}Seeked ASS Line\n"
+
+	if err := os.WriteFile(srtPath, []byte(srtBody), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(assPath, []byte(assBody), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(ffmpegPath,
+		"-y",
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=8",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=8",
+		"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=8",
+		"-i", srtPath,
+		"-i", assPath,
+		"-map", "0:v:0",
+		"-map", "1:a:0",
+		"-map", "2:a:0",
+		"-map", "3:s:0",
+		"-map", "4:s:0",
+		"-c:v", "libx264", "-preset", "ultrafast", "-g", "50", "-keyint_min", "50", "-pix_fmt", "yuv420p",
+		"-c:a:0", "aac", "-b:a:0", "64k", "-ac:a:0", "2",
+		"-c:a:1", "ac3", "-b:a:1", "384k", "-ac:a:1", "6",
+		"-c:s:0", "subrip",
+		"-c:s:1", "ass",
+		"-metadata:s:a:0", "language=chi", "-metadata:s:a:0", "title=国语",
+		"-metadata:s:a:1", "language=eng", "-metadata:s:a:1", "title=English",
+		"-disposition:a:0", "default", "-disposition:a:1", "0",
+		"-metadata:s:s:0", "language=chi", "-metadata:s:s:0", "title=简中",
+		"-metadata:s:s:1", "language=eng", "-metadata:s:s:1", "title=English ASS",
+		"-disposition:s:0", "default", "-disposition:s:1", "0",
+		"-f", "matroska",
+		mkvPath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg multi-track mkv: %v\n%s", err, string(out))
+	}
+
+	srv := serveMKVFile(t, mkvPath)
+	defer srv.Close()
+	streamURL := srv.URL + "/multi_real.mkv"
+
+	// 1. Default audio (AAC) + verify ffprobe sees AAC.
+	pu1, rel1, err := localProxy.registerOptions(context.Background(), streamURL, StreamOptions{Client: srv.Client()}, true)
+	if err != nil {
+		t.Fatalf("registerOptions default: %v", err)
+	}
+	defer rel1()
+	audioTracks, active1, subTracks := MKVTracksForProxy(pu1)
+	if len(audioTracks) != 2 || len(subTracks) != 2 {
+		t.Fatalf("tracks: audio=%+v subs=%+v", audioTracks, subTracks)
+	}
+	if active1 != audioTracks[0].TrackNum {
+		t.Fatalf("default active audio = %d, want %d", active1, audioTracks[0].TrackNum)
+	}
+	verifyRemuxedMKVWithFFprobe(t, dir, pu1, "h264", "aac")
+
+	// After remuxing all segments via verifyRemuxedMKVWithFFprobe, real SRT & ASS cues must be extracted.
+	if got := MKVSubtitleAtForProxy(pu1, subTracks[0].TrackNum, 1500*time.Millisecond); got != "你好世界\n第二行" {
+		t.Fatalf("real SRT at 1.5s = %q, want %q", got, "你好世界\n第二行")
+	}
+	if got := MKVSubtitleAtForProxy(pu1, subTracks[0].TrackNum, 5500*time.Millisecond); got != "后半段字幕" {
+		t.Fatalf("real SRT at 5.5s = %q, want %q", got, "后半段字幕")
+	}
+	if got := MKVSubtitleAtForProxy(pu1, subTracks[1].TrackNum, 2*time.Second); got != "Hello\nReal ASS" {
+		t.Fatalf("real ASS at 2.0s = %q, want %q", got, "Hello\nReal ASS")
+	}
+	if got := MKVSubtitleAtForProxy(pu1, subTracks[1].TrackNum, 6*time.Second); got != "Seeked ASS Line" {
+		t.Fatalf("real ASS at 6.0s = %q, want %q", got, "Seeked ASS Line")
+	}
+
+	// 2. Switch to 2nd audio track (AC-3 5.1) + verify ffprobe sees AC-3.
+	pu2, rel2, err := localProxy.registerOptions(context.Background(), streamURL, StreamOptions{
+		Client:     srv.Client(),
+		AudioTrack: audioTracks[1].TrackNum,
+	}, true)
+	if err != nil {
+		t.Fatalf("registerOptions audio 2: %v", err)
+	}
+	defer rel2()
+	_, active2, _ := MKVTracksForProxy(pu2)
+	if active2 != audioTracks[1].TrackNum {
+		t.Fatalf("switched active audio = %d, want %d", active2, audioTracks[1].TrackNum)
+	}
+	verifyRemuxedMKVWithFFprobe(t, dir, pu2, "h264", "ac3")
+
+	// 3. On macOS, verify *media.Live.MKVTracks() and *media.Live.MKVSubtitleAt() directly on real AVFoundation.
+	if runtime.GOOS == "darwin" {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		live, err := OpenNativeWithOptions(ctx, streamURL, StreamOptions{
+			Client:     srv.Client(),
+			AudioTrack: audioTracks[1].TrackNum,
+		}, true)
+		if err != nil {
+			t.Fatalf("OpenNativeWithOptions: %v", err)
+		}
+		defer live.Close()
+		if _, _, err := live.WaitReady(); err != nil {
+			t.Fatalf("AVFoundation WaitReady: %v", err)
+		}
+		liveAudio, liveActive, liveSubs := live.MKVTracks()
+		if len(liveAudio) != 2 || liveActive != audioTracks[1].TrackNum || len(liveSubs) != 2 {
+			t.Fatalf("live.MKVTracks() = audio=%+v active=%d subs=%+v", liveAudio, liveActive, liveSubs)
+		}
+		// AVFoundation fetches segment 0 during startup, populating early embedded subtitles live.
+		deadline := time.Now().Add(5 * time.Second)
+		gotSub := ""
+		for time.Now().Before(deadline) {
+			if gotSub = live.MKVSubtitleAt(liveSubs[0].TrackNum, 1500*time.Millisecond); gotSub != "" {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if gotSub != "你好世界\n第二行" {
+			t.Fatalf("live.MKVSubtitleAt(SRT, 1.5s) = %q, want %q", gotSub, "你好世界\n第二行")
+		}
+		if gotASS := live.MKVSubtitleAt(liveSubs[1].TrackNum, 2*time.Second); gotASS != "Hello\nReal ASS" {
+			t.Fatalf("live.MKVSubtitleAt(ASS, 2.0s) = %q, want %q", gotASS, "Hello\nReal ASS")
+		}
 	}
 }

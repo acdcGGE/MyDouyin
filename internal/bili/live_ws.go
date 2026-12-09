@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -32,9 +33,12 @@ const (
 	liveOpAuth           uint32 = 7
 	liveOpAuthReply      uint32 = 8
 
-	liveMaxDecompressBytes = 8 << 20
+	liveMaxDecompressBytes = 4 << 20
+	liveMaxReconnects      = 20
 	liveHeartbeatInterval  = 30 * time.Second
 )
+
+var errLiveDecompressLimit = errors.New("bili live: decompressed payload exceeds 4 MiB limit")
 
 type liveFrame struct {
 	protoVer uint16
@@ -55,12 +59,31 @@ func encodeLivePacket(protoVer uint16, op uint32, body []byte) []byte {
 }
 
 // decodeLiveFrames unpacks one or more concatenated Bilibili live packets,
-// transparently decompressing ProtoVer 2 (zlib) and ProtoVer 3 (brotli) batches.
+// transparently decompressing ProtoVer 2 (zlib) and ProtoVer 3 (brotli) batches
+// under a shared 4 MiB total decompression cap across nested frames.
 func decodeLiveFrames(raw []byte) ([]liveFrame, error) {
-	return decodeLiveFramesDepth(raw, 0)
+	budget := liveMaxDecompressBytes
+	return decodeLiveFramesDepth(raw, 0, &budget)
 }
 
-func decodeLiveFramesDepth(raw []byte, depth int) ([]liveFrame, error) {
+func readLiveBounded(r io.Reader, budget *int) ([]byte, error) {
+	if *budget <= 0 {
+		return nil, errLiveDecompressLimit
+	}
+	limit := *budget
+	inflated, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if len(inflated) > limit {
+		*budget = 0
+		return nil, errLiveDecompressLimit
+	}
+	if err != nil {
+		return nil, err
+	}
+	*budget -= len(inflated)
+	return inflated, nil
+}
+
+func decodeLiveFramesDepth(raw []byte, depth int, budget *int) ([]liveFrame, error) {
 	if depth > 4 {
 		return nil, errors.New("bili live: packet nesting too deep")
 	}
@@ -83,20 +106,32 @@ func decodeLiveFramesDepth(raw []byte, depth int) ([]liveFrame, error) {
 			if err != nil {
 				continue
 			}
-			inflated, rerr := io.ReadAll(io.LimitReader(zr, liveMaxDecompressBytes))
+			inflated, rerr := readLiveBounded(zr, budget)
 			_ = zr.Close()
+			if errors.Is(rerr, errLiveDecompressLimit) {
+				return nil, rerr
+			}
 			if rerr != nil {
 				continue
 			}
-			nested, _ := decodeLiveFramesDepth(inflated, depth+1)
+			nested, nerr := decodeLiveFramesDepth(inflated, depth+1, budget)
+			if errors.Is(nerr, errLiveDecompressLimit) {
+				return nil, nerr
+			}
 			out = append(out, nested...)
 		case liveProtoBrotli:
 			br := brotli.NewReader(bytes.NewReader(body))
-			inflated, rerr := io.ReadAll(io.LimitReader(br, liveMaxDecompressBytes))
+			inflated, rerr := readLiveBounded(br, budget)
+			if errors.Is(rerr, errLiveDecompressLimit) {
+				return nil, rerr
+			}
 			if rerr != nil {
 				continue
 			}
-			nested, _ := decodeLiveFramesDepth(inflated, depth+1)
+			nested, nerr := decodeLiveFramesDepth(inflated, depth+1, budget)
+			if errors.Is(nerr, errLiveDecompressLimit) {
+				return nil, nerr
+			}
 			out = append(out, nested...)
 		default:
 			out = append(out, liveFrame{protoVer: protoVer, op: op, body: body})
@@ -213,38 +248,66 @@ func parseLiveCommand(body []byte) (LiveEvent, bool) {
 	return LiveEvent{}, false
 }
 
-// LiveConnect establishes a real-time Bilibili live danmaku WebSocket
-// connection (op=7 auth with buvid3+token, 30s op=2 heartbeat, zlib+brotli
-// decoding) and invokes onEvent for each received event until closed.
-func (c *Client) LiveConnect(ctx context.Context, roomID int64, onEvent func(LiveEvent)) (func(), error) {
-	if roomID <= 0 {
-		return nil, errors.New("bili: invalid live room id")
+func liveReconnectDelay(attempt int) time.Duration {
+	if attempt < 0 {
+		attempt = 0
 	}
-	info, err := c.LiveDanmuInfo(ctx, roomID)
-	if err != nil {
-		return nil, err
+	d := float64(3*time.Second) * math.Pow(1.6, float64(attempt))
+	if d >= float64(30*time.Second) || math.IsNaN(d) || math.IsInf(d, 0) {
+		return 30 * time.Second
 	}
-	buvid3, _ := c.ensureBuvid(ctx)
-	uid := c.CurrentAccount().MID
+	return time.Duration(math.Round(d))
+}
 
-	wsCtx, cancel := context.WithCancel(context.Background())
-	var closeOnce sync.Once
-	stop := func() {
-		closeOnce.Do(cancel)
+func (c *Client) sleepLiveWSBackoff(ctx context.Context, attempt int) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	if c.backoffFn != nil {
+		if err := c.backoffFn(ctx, attempt); err != nil {
+			return err
+		}
+		return ctx.Err()
+	}
+	t := time.NewTimer(liveReconnectDelay(attempt))
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
-	// Dial first reachable WebSocket host.
-	var (
-		conn    *websocket.Conn
-		dialErr error
-	)
+func liveAuthReplyOK(body []byte) bool {
+	b := bytes.TrimSpace(body)
+	if len(b) == 0 {
+		return true
+	}
+	var reply struct {
+		Code int `json:"code"`
+	}
+	return json.Unmarshal(b, &reply) == nil && reply.Code == 0
+}
+
+func (c *Client) dialLiveWS(ctx context.Context, roomID int64, info LiveDanmuInfo, buvid3 string, uid int64) (*websocket.Conn, error) {
+	var hc *http.Client
+	if c.mediaHTTP != nil {
+		wsHC := *c.mediaHTTP
+		wsHC.Timeout = 0
+		hc = &wsHC
+	}
 	dialOpts := &websocket.DialOptions{
-		HTTPClient: c.mediaHTTP,
+		HTTPClient: hc,
 		HTTPHeader: http.Header{
 			"User-Agent": {DefaultUA},
 			"Origin":     {"https://live.bilibili.com"},
 		},
 	}
+	var (
+		conn    *websocket.Conn
+		dialErr = errors.New("bili: no live danmaku hosts")
+	)
 	for _, h := range info.Hosts {
 		wsURL := fmt.Sprintf("wss://%s:%d/sub", h.Host, h.WSSPort)
 		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
@@ -255,7 +318,6 @@ func (c *Client) LiveConnect(ctx context.Context, roomID int64, onEvent func(Liv
 		}
 	}
 	if dialErr != nil {
-		stop()
 		return nil, dialErr
 	}
 	conn.SetReadLimit(liveMaxDecompressBytes)
@@ -269,19 +331,46 @@ func (c *Client) LiveConnect(ctx context.Context, roomID int64, onEvent func(Liv
 		"type":     2,
 		"key":      info.Token,
 	})
-	if err := conn.Write(ctx, websocket.MessageBinary, encodeLivePacket(liveProtoInt, liveOpAuth, authBody)); err != nil {
+	wctx, wcancel := context.WithTimeout(ctx, 8*time.Second)
+	err := conn.Write(wctx, websocket.MessageBinary, encodeLivePacket(liveProtoInt, liveOpAuth, authBody))
+	wcancel()
+	if err != nil {
 		_ = conn.Close(websocket.StatusNormalClosure, "")
-		stop()
+		return nil, err
+	}
+	return conn, nil
+}
+
+// LiveConnect establishes a real-time Bilibili live danmaku WebSocket
+// connection (op=7 auth with buvid3+token, 30s op=2 heartbeat, zlib+brotli
+// decoding, and exponential-backoff auto-reconnect) and invokes onEvent for
+// each received event until closed.
+func (c *Client) LiveConnect(ctx context.Context, roomID int64, onEvent func(LiveEvent)) (func(), error) {
+	if roomID <= 0 {
+		return nil, errors.New("bili: invalid live room id")
+	}
+	info, err := c.LiveDanmuInfo(ctx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	buvid3, _ := c.ensureBuvid(ctx)
+	uid := c.CurrentAccount().MID
+
+	conn, err := c.dialLiveWS(ctx, roomID, info, buvid3, uid)
+	if err != nil {
 		return nil, err
 	}
 
-	// Background heartbeat + read loop.
-	go func() {
-		defer func() {
-			_ = conn.Close(websocket.StatusNormalClosure, "")
-			stop()
-		}()
+	wsCtx, cancel := context.WithCancel(context.Background())
+	var closeOnce sync.Once
+	stop := func() {
+		closeOnce.Do(cancel)
+	}
 
+	serveConn := func(active *websocket.Conn) (authed bool) {
+		defer func() {
+			_ = active.Close(websocket.StatusNormalClosure, "")
+		}()
 		hbDone := make(chan struct{})
 		defer close(hbDone)
 		go func() {
@@ -295,9 +384,9 @@ func (c *Client) LiveConnect(ctx context.Context, roomID int64, onEvent func(Liv
 					return
 				case <-tk.C:
 					wctx, wcancel := context.WithTimeout(wsCtx, 8*time.Second)
-					err := conn.Write(wctx, websocket.MessageBinary, encodeLivePacket(liveProtoInt, liveOpHeartbeat, []byte("[object Object]")))
+					werr := active.Write(wctx, websocket.MessageBinary, encodeLivePacket(liveProtoInt, liveOpHeartbeat, []byte("[object Object]")))
 					wcancel()
-					if err != nil {
+					if werr != nil {
 						return
 					}
 				}
@@ -305,16 +394,20 @@ func (c *Client) LiveConnect(ctx context.Context, roomID int64, onEvent func(Liv
 		}()
 
 		for {
-			_, data, err := conn.Read(wsCtx)
-			if err != nil {
-				return
+			_, data, rerr := active.Read(wsCtx)
+			if rerr != nil {
+				return authed
 			}
-			frames, err := decodeLiveFrames(data)
-			if err != nil {
+			frames, derr := decodeLiveFrames(data)
+			if derr != nil {
 				continue
 			}
 			for _, f := range frames {
 				switch f.op {
+				case liveOpAuthReply:
+					if liveAuthReplyOK(f.body) {
+						authed = true
+					}
 				case liveOpHeartbeatReply:
 					if len(f.body) >= 4 && onEvent != nil {
 						pop := binary.BigEndian.Uint32(f.body[:4])
@@ -324,6 +417,45 @@ func (c *Client) LiveConnect(ctx context.Context, roomID int64, onEvent func(Liv
 					if ev, ok := parseLiveCommand(f.body); ok && onEvent != nil {
 						onEvent(ev)
 					}
+				}
+			}
+		}
+	}
+
+	// Background heartbeat + read + auto-reconnect loop.
+	go func() {
+		defer stop()
+		retries := 0
+		cur := conn
+		for {
+			if serveConn(cur) {
+				retries = 0
+			}
+			if wsCtx.Err() != nil {
+				return
+			}
+			for {
+				if retries >= liveMaxReconnects || wsCtx.Err() != nil {
+					return
+				}
+				attempt := retries
+				retries++
+				if err := c.sleepLiveWSBackoff(wsCtx, attempt); err != nil {
+					return
+				}
+				rctx, rcancel := context.WithTimeout(wsCtx, 10*time.Second)
+				if fresh, ferr := c.LiveDanmuInfo(rctx, roomID); ferr == nil && len(fresh.Hosts) > 0 {
+					info = fresh
+				}
+				if b3, _ := c.ensureBuvid(rctx); b3 != "" {
+					buvid3 = b3
+				}
+				uid = c.CurrentAccount().MID
+				nextConn, derr := c.dialLiveWS(rctx, roomID, info, buvid3, uid)
+				rcancel()
+				if derr == nil {
+					cur = nextConn
+					break
 				}
 			}
 		}

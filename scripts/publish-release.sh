@@ -85,9 +85,23 @@ all_files=()
 
 collect_file() {
   local f=$1
-  local base seen
+  local base parent seen
   base=$(basename "$f")
-  # Both darwin-arm64 and darwin-amd64 get the same install.sh; R2 and GitHub
+  case "$base" in
+    SOURCE_COMMIT|.DS_Store|*.app|*.exe.sig) return 0 ;;
+  esac
+  # Only windows-amd64 publishes its unversioned bare stage MyDouyin.exe to
+  # GitHub Releases. Other Windows arches (e.g. windows-arm64) ship their
+  # versioned installer/archive and would collide on the bare basename or
+  # serve an ARM64 binary under the legacy x64 MyDouyin.exe name.
+  if [[ $base == *.exe && $base != *[0-9].[0-9]* ]]; then
+    parent=$(basename "$(dirname "$f")")
+    if [[ $parent == windows-* && $parent != windows-amd64 ]]; then
+      return 0
+    fi
+  fi
+  # Both darwin-arm64 and darwin-amd64 get the same install.sh, and both
+  # windows-amd64 and windows-arm64 get the same install.ps1; R2 and GitHub
   # assets are keyed by name, so publish one and refuse names that differ.
   for seen in ${all_files[@]+"${all_files[@]}"}; do
     [[ $(basename "$seen") == "$base" ]] || continue
@@ -95,7 +109,6 @@ collect_file() {
     return 0
   done
   case "$base" in
-    SOURCE_COMMIT|.DS_Store|*.app|*.exe.sig) return 0 ;;
     update-*.json|SHA256SUMS|install.sh|install.ps1)
       mutable_files+=("$f")
       all_files+=("$f")

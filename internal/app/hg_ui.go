@@ -679,11 +679,12 @@ func (a *app) hgNewView(c *ui.Context, h *hgApp) {
 			}
 		})
 	}
-	l := h.newResult
-	a.hgSeriesGrid(c, h, "new:"+h.newDate, l, "该日期暂无上新剧集", func() {
+	a.hgNewKindFilterBar(c, h)
+	l := a.hgBuildFilteredNewList(h)
+	a.hgSeriesGrid(c, h, a.hgNewGridKey(h), l, h.newFilter.kind.emptyText(), func() {
 		a.hgLoadNewReleases(false)
 	}, func() {
-		a.hgLoadNewReleases(len(l.items) == 0)
+		a.hgLoadNewReleases(len(h.newResult.items) == 0)
 	})
 }
 
@@ -935,11 +936,16 @@ func hgSoftTag(c *ui.Context, tag string) {
 	})
 }
 
-// hgInfoDrawerBody is the player drawer's 简介 (#356), the 基本信息 of
-// Hongguo's detail page: score, 追剧 count and episodes, then the synopsis
-// in full, wrapping and scrolling, the tags and the cast.
-func hgInfoDrawerBody(c *ui.Context, s hg.Series) {
-	ui.Scroll(c.Key("hg-drawer-info")).Grow(1).Padding(14, hgDrawerPadX, 16, hgDrawerPadX).Gap(14).Children(func() {
+// hgInfoDrawerBody is the player drawer's 简介 (#356, #423): the 基本信息 of
+// Hongguo's detail page (score, 追剧 count, episodes, synopsis, tags, cast)
+// followed inline by the source novel, same-novel adaptations, and related
+// motion-comic / drama recommendations.
+func (a *app) hgInfoDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
+	s := hp.series
+	if !hp.relatedLoaded && !hp.relatedLoading {
+		a.hgLoadPlayerRelated(hp)
+	}
+	ui.Scroll(c.Key("hg-drawer-info:"+s.ID)).Grow(1).Padding(14, hgDrawerPadX, 16, hgDrawerPadX).Gap(14).Children(func() {
 		ui.Row(c).Gap(8).Children(func() {
 			stat := func(value, label string) {
 				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(10, 6).Gap(3).Radius(10).AlignItems(ui.Center).Background(pal.well).Children(func() {
@@ -963,6 +969,7 @@ func hgInfoDrawerBody(c *ui.Context, s hg.Series) {
 		if len(s.Actors) > 0 {
 			ui.Text(c, tl("主演："+strings.Join(s.Actors, "、"))).FontSize(12.5).TextColor(pal.muted)
 		}
+		a.hgInfoRelatedSection(c, h, hp)
 	})
 }
 
@@ -1117,7 +1124,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 					}
 					hgFollowCount(c, p.series.FollowCount, 13.5, pal.muted)
 
-					if rn := s.RelatedNovel; rn != nil && strings.TrimSpace(rn.BookID) != "" {
+					if rn := hgEffectiveRelatedNovel(p); rn != nil && strings.TrimSpace(rn.BookID) != "" {
 						bookID := strings.TrimSpace(rn.BookID)
 						fullTitle := hgFirstNonEmpty(rn.Title, rn.ShortTitle)
 						displayTitle := hgFirstNonEmpty(rn.ShortTitle, rn.Title)
@@ -1239,15 +1246,18 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 			}
 		})
 
+		// Related works: source novel -> adaptations & parallel same-genre comics (#423)
+		a.hgDetailRelatedSection(c, h, p)
+
 		// Series reviews section
 		a.hgDetailReviewsSection(c, h, p)
 
-		// Related recommendations
-		if len(p.recommends) > 0 {
+		// Related recommendations (excluding cards already shown above)
+		if recs := hgDetailRemainingRecommends(p); len(recs) > 0 {
 			ui.Column(c.Key("hg-recs")).Gap(12).Children(func() {
-				ui.Text(c, tl("相关推荐")).FontSize(15).FontWeight(700).TextColor(pal.strong)
+				ui.Text(c, tl(hgDetailRecTitle(p))).FontSize(15).FontWeight(700).TextColor(pal.strong)
 				ui.ScrollHorizontal(c.Key("hg-recs-row")).Height(268+barGutter).Padding(0, 0, barGutter, 0).Gap(14).AlignItems(ui.Start).Children(func() {
-					for i, rec := range p.recommends {
+					for i, rec := range recs {
 						a.hgSeriesCard(c.Key(fmt.Sprintf("rec:%s:%d", rec.ID, i)), h, rec).Width(154)
 					}
 				})
@@ -1398,16 +1408,18 @@ func (a *app) hgSeriesCard(c *ui.Context, h *hgApp, s hg.Series) ui.Element {
 			if s.IsUpcoming() && a.hgReserved(s.ID) {
 				badge = "已预约 · " + badge
 			}
-			if badge != "" || s.Score != "" {
+			score := strings.TrimSpace(s.Score)
+			if badge != "" || score != "" {
+				metaFont := onOff(dense, float32(10), 11)
 				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(22, 8, 7, 8).Gap(6).AlignItems(ui.Center).
 					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.72), 180).Children(func() {
 					if badge != "" {
-						ui.Text(c, tl(badge)).FontSize(11).FontWeight(600).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+						ui.Text(c, tl(badge)).FontSize(metaFont).FontWeight(600).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 					} else {
 						ui.Spacer(c)
 					}
-					if s.Score != "" {
-						ui.Text(c, tl(s.Score)).FontSize(11).FontWeight(600).TextColor(ui.Hex("#ffd166")).SingleLine()
+					if score != "" {
+						ui.Text(c, tl(score)).FontSize(metaFont).FontWeight(600).TextColor(ui.Hex("#ffd166")).SingleLine().Shrink(1).MinWidth(0).MaxWidth(onOff(dense, float32(72), 116))
 					}
 				})
 			}

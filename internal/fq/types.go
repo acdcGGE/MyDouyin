@@ -72,6 +72,7 @@ var (
 	ErrNotShelfBackup     = errors.New("fq: not a shelf backup")
 	ErrSessionExpired     = errors.New("fq: web session expired or invalid")
 	ErrUnavailable        = errors.New("fq: upstream unavailable")
+	ErrReportCooling      = errors.New("fq: cloud progress report cooling down")
 )
 
 // Config configures Service. Call DefaultConfig(dir) to start with defaults
@@ -314,24 +315,52 @@ type CategoryPage struct {
 	SourceName   string         `json:"source_name,omitempty"`
 }
 
+// CloudProgress records the latest reading position fetched from Fanqie's cloud history.
+type CloudProgress struct {
+	BookID         string    `json:"book_id,omitempty"`
+	ItemID         string    `json:"item_id,omitempty"`
+	ChapterTitle   string    `json:"chapter_title,omitempty"`
+	ChapterOrder   int       `json:"chapter_order,omitempty"`
+	ProgressRate   float64   `json:"progress_rate,omitempty"`
+	ParagraphIndex int       `json:"paragraph_index,omitempty"`
+	UpdatedAt      time.Time `json:"updated_at,omitempty"`
+}
+
+// CloudProgressUpload carries one local reading position to report to Fanqie cloud APIs.
+type CloudProgressUpload struct {
+	SourceID       string
+	BookID         string
+	BookTitle      string
+	CoverURL       string
+	ItemID         string
+	ChapterTitle   string
+	ChapterOrder   int
+	ChapterTotal   int
+	ProgressRate   float64
+	ParagraphIndex int
+	ReadAt         time.Time
+}
+
 // ShelfItem tracks bookshelf membership and reading progress for one book.
 type ShelfItem struct {
-	BookID         string    `json:"book_id"`
-	SourceID       string    `json:"source_id,omitempty"`
-	Title          string    `json:"title"`
-	Author         string    `json:"author,omitempty"`
-	CoverURL       string    `json:"cover_url,omitempty"`
-	Category       string    `json:"category,omitempty"`
-	ChapterTotal   int       `json:"chapter_total,omitempty"`
-	LastItemID     string    `json:"last_item_id,omitempty"`
-	LastTitle      string    `json:"last_title,omitempty"`
-	LastOrder      int       `json:"last_order,omitempty"`
-	ParagraphIndex int       `json:"paragraph_index,omitempty"`
-	ScrollOffset   float64   `json:"scroll_offset,omitempty"`
-	InShelf        bool      `json:"in_shelf"`
-	AddedAt        time.Time `json:"added_at,omitempty"`
-	UpdatedAt      time.Time `json:"updated_at,omitempty"`
-	LastReadAt     time.Time `json:"last_read_at,omitempty"`
+	BookID         string         `json:"book_id"`
+	SourceID       string         `json:"source_id,omitempty"`
+	Title          string         `json:"title"`
+	Author         string         `json:"author,omitempty"`
+	CoverURL       string         `json:"cover_url,omitempty"`
+	Category       string         `json:"category,omitempty"`
+	ChapterTotal   int            `json:"chapter_total,omitempty"`
+	LastItemID     string         `json:"last_item_id,omitempty"`
+	LastTitle      string         `json:"last_title,omitempty"`
+	LastOrder      int            `json:"last_order,omitempty"`
+	ParagraphIndex int            `json:"paragraph_index,omitempty"`
+	ScrollOffset   float64        `json:"scroll_offset,omitempty"`
+	InShelf        bool           `json:"in_shelf"`
+	AddedAt        time.Time      `json:"added_at,omitempty"`
+	UpdatedAt      time.Time      `json:"updated_at,omitempty"`
+	LastReadAt     time.Time      `json:"last_read_at,omitempty"`
+	LocalReadAt    time.Time      `json:"local_read_at,omitempty"`
+	CloudProgress  *CloudProgress `json:"cloud_progress,omitempty"`
 }
 
 // Bookmark marks a saved paragraph inside a chapter.

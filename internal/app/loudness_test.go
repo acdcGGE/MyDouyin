@@ -44,6 +44,10 @@ func TestLoudnessNormSettingsPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if err := tt.Click("播放与弹幕"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if !tt.HasText("音量均衡") {
 		t.Fatalf("play settings missing 音量均衡: %q", tt.Texts())
 	}

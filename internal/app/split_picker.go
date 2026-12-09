@@ -235,6 +235,8 @@ func (a *app) splitFeed(m appMode) (items []hub.Item, loading bool, errText stri
 			}
 		}
 		return items, t.homeLoading, t.homeErr
+	case modeLive:
+		return a.liveSplitFeed()
 	}
 	return nil, false, ""
 }
@@ -364,12 +366,16 @@ func (a *app) sideModeSwitcher(c *ui.Context) {
 	}
 	open := a.split.menu == sideMenuMode
 	ui.PopoverBase(c.Key("split-side-mode-menu"), b, &open, func(panel ui.Element) {
-		panel.AttachTo(b, ui.AnchorBottomLeft, ui.AnchorTopLeft).Margin(6, 0, 0, 0).Padding(6).Gap(2).Width(272).Radius(12).
+		panel.AttachTo(b, ui.AnchorBottomLeft, ui.AnchorTopLeft).Margin(6, 0, 0, 0).Padding(6).Gap(4).Width(280).Radius(12).
 			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 14, 34, -6, pal.cardShadow).Role(ui.RoleMenu).FocusGroup(ui.Vertical).
 			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.97, Y: -4}, Exit: &ui.Motion{Scale: 0.98}})
 		panel.Children(func() {
-			for _, m := range sideModes {
-				a.sideModeItem(c, m)
+			for _, g := range a.visibleSideModeGroups() {
+				if len(g.modes) == 1 {
+					a.sideModeItem(c, g.modes[0])
+				} else {
+					a.sideModeGroupRow(c, g)
+				}
 			}
 		})
 	})
@@ -378,14 +384,34 @@ func (a *app) sideModeSwitcher(c *ui.Context) {
 	}
 }
 
-// sideModeItem is m in the side's mode menu, ticked while it is beside.
-// The main pane's mode goes beside while it plays (固定到分屏), and says
-// it is the main pane's while it plays nothing.
-func (a *app) sideModeItem(c *ui.Context, m appMode) {
-	beside, inMain := m == a.split.side, m == a.mode
+func (a *app) visibleSideModeGroups() []modeGroup {
+	filter := func(groups []modeGroup) []modeGroup {
+		out := make([]modeGroup, 0, len(groups))
+		for _, g := range groups {
+			ms := make([]appMode, 0, len(g.modes))
+			for _, m := range g.modes {
+				if sideable(m) {
+					ms = append(ms, m)
+				}
+			}
+			if len(ms) > 0 {
+				g.modes = ms
+				out = append(out, g)
+			}
+		}
+		return out
+	}
+	if out := filter(a.visibleModeGroups()); len(out) > 0 {
+		return out
+	}
+	return filter((modeLayout{}).groups())
+}
+
+func (a *app) sideModeState(m appMode) (beside, inMain, idle bool, sub string) {
+	beside, inMain = m == a.split.side, m == a.mode
 	mainPlaying := inMain && a.movable(m)
 	book := m == modeFanqie
-	sub := modeAbout[m].sub
+	sub = modeAbout[m].sub
 	switch {
 	case beside:
 		sub = onOff(book, "在副栏阅读", "在副栏播放")
@@ -394,7 +420,56 @@ func (a *app) sideModeItem(c *ui.Context, m appMode) {
 	case inMain:
 		sub = "主栏在用"
 	}
-	idle := inMain && !mainPlaying
+	idle = inMain && !mainPlaying
+	return beside, inMain, idle, sub
+}
+
+func (a *app) pickSideMode(m appMode, inMain bool) {
+	a.split.menu = sideMenuNone
+	if inMain {
+		a.splitPin()
+		return
+	}
+	a.splitSetSide(m)
+}
+
+// sideModeGroupRow renders a multi-mode sideable group (e.g. [B站 | YouTube],
+// [人人 | MyTV]) as compact side-by-side segmented pill items on one row.
+func (a *app) sideModeGroupRow(c *ui.Context, g modeGroup) {
+	ui.Row(c.Key("split-side-group:"+g.id.String())).Padding(3).Gap(4).Radius(9).AlignItems(ui.Center).
+		Background(pal.pillBg).Border(1, pal.hairline).Children(func() {
+		for _, m := range g.modes {
+			beside, inMain, idle, sub := a.sideModeState(m)
+			b := ui.ButtonBase(c.Key("split-side:"+m.String())).Role(ui.RoleMenuItemRadio).Checked(beside).Disabled(idle).
+				Row().Grow(1).Shrink(1).MinWidth(0).Height(36).Padding(0, 8).Gap(6).Radius(7).
+				AlignItems(ui.Center).Justify(ui.Center).FocusRing(false).
+				Label(tl("副栏看 " + modeTitle(m))).Tooltip(tl(modeTitle(m) + " · " + sub))
+			switch {
+			case !idle && (b.Hovered() || b.FocusVisible()):
+				b.Background(pal.popoverHover)
+			case beside:
+				b.Background(pal.raised).Border(1, pal.hairline)
+			}
+			b.Children(func() {
+				ui.Image(c, modeLogo(m)).Size(20, 20).Opacity(onOff(idle, float32(0.45), 1))
+				ui.Text(c, tl(modeAbout[m].short)).FontSize(12.5).FontWeight(onOff(beside, 700, 600)).
+					TextColor(onOff(idle, pal.faint, onOff(beside, pal.strong, pal.text))).SingleLine()
+				if beside {
+					ui.Icon(c, iconCheck).Size(12, 12).TextColor(pal.accent)
+				}
+			})
+			if b.Clicked() && !idle && !beside {
+				a.pickSideMode(m, inMain)
+			}
+		}
+	})
+}
+
+// sideModeItem is m in the side's mode menu, ticked while it is beside.
+// The main pane's mode goes beside while it plays (固定到分屏), and says
+// it is the main pane's while it plays nothing.
+func (a *app) sideModeItem(c *ui.Context, m appMode) {
+	beside, inMain, idle, sub := a.sideModeState(m)
 	b := ui.ButtonBase(c.Key("split-side:"+m.String())).Role(ui.RoleMenuItemRadio).Checked(beside).Disabled(idle).
 		Row().Padding(7, 9).Gap(10).Radius(9).AlignItems(ui.Center).FocusRing(false).Label(tl("副栏看 " + modeTitle(m)))
 	if !idle && (b.Hovered() || b.FocusVisible()) {
@@ -416,12 +491,7 @@ func (a *app) sideModeItem(c *ui.Context, m appMode) {
 	if !b.Clicked() || idle || beside {
 		return
 	}
-	a.split.menu = sideMenuNone
-	if inMain {
-		a.splitPin()
-		return
-	}
-	a.splitSetSide(m)
+	a.pickSideMode(m, inMain)
 }
 
 func sidePickerHead(c *ui.Context, title, note string) {

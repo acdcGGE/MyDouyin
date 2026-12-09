@@ -373,19 +373,27 @@ private fun KeyHintLabel(keys: String, label: String) {
 
 /**
  * A QR code drawn with ZXing; dark modules on white so phones scan it from across the room.
- * A `data:image/...;base64,` [content] is already a QR image (Hongguo's login) and is shown as it is.
  */
 @Composable
 fun QrCode(content: String, size: Dp, modifier: Modifier = Modifier) {
-    val bitmap = remember(content) { dataImage(content) ?: qrBitmap(content, 480) }
+    val bitmap = remember(content) {
+        if (content.startsWith("data:image/")) dataImage(content) else qrBitmap(content, 480)
+    }
     Box(modifier.size(size).clip(RoundedCornerShape(12.dp)).background(Color.White).padding(10.dp)) {
         if (bitmap != null) Image(bitmap, null, Modifier.fillMaxSize(), filterQuality = FilterQuality.None)
     }
 }
 
-private fun dataImage(content: String): ImageBitmap? {
+internal fun decodeDataImageBase64(content: String): String? {
     if (!content.startsWith("data:image/")) return null
-    val bytes = runCatching { android.util.Base64.decode(content.substringAfter(","), android.util.Base64.DEFAULT) }.getOrNull() ?: return null
+    val comma = content.indexOf(',')
+    if (comma < 0) return null
+    return content.substring(comma + 1).trim().replace('-', '+').replace('_', '/').takeIf { it.isNotEmpty() }
+}
+
+private fun dataImage(content: String): ImageBitmap? {
+    val b64 = decodeDataImageBase64(content) ?: return null
+    val bytes = runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) }.getOrNull() ?: return null
     return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
 }
 

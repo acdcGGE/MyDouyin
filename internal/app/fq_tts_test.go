@@ -335,14 +335,10 @@ func TestFQTTSSettingsPrivacyNoticeAndKeychainIsolation(t *testing.T) {
 	installStubTTS(a, sys, &stubTTSProvider{id: tts.ProviderOpenAI})
 
 	tt.SetSize(1024, 780)
-	a.settingsOpen = true
+	a.openModeSettings(modeFanqie)
 	a.settingsFQTTSOpen = true
 	a.fqTTS.provider = tts.ProviderOpenAI
 	a.fqTTS.openAIBaseURL = "http://127.0.0.1:8880/v1"
-	tt.Frame()
-	if err := tt.Click("频道与账号"); err != nil {
-		t.Fatalf("click 频道与账号: %v", err)
-	}
 	tt.Frame()
 	waitFQ(t, a, tt, func() bool { return a.fqTTS.voicesLoaded }, "system voices loaded")
 	tt.Frame()

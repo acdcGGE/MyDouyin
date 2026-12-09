@@ -664,12 +664,13 @@ type fqApp struct {
 	rank *fqRankState
 
 	// Wave 3 sub-states (types defined in fq_seams.go and owned by fq_reader.go / fq_auth.go / fq_hg_link.go)
-	reader    fqReaderState
-	authUI    fqAuthUIState
-	hgLink    fqHGLinkState
-	tts       fqTTSState
-	shelfSync fqShelfSyncState
-	batch     fqBatchState
+	reader       fqReaderState
+	authUI       fqAuthUIState
+	hgLink       fqHGLinkState
+	tts          fqTTSState
+	shelfSync    fqShelfSyncState
+	progressSync fqProgressSyncState
+	batch        fqBatchState
 }
 
 func newFQApp(cfg fq.Config) *fqApp {
@@ -852,6 +853,7 @@ func (f *fqApp) fqNeighborChapters(sourceID, bookID, itemID string, ch *fq.Chapt
 func (a *app) fqSelectRoot(root fqRootKind) {
 	f := a.ensureFQ()
 	if top := f.top(); top != nil && top.kind == fqPageReader {
+		a.fqAutoReadStop()
 		a.fqTTSStop()
 		a.fqReaderCheckpoint()
 	}
@@ -885,6 +887,7 @@ func (a *app) fqPop() {
 		return
 	}
 	if f.stack[len(f.stack)-1].kind == fqPageReader {
+		a.fqAutoReadStop()
 		a.fqTTSStop()
 		a.fqReaderCheckpoint()
 	}
@@ -1642,7 +1645,11 @@ func (a *app) fqLoadDetail(d *fqDetailState, refreshDir bool) {
 			d.dir = dir
 			d.applyVolumes(dir.Volumes, dir.Chapters)
 			if f.svc != nil {
+				f.reloadLocal()
 				f.cacheStats = f.svc.CacheStats()
+			}
+			if top := f.top(); top != nil && top.kind == fqPageReader && f.reader.bookID == bookID && f.reader.sourceID == srcID {
+				a.fqProgressEvaluateActive(f)
 			}
 		})
 	}()
@@ -1700,9 +1707,25 @@ func (a *app) fqStartOrResume(d *fqDetailState) {
 		return
 	}
 	f := a.ensureFQ()
-	if item, ok := f.shelfLookup(d.sourceID, d.bookID); ok && item.LastItemID != "" {
-		a.fqOpenChapter(d.sourceID, d.bookID, item.LastItemID, item.LastOrder)
-		return
+	if item, ok := f.shelfLookup(d.sourceID, d.bookID); ok {
+		if item.LastItemID != "" {
+			a.fqOpenChapter(d.sourceID, d.bookID, item.LastItemID, item.LastOrder)
+			return
+		}
+		if item.LastOrder > 0 && len(d.chapters) > 0 {
+			for i, ch := range d.chapters {
+				ord := fqChapterOrder(ch.Order, ch.RealOrder, i+1)
+				if ord == item.LastOrder {
+					a.fqOpenChapter(d.sourceID, d.bookID, ch.ItemID, ord)
+					return
+				}
+			}
+			if item.LastOrder <= len(d.chapters) {
+				ch := d.chapters[item.LastOrder-1]
+				a.fqOpenChapter(d.sourceID, d.bookID, ch.ItemID, fqChapterOrder(ch.Order, ch.RealOrder, item.LastOrder))
+				return
+			}
+		}
 	}
 	if len(d.chapters) > 0 {
 		ch := d.chapters[0]
@@ -1735,6 +1758,10 @@ func (a *app) fqResumeShelfItem(it fq.ShelfItem) {
 }
 
 func (a *app) fqRecordReadProgress(sourceID, bookID, itemID, chapterTitle string, order, paraIdx int, scrollOffset float64) {
+	a.fqRecordReadProgressOnOpen(sourceID, bookID, itemID, chapterTitle, order, paraIdx, scrollOffset, false)
+}
+
+func (a *app) fqRecordReadProgressOnOpen(sourceID, bookID, itemID, chapterTitle string, order, paraIdx int, scrollOffset float64, preserveReopenTime bool) {
 	f := a.fq
 	if f == nil || f.svc == nil || bookID == "" || itemID == "" {
 		return
@@ -1749,13 +1776,21 @@ func (a *app) fqRecordReadProgress(sourceID, bookID, itemID, chapterTitle string
 		ParagraphIndex: paraIdx,
 		ScrollOffset:   scrollOffset,
 	}
-	if existing, ok := f.svc.GetShelfItem(srcID, bookID); ok {
-		item.Title = existing.Title
-		item.Author = existing.Author
-		item.CoverURL = existing.CoverURL
-		item.Category = existing.Category
-		item.ChapterTotal = existing.ChapterTotal
-		item.InShelf = existing.InShelf
+	var existing fq.ShelfItem
+	var hasExisting bool
+	if ex, ok := f.svc.GetShelfItem(srcID, bookID); ok {
+		existing = ex
+		hasExisting = true
+		item.Title = ex.Title
+		item.Author = ex.Author
+		item.CoverURL = ex.CoverURL
+		item.Category = ex.Category
+		item.ChapterTotal = ex.ChapterTotal
+		item.InShelf = ex.InShelf
+		if preserveReopenTime && ex.LastItemID == itemID {
+			item.LastReadAt = ex.LastReadAt
+			item.LocalReadAt = fq.LocalReadTime(ex)
+		}
 	}
 	if d := f.detailFor(srcID, bookID); d != nil {
 		s := d.currentSummary()
@@ -1770,6 +1805,14 @@ func (a *app) fqRecordReadProgress(sourceID, bookID, itemID, chapterTitle string
 	if item.Title == "" && f.reader.chapter != nil {
 		item.Title = f.reader.chapter.BookName
 		item.Author = fqFirstNonEmpty(item.Author, f.reader.chapter.Author)
+	}
+	if preserveReopenTime && hasExisting && existing.LastItemID == itemID &&
+		existing.LastOrder == item.LastOrder &&
+		existing.LastTitle == item.LastTitle &&
+		existing.Title == item.Title &&
+		existing.ParagraphIndex == item.ParagraphIndex &&
+		existing.ScrollOffset == item.ScrollOffset {
+		return
 	}
 	saved, err := f.svc.SetProgress(item)
 	if err != nil {

@@ -15,7 +15,10 @@ import (
 	"time"
 )
 
-const authSecretKey = "fanqie-web-session"
+// AuthSecretKey is the SecretStore key holding the persisted Fanqie web session.
+const AuthSecretKey = "fanqie-web-session"
+
+const authSecretKey = AuthSecretKey
 
 var allowedFanqieCookies = map[string]bool{
 	"sessionid":               true,

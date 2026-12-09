@@ -25,6 +25,7 @@ func TestCommentsBelowTheVideo(t *testing.T) {
 		tt.Frame()
 	}
 	click("设置")
+	click("播放与弹幕")
 	click("互动面板位置选择")
 	click("下方")
 	click("关闭设置")

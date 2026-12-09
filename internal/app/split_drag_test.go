@@ -156,6 +156,13 @@ func TestSplitDragShortVideoSwapsWithLongVideo(t *testing.T) {
 	a.edge = modeDock{open: true}
 	tt.Move(30, 400)
 	tt.Frame()
+	// Hover the Short Video dock tile to reveal its sibling flyout tab for MyTikTok.
+	dyTile, ok := tt.Find("切换到 MyDouyin")
+	if !ok {
+		t.Fatalf("no Short Video dock tile: %q", tt.Texts())
+	}
+	tt.Move(dyTile.X+dyTile.W/2, dyTile.Y+dyTile.H/2)
+	tt.Frame()
 	dragOver(t, tt, "切换到 MyTikTok", 950, 400)
 	if a.edge.open {
 		t.Fatal("the dock stayed out while its mode was dragged")

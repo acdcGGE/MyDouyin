@@ -44,7 +44,7 @@
         "name": "MyDouyin",
         "alternateName": ["MyDouyin", "MyHongguo", "MyTikTok", "MyBili", "MyYouTube", "MyRenren", "MyTV", "TVBox 电脑版", "红果短剧电脑版", "抖音桌面客户端", "B站桌面客户端", "YouTube 桌面客户端", "人人视频电脑版"],
         "applicationCategory": "MultimediaApplication",
-        "operatingSystem": "macOS 13+ (Apple Silicon, Intel), Windows 10, Windows 11 (x64)",
+        "operatingSystem": "macOS 13+ (Apple Silicon, Intel), Windows 10, Windows 11 (x64, ARM64)",
         "softwareVersion": "0.2.57",
         "isAccessibleForFree": true,
         "offers": {
@@ -72,7 +72,7 @@
           "https://mydouyin.pages.dev/screenshots/hongguo-detail.webp",
           "https://mydouyin.pages.dev/screenshots/hongguo-player.webp"
         ],
-        "description": "MyDouyin 是支持 macOS 13 Ventura 及以上（Apple Silicon / Intel）与 Windows 10/11（x64）的开源原生七合一视频桌面客户端，单窗口集成抖音、红果短剧、TikTok、哔哩哔哩、YouTube、人人视频与 TVBox 影视，原生硬件解码，无需 Electron、安卓模拟器、FFmpeg 或 yt-dlp。"
+        "description": "MyDouyin 是支持 macOS 13 Ventura 及以上（Apple Silicon / Intel）与 Windows 10/11（x64 / ARM64）的开源原生七合一视频桌面客户端，单窗口集成抖音、红果短剧、TikTok、哔哩哔哩、YouTube、人人视频与 TVBox 影视，原生硬件解码，无需 Electron、安卓模拟器、FFmpeg 或 yt-dlp。"
       },
       {
         "@type": "HowTo",
@@ -82,7 +82,7 @@
           {
             "@type": "HowToStep",
             "name": "下载对应系统安装包",
-            "text": "macOS（13 Ventura 及以上）下载 arm64.dmg（Apple Silicon）或 amd64.dmg（Intel）镜像并拖入应用程序；Windows 10/11 下载 setup-amd64.exe 安装程序或免安装绿色包。"
+            "text": "macOS（13 Ventura 及以上）下载 arm64.dmg（Apple Silicon）或 amd64.dmg（Intel）镜像并拖入应用程序；Windows 10/11 下载 setup-amd64.exe（x64）或 setup-arm64.exe（ARM64）安装程序或对应免安装绿色包。"
           },
           {
             "@type": "HowToStep",
@@ -1721,7 +1721,7 @@
           </div>
           <div class="spec-item">
             <dt data-i18n="s2k">支持平台</dt>
-            <dd data-i18n="s2v">macOS（Apple Silicon 与 Intel，macOS 13 及以上）与 Windows 10 / 11（x64）</dd>
+            <dd data-i18n="s2v">macOS（Apple Silicon 与 Intel，macOS 13 及以上）与 Windows 10 / 11（x64 / ARM64）</dd>
           </div>
           <div class="spec-item">
             <dt data-i18n="s3k">原生解码与流媒体</dt>
@@ -2242,7 +2242,7 @@
         <div class="install-box reveal">
           <div class="os-tabs" role="tablist" aria-label="选择操作系统">
             <button type="button" class="os-tab" id="ostab-mac" data-os="mac" role="tab" aria-selected="true">macOS 13+（Apple Silicon / Intel）</button>
-            <button type="button" class="os-tab" id="ostab-win" data-os="win" role="tab" aria-selected="false">Windows 10 / 11（x64）</button>
+            <button type="button" class="os-tab" id="ostab-win" data-os="win" role="tab" aria-selected="false">Windows 10 / 11（x64 / ARM64）</button>
           </div>
 
           <div class="os-pane" data-os-pane="mac" role="tabpanel" aria-labelledby="ostab-mac">
@@ -2297,15 +2297,29 @@
               <div class="dl-list">
                 <a class="dl-card" id="dlWinExe" href="https://dl.imclawd.tech/mydouyin/mydouyin-setup-0.2.57-amd64.exe">
                   <div>
-                    <strong data-i18n="winExeName">Windows 安装程序（推荐）</strong>
+                    <strong data-i18n="winExeName">Windows 安装程序（x64，推荐）</strong>
                     <span id="winExeFile">mydouyin-setup-0.2.57-amd64.exe</span>
+                  </div>
+                  <span class="dl-arrow" aria-hidden="true">↓</span>
+                </a>
+                <a class="dl-card" id="dlWinArmExe" href="https://dl.imclawd.tech/mydouyin/mydouyin-setup-0.2.57-arm64.exe">
+                  <div>
+                    <strong data-i18n="winArmExeName">Windows 安装程序（ARM64 / 骁龙）</strong>
+                    <span id="winArmExeFile">mydouyin-setup-0.2.57-arm64.exe</span>
                   </div>
                   <span class="dl-arrow" aria-hidden="true">↓</span>
                 </a>
                 <a class="dl-card" id="dlWinTar" href="https://dl.imclawd.tech/mydouyin/mydouyin-0.2.57-windows-amd64.tar.gz">
                   <div>
-                    <strong data-i18n="winTarName">Windows 免安装绿色版</strong>
+                    <strong data-i18n="winTarName">Windows 免安装绿色版（x64）</strong>
                     <span id="winTarFile">mydouyin-0.2.57-windows-amd64.tar.gz</span>
+                  </div>
+                  <span class="dl-arrow" aria-hidden="true">↓</span>
+                </a>
+                <a class="dl-card" id="dlWinArmTar" href="https://dl.imclawd.tech/mydouyin/mydouyin-0.2.57-windows-arm64.tar.gz">
+                  <div>
+                    <strong data-i18n="winArmTarName">Windows 免安装绿色版（ARM64）</strong>
+                    <span id="winArmTarFile">mydouyin-0.2.57-windows-arm64.tar.gz</span>
                   </div>
                   <span class="dl-arrow" aria-hidden="true">↓</span>
                 </a>
@@ -2468,7 +2482,7 @@
           releaseDesc: "开源免费 · 七合一原生桌面端 · macOS 13+（Apple Silicon / Intel）& Windows 10/11",
           heroTitle: '<span class="accent-word">抖音 · 红果 · TikTok · B站 · YouTube · 人人视频 · TVBox</span><br>一个原生桌面客户端搞定。',
           heroSub: "MyDouyin 是基于 Go 与 MyGo 构建的开源原生七合一视频桌面端，支持 macOS 13 Ventura 及以上（Apple Silicon / Intel）与 Windows 10/11。无需 Electron、安卓模拟器、FFmpeg、Node 或 yt-dlp，单窗硬解畅看六大平台，以及你自己添加的 TVBox 订阅、网盘与直播源；国内平台直连，海外平台走代理。",
-          dlMac: "免费下载 macOS 版（Apple Silicon）", dlWin: "免费下载 Windows 版（x64）", allInstall: "安装步骤 ↓",
+          dlMac: "免费下载 macOS 版（Apple Silicon）", dlWin: "免费下载 Windows 版（x64）", dlWinArm: "免费下载 Windows 版（ARM64）", allInstall: "安装步骤 ↓",
           badge1: "⌘1–⌘7 七模式秒切 · 未进入零后台请求", badge2: "无需安卓模拟器、FFmpeg、yt-dlp 或商店扩展", badge3: "国内四端直连 · TikTok / YouTube / MyTV 共用海外代理",
           tabSplit: "抖音 / 红果切幕对比", tabPlayer: "抖音原生播放与弹幕", tabHgDetail: "红果短剧选集与剧评", tabHgPlayer: "红果短剧连播与弹幕",
           splitHint: "↔ 左右拖动切幕，体验同一窗口里的原生双主题与模式切换", orbitLabel: "抖音引力场", dualOrbitLabel: "红果双星引力场",
@@ -2481,7 +2495,7 @@
           whatTitle: "MyDouyin 七模式桌面客户端是什么？",
           whatDesc: "MyDouyin 是一款面向 macOS 13 Ventura 及以上（Apple Silicon / Intel）和 Windows 10/11 的开源原生桌面视频软件，把抖音、红果短剧、TikTok、哔哩哔哩、YouTube、人人视频与 TVBox 影视放进同一个轻量化窗口。界面与播放直接调用系统原生能力，不常驻 Chromium / Electron，也不需要安卓模拟器或外部命令行工具。",
           s1k: "七模式一体", s1v: "MyDouyin（⌘1）、MyHongguo（⌘2）、MyTikTok（⌘3）、MyBili（⌘4）、MyYouTube（⌘5）、MyRenren（⌘6）、MyTV（⌘7），单窗秒切",
-          s2k: "支持平台", s2v: "macOS（Apple Silicon 与 Intel，macOS 13 及以上）与 Windows 10 / 11（x64）",
+          s2k: "支持平台", s2v: "macOS（Apple Silicon 与 Intel，macOS 13 及以上）与 Windows 10 / 11（x64 / ARM64）",
           s3k: "原生解码与流媒体", s3v: "AVFoundation 零写盘 / Media Foundation 硬解，内置红果 CENC、B站 DASH→HLS、YouTube 纯 Go SABR、人人视频 CDN 自动容灾与 MyTV 的 MKV / TS 纯 Go 转封装",
           s4k: "国内外代理隔离", s4v: "TikTok、YouTube 与 MyTV 共用海外代理（自动跟随系统代理或手动填写），MyTV 视频流先直连；抖音、红果、B站与人人视频保持直连",
           s5k: "登录与免登录", s5v: "红果与 MyTV 无需账号；抖音、B站、YouTube 与人人视频免登录可看公开内容；各模式登录会话各自独立存本机",
@@ -2560,7 +2574,7 @@
           r4k: "解码、内存与依赖", r4a: "macOS ~65 MB 原生硬解零写盘，Windows 原生硬解；免 FFmpeg / yt-dlp / Node", r4b: "多开视频标签后内存持续暴涨、硬盘持续写缓存", r4c: "常驻 500 MB–2 GB+ 内存，风扇噪音与发烫明显",
           r5k: "字幕、弹幕与伴随", r5a: "TikTok / YouTube 双语字幕、B站分段弹幕、人人精选弹幕、全局历史与置顶 ⌘⇧T", r5b: "各平台交互割裂，需要安装多个油猴脚本拼凑", r5c: "体积庞大，每次升级需重新下载完整安装包",
           instTitle: "如何在 macOS 和 Windows 上下载安装 MyDouyin", instSub: "安装包优先通过 Cloudflare R2 全球节点高速直连分发，同时同步至 GitHub Releases 并附带 SHA256SUMS 校验和，支持安装后在应用内一键签名增量升级。",
-          macDmgName: "macOS 安装镜像（Apple Silicon，推荐）", macIntelName: "macOS 安装镜像（Intel）", macTarName: "macOS 便携压缩包", winExeName: "Windows 安装程序（推荐）", winTarName: "Windows 免安装绿色版",
+          macDmgName: "macOS 安装镜像（Apple Silicon，推荐）", macIntelName: "macOS 安装镜像（Intel）", macTarName: "macOS 便携压缩包", winExeName: "Windows 安装程序（x64，推荐）", winArmExeName: "Windows 安装程序（ARM64 / 骁龙）", winTarName: "Windows 免安装绿色版（x64）", winArmTarName: "Windows 免安装绿色版（ARM64）",
           shaName: "文件完整性校验 SHA256SUMS", copyBtn: "复制命令", copied: "已复制",
           macGateLabel: "macOS 首次打开提示「无法验证开发者 / 已损坏」解决命令",
           macS1: "双击打开 .dmg，将 MyDouyin.app 拖进「应用程序」文件夹（需 macOS 13 Ventura 及以上）。",
@@ -2601,7 +2615,7 @@
           releaseDesc: "Free & Open Source · 7-in-1 Native Desktop · macOS 13+ (Apple Silicon / Intel) & Windows 10/11",
           heroTitle: '<span class="accent-word">Douyin · Hongguo · TikTok · bilibili · YouTube · Renren · TVBox</span><br>in One Native Desktop App.',
           heroSub: "MyDouyin is an open-source 7-in-1 native video client built with Go and MyGo for macOS 13 Ventura+ (Apple Silicon / Intel) and Windows 10/11. No Electron, Android emulators, FFmpeg, Node, or yt-dlp. Play all six platforms, plus the TVBox subscriptions, drives, and live sources you add yourself, with OS hardware decode. Domestic platforms connect directly and overseas platforms go through a proxy.",
-          dlMac: "Free Download for macOS (Apple Silicon)", dlWin: "Free Download for Windows (x64)", allInstall: "Install Guide ↓",
+          dlMac: "Free Download for macOS (Apple Silicon)", dlWin: "Free Download for Windows (x64)", dlWinArm: "Free Download for Windows (ARM64)", allInstall: "Install Guide ↓",
           badge1: "Cmd+1–Cmd+7 instant mode switch · Lazy zero-traffic startup", badge2: "No Android emulators, FFmpeg, yt-dlp, or Store codecs", badge3: "Four domestic modes direct · Shared overseas proxy for TikTok, YouTube & MyTV",
           tabSplit: "Douyin / Hongguo Curtain", tabPlayer: "Douyin Player & Danmaku", tabHgDetail: "Hongguo Episodes & Reviews", tabHgPlayer: "Hongguo Series Player",
           splitHint: "↔ Drag the curtain to preview themes and modes inside one native window", orbitLabel: "Douyin Orbit", dualOrbitLabel: "Hongguo Dual-Wing Orbit",
@@ -2614,7 +2628,7 @@
           whatTitle: "What is MyDouyin?",
           whatDesc: "MyDouyin is an open-source native desktop client for macOS 13 Ventura+ (Apple Silicon / Intel) and Windows 10/11 combining Douyin, Hongguo Short Dramas, TikTok, bilibili, YouTube, Renren Video, and TVBox sources in one window. UI and playback run natively without Electron, Android emulators, or external binaries.",
           s1k: "Seven modes in one", s1v: "MyDouyin (Cmd+1), MyHongguo (Cmd+2), MyTikTok (Cmd+3), MyBili (Cmd+4), MyYouTube (Cmd+5), MyRenren (Cmd+6), MyTV (Cmd+7)",
-          s2k: "Supported OS", s2v: "macOS (Apple Silicon & Intel, macOS 13+) & Windows 10 / 11 (x64)",
+          s2k: "Supported OS", s2v: "macOS (Apple Silicon & Intel, macOS 13+) & Windows 10 / 11 (x64 / ARM64)",
           s3k: "Native streaming", s3v: "AVFoundation zero-disk-cache / Media Foundation, built-in Hongguo CENC, bilibili DASH→HLS, pure-Go YouTube SABR, Renren CDN failover & MyTV pure-Go MKV / TS remuxing",
           s4k: "Proxy isolation", s4v: "TikTok, YouTube & MyTV share the overseas proxy (auto-follows OS proxy or manual), MyTV streams try direct first; Douyin, Hongguo, bilibili & Renren stay direct",
           s5k: "Account model", s5v: "Hongguo and MyTV need no account; Douyin, bilibili, YouTube & Renren browse public feeds without login; isolated local sessions per mode",
@@ -2693,7 +2707,7 @@
           r4k: "Decode & dependencies", r4a: "~65 MB macOS zero-disk-cache decode, native Windows decode; no FFmpeg / yt-dlp / Node", r4b: "Memory climbs and disk caches grow across video tabs", r4c: "500 MB–2 GB+ resident memory and loud fans",
           r5k: "Subtitles, danmaku & PiP", r5a: "Bilingual subs, bilibili segmented danmaku, Renren curated danmaku, unified history & Always on Top", r5b: "Fragmented UX patched together with userscripts", r5c: "Huge installers and full manual re-downloads",
           instTitle: "How to Download and Install MyDouyin on macOS and Windows", instSub: "Downloads are served directly from Cloudflare R2 edge nodes and mirrored on GitHub Releases with SHA256SUMS verification and one-click signed delta updates.",
-          macDmgName: "macOS Disk Image (Apple Silicon, Recommended)", macIntelName: "macOS Disk Image (Intel)", macTarName: "macOS Portable Archive", winExeName: "Windows Installer (Recommended)", winTarName: "Windows Portable Archive",
+          macDmgName: "macOS Disk Image (Apple Silicon, Recommended)", macIntelName: "macOS Disk Image (Intel)", macTarName: "macOS Portable Archive", winExeName: "Windows Installer (x64, Recommended)", winArmExeName: "Windows Installer (ARM64 / Snapdragon)", winTarName: "Windows Portable Archive (x64)", winArmTarName: "Windows Portable Archive (ARM64)",
           shaName: "Checksums (SHA256SUMS)", copyBtn: "Copy", copied: "Copied",
           macGateLabel: "Fix macOS Gatekeeper warning on first launch",
           macS1: "Open the .dmg and drag MyDouyin.app into Applications (requires macOS 13 Ventura or later).",
@@ -2964,13 +2978,16 @@
       window.addEventListener("hashchange", syncHashMode);
 
       const isWin = /Windows/i.test(navigator.userAgent);
+      let isWinArm64 = isWin && /\b(?:ARM64|AArch64)\b/i.test(navigator.userAgent);
       const cfBase = "https://dl.imclawd.tech/mydouyin/";
       let latestUrls = {
         macDmg: cfBase + "mydouyin-0.2.57-arm64.dmg",
         macIntel: cfBase + "mydouyin-0.2.57-amd64.dmg",
         macTar: cfBase + "mydouyin-0.2.57-darwin-arm64.tar.gz",
         winExe: cfBase + "mydouyin-setup-0.2.57-amd64.exe",
+        winArmExe: cfBase + "mydouyin-setup-0.2.57-arm64.exe",
         winTar: cfBase + "mydouyin-0.2.57-windows-amd64.tar.gz",
+        winArmTar: cfBase + "mydouyin-0.2.57-windows-arm64.tar.gz",
         sha: cfBase + "SHA256SUMS"
       };
 
@@ -2993,12 +3010,24 @@
         const pTxt = document.getElementById("primaryDlText");
         const sTxt = document.getElementById("secondaryDlText");
         if (isWin) {
-          pBtn.href = latestUrls.winExe; pTxt.textContent = d.dlWin;
+          pBtn.href = isWinArm64 ? latestUrls.winArmExe : latestUrls.winExe;
+          pTxt.textContent = isWinArm64 ? d.dlWinArm : d.dlWin;
           sBtn.href = latestUrls.macDmg; sTxt.textContent = d.dlMac;
         } else {
           pBtn.href = latestUrls.macDmg; pTxt.textContent = d.dlMac;
           sBtn.href = latestUrls.winExe; sTxt.textContent = d.dlWin;
         }
+      }
+
+      if (isWin && navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === "function") {
+        navigator.userAgentData.getHighEntropyValues(["architecture"])
+          .then((ua) => {
+            if (ua && /^arm/i.test(String(ua.architecture || ""))) {
+              isWinArm64 = true;
+              applyOSPrimaryCTA();
+            }
+          })
+          .catch(() => {});
       }
 
       document.querySelectorAll(".copy-btn").forEach((btn) => {
@@ -3027,14 +3056,18 @@
           const intel = find(/-amd64\.dmg$/i);
           const mtar = find(/darwin-arm64\.tar\.gz$/i);
           const exe = find(/setup-.*amd64\.exe$/i);
+          const armExe = find(/setup-.*arm64\.exe$/i);
           const wtar = find(/windows-amd64\.tar\.gz$/i);
+          const armWtar = find(/windows-arm64\.tar\.gz$/i);
           const sha = find(/^SHA256SUMS$/i);
           const cfUrl = (asset) => cfBase + encodeURIComponent(asset.name);
           if (dmg) { latestUrls.macDmg = cfUrl(dmg); document.getElementById("dlMacDmg").href = cfUrl(dmg); document.getElementById("macDmgFile").textContent = dmg.name; }
           if (intel) { latestUrls.macIntel = cfUrl(intel); document.getElementById("dlMacIntel").href = cfUrl(intel); document.getElementById("macIntelFile").textContent = intel.name; }
           if (mtar) { latestUrls.macTar = cfUrl(mtar); document.getElementById("dlMacTar").href = cfUrl(mtar); document.getElementById("macTarFile").textContent = mtar.name; }
           if (exe) { latestUrls.winExe = cfUrl(exe); document.getElementById("dlWinExe").href = cfUrl(exe); document.getElementById("winExeFile").textContent = exe.name; }
+          if (armExe) { latestUrls.winArmExe = cfUrl(armExe); document.getElementById("dlWinArmExe").href = cfUrl(armExe); document.getElementById("winArmExeFile").textContent = armExe.name; }
           if (wtar) { latestUrls.winTar = cfUrl(wtar); document.getElementById("dlWinTar").href = cfUrl(wtar); document.getElementById("winTarFile").textContent = wtar.name; }
+          if (armWtar) { latestUrls.winArmTar = cfUrl(armWtar); document.getElementById("dlWinArmTar").href = cfUrl(armWtar); document.getElementById("winArmTarFile").textContent = armWtar.name; }
           if (sha) { latestUrls.sha = cfUrl(sha); document.getElementById("dlSha1").href = cfUrl(sha); document.getElementById("dlSha2").href = cfUrl(sha); }
           applyOSPrimaryCTA();
         })

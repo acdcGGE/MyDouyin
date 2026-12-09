@@ -39,6 +39,13 @@ const (
 	tvExtBuiltIn                  // the built-in player, chosen by hand or after a failed handoff
 )
 
+// tvTrackProvider exposes container audio tracks and live-collected embedded
+// subtitles from the active playback stream (implemented by *media.Live).
+type tvTrackProvider interface {
+	MKVTracks() (audio []media.AudioTrack, activeAudio uint64, subs []media.SubtitleTrack)
+	MKVSubtitleAt(trackNum uint64, at time.Duration) string
+}
+
 // tvPlayer is MyTV's active player: a VOD episode on one route, or a live
 // channel on one of its lines. Both share the stage, controls and drawer.
 type tvPlayer struct {
@@ -96,13 +103,14 @@ type tvPlayer struct {
 	seekWait seekWait
 	dragAt   float32
 
-	hud         hgStageHUD
-	speedOpen   bool
-	volumeOpen  bool
-	streamOpen  bool
-	subMenuOpen bool
-	skipOpen    bool
-	castOpen    bool
+	hud           hgStageHUD
+	speedOpen     bool
+	volumeOpen    bool
+	streamOpen    bool
+	audioMenuOpen bool
+	subMenuOpen   bool
+	skipOpen      bool
+	castOpen      bool
 
 	// 片头片尾: the title's skip rule, and where a freshly opened stream
 	// starts, settled once its duration is known (AVPlayer reports 0 at first).
@@ -129,6 +137,14 @@ type tvPlayer struct {
 	subIdx     int // -1 off
 	subLoading bool
 	subGen     int
+
+	// Container-embedded MKV tracks (multi-audio + live-extracted text subtitles).
+	audioTracks   []media.AudioTrack
+	audioTrackNum uint64
+	wantAudioNum  uint64
+	embedSubs     []media.SubtitleTrack
+	embedSubNum   uint64 // active embedded subtitle track number; 0 = off
+	embedSubAuto  bool   // true once initial auto-selection ran or user chose/cleared
 
 	// 4K 海外源 and 在线字幕: the title's every.film IDs, looked up once and
 	// shared by both. onlineSubs marks tracks from the open web, fetched
@@ -229,6 +245,42 @@ func (tp *tvPlayer) stageKey() string {
 		return fmt.Sprintf("live:%s:%d", tp.channel.Name, tp.lineIdx)
 	}
 	return fmt.Sprintf("%s:%s:%d:%d", tp.site.Key, tp.vod.ID, tp.routeIdx, tp.vodEpisodeIndex())
+}
+
+func (tp *tvPlayer) resetContainerTracks() {
+	tp.audioMenuOpen = false
+	tp.audioTracks, tp.audioTrackNum, tp.wantAudioNum = nil, 0, 0
+	tp.embedSubs, tp.embedSubNum, tp.embedSubAuto = nil, 0, false
+}
+
+func (tp *tvPlayer) trackProvider() tvTrackProvider {
+	if tp == nil {
+		return nil
+	}
+	if tp.pl.live != nil {
+		return tp.pl.live
+	}
+	if p, ok := tp.pl.vp.(tvTrackProvider); ok {
+		return p
+	}
+	return nil
+}
+
+func (tp *tvPlayer) hasSubtitleActive() bool {
+	return (tp.subIdx >= 0 && len(tp.cues) > 0) || tp.embedSubNum != 0
+}
+
+func (tp *tvPlayer) activeSubtitle(at time.Duration) string {
+	if tp.embedSubNum != 0 {
+		if prov := tp.trackProvider(); prov != nil {
+			return prov.MKVSubtitleAt(tp.embedSubNum, at)
+		}
+		return ""
+	}
+	if tp.subIdx >= 0 && len(tp.cues) > 0 {
+		return tp.cueIndex.Active(at)
+	}
+	return ""
 }
 
 func (tp *tvPlayer) releasePlayer() {
@@ -964,6 +1016,7 @@ func (a *app) tvPlayEpisodeCore(tp *tvPlayer, routeIdx, epIdx int, resume time.D
 	tp.cues, tp.subIdx, tp.subLoading = nil, -1, false
 	tp.cueIndex = tvbox.SubtitleIndex{}
 	tp.subGen++
+	tp.resetContainerTracks()
 	tp.errMsg, tp.finished, tp.paused, tp.dragging = "", false, false, false
 	tp.hintDismissed = false
 	tp.resume, tp.lastAt, tp.lastSave = max(0, resume), 0, time.Time{}
@@ -1068,6 +1121,10 @@ func (a *app) tvResolve(tp *tvPlayer) {
 // tvOpenStream opens tp's current stream address in the built-in player, or
 // hands a VOD episode to the external one when 默认使用外部播放器打开 is on.
 func (a *app) tvOpenStream(tp *tvPlayer, resume time.Duration) {
+	a.tvOpenStreamCore(tp, resume, false)
+}
+
+func (a *app) tvOpenStreamCore(tp *tvPlayer, resume time.Duration, keepPaused bool) {
 	t := a.tv
 	if t == nil || t.svc == nil {
 		return
@@ -1097,11 +1154,17 @@ func (a *app) tvOpenStream(tp *tvPlayer, resume time.Duration) {
 	// SplitAudio: a change of speed would stall a video Media Foundation
 	// plays with its sound (#26).
 	client := onOff(tp.live, t.svc.LiveMediaClient(), t.svc.MediaClient())
-	opts := media.StreamOptions{Headers: tp.headers(), Client: client, FilterAds: !tp.live && t.state.AdsFiltered(), SplitAudio: !tp.live}
+	opts := media.StreamOptions{
+		Headers:    tp.headers(),
+		Client:     client,
+		FilterAds:  !tp.live && t.state.AdsFiltered(),
+		SplitAudio: !tp.live,
+		AudioTrack: tp.wantAudioNum,
+	}
 	vod := !tp.live
 	go func() {
 		pl, err := openFn(ctx, url, opts, native, vod)
-		a.post(func() { a.tvFinishStream(tp, gen, ctx, cancel, pl, resume, pauseOnOpen(), err) })
+		a.post(func() { a.tvFinishStream(tp, gen, ctx, cancel, pl, resume, keepPaused || pauseOnOpen(), err) })
 	}()
 }
 
@@ -1141,6 +1204,7 @@ func (a *app) tvFinishStream(tp *tvPlayer, gen int, ctx context.Context, cancel 
 	}
 	tp.pl = pl
 	tp.errMsg, tp.finished, tp.lineTries = "", false, 0
+	a.tvSyncMKVTracks(tp)
 	tp.applySpeed(a.speedOf(modeTVBox))
 	tp.lastAt, tp.resume = 0, 0
 	tp.startAt, tp.startPending = max(0, resume), !tp.live
@@ -1203,7 +1267,96 @@ func (a *app) tvSelectStream(tp *tvPlayer, idx int) {
 	}
 	pos := tp.currentPos()
 	tp.streamIdx = idx
+	tp.resetContainerTracks()
 	a.tvOpenStream(tp, pos)
+}
+
+// tvSyncMKVTracks reads audio and embedded subtitle tracks from an active MKV
+// playback stream and auto-enables a Chinese, forced, or default embedded
+// subtitle when no external or AI subtitle is active.
+func (a *app) tvSyncMKVTracks(tp *tvPlayer) {
+	prov := tp.trackProvider()
+	if prov == nil || tp.live {
+		tp.audioTracks, tp.audioTrackNum, tp.embedSubs, tp.embedSubNum = nil, 0, nil, 0
+		return
+	}
+	audio, activeAudio, subs := prov.MKVTracks()
+	tp.audioTracks = audio
+	tp.audioTrackNum = activeAudio
+	tp.embedSubs = subs
+	if tp.embedSubNum != 0 && !slices.ContainsFunc(subs, func(s media.SubtitleTrack) bool { return s.TrackNum == tp.embedSubNum }) {
+		tp.embedSubNum = 0
+	}
+	if len(subs) > 0 && tp.subIdx < 0 && !a.aiSub.on && !tp.embedSubAuto {
+		tp.embedSubAuto = true
+		if pick := tvPickEmbeddedSubtitle(subs); pick != 0 {
+			tp.embedSubNum = pick
+		}
+	}
+}
+
+// tvPickEmbeddedSubtitle prefers a Chinese embedded subtitle (default/forced
+// first), else a forced or default track, else 0.
+func tvPickEmbeddedSubtitle(subs []media.SubtitleTrack) uint64 {
+	var zhDefault, zhFirst, forced, def uint64
+	for _, s := range subs {
+		l := strings.ToLower(s.Language + " " + s.Name + " " + s.Label)
+		isZH := false
+		for _, k := range []string{"zh", "chi", "zho", "chs", "cht", "中", "简", "繁"} {
+			if strings.Contains(l, k) {
+				isZH = true
+				break
+			}
+		}
+		if isZH {
+			if zhFirst == 0 {
+				zhFirst = s.TrackNum
+			}
+			if (s.Default || s.Forced) && zhDefault == 0 {
+				zhDefault = s.TrackNum
+			}
+		}
+		if s.Forced && forced == 0 {
+			forced = s.TrackNum
+		}
+		if s.Default && def == 0 {
+			def = s.TrackNum
+		}
+	}
+	switch {
+	case zhDefault != 0:
+		return zhDefault
+	case zhFirst != 0:
+		return zhFirst
+	case forced != 0:
+		return forced
+	case def != 0:
+		return def
+	default:
+		return 0
+	}
+}
+
+// tvSelectAudioTrack switches the active MKV audio track by reopening the
+// current stream with AudioTrack set, preserving playback position and pause
+// state.
+func (a *app) tvSelectAudioTrack(tp *tvPlayer, trackNum uint64) {
+	if tp == nil || tp.live || trackNum == 0 || trackNum == tp.audioTrackNum {
+		return
+	}
+	pos := tp.currentPos()
+	wasPaused := tp.paused
+	tp.wantAudioNum = trackNum
+	a.tvOpenStreamCore(tp, pos, wasPaused)
+}
+
+func (a *app) tvSelectEmbeddedSubtitle(tp *tvPlayer, trackNum uint64) {
+	if tp == nil {
+		return
+	}
+	a.tvLoadSubtitle(tp, -1)
+	tp.embedSubNum = trackNum
+	tp.embedSubAuto = true
 }
 
 // tvSwitchMovy4K plays the episode from the Movy 4K overseas upstream,
@@ -1324,6 +1477,7 @@ func (a *app) tvPlayMovy(tp *tvPlayer, res *tvbox.MovyResult) bool {
 	tp.streamIdx = 0
 	tp.movy4K = true
 	tp.movyNodeUsed = tvFirst(res.Provider, first.Provider)
+	tp.resetContainerTracks()
 	a.tvLoadSubtitle(tp, onOff(len(res.Subs) > 0, tvPickSubtitle(res.Subs), -1))
 	a.tvOpenStream(tp, pos)
 	a.toast = "已切换 4K 海外源（" + tvJoin(tvFirst(res.Provider, first.Provider), tvFirst(streams[0].Label, "原画")) + "）"
@@ -1467,11 +1621,12 @@ func (a *app) tvLoadSubtitle(tp *tvPlayer, idx int) {
 	tp.subGen++
 	tp.cues, tp.subLoading = nil, false
 	tp.cueIndex = tvbox.SubtitleIndex{}
+	tp.embedSubNum = 0
 	if t == nil || t.svc == nil || tp.res == nil || idx < 0 || idx >= len(tp.res.Subs) {
 		tp.subIdx = -1
 		return
 	}
-	tp.subIdx, tp.subLoading = idx, true
+	tp.subIdx, tp.subLoading, tp.embedSubAuto = idx, true, true
 	gen, svc, track, hdrs := tp.subGen, t.svc, tp.res.Subs[idx], tp.res.Headers
 	if tp.onlineSubs[track.URL] { // the stream's cookies and tokens stay with its host
 		hdrs = nil
@@ -1823,7 +1978,7 @@ func (a *app) tvStage(c *ui.Context, t *tvApp, tp *tvPlayer) {
 		}
 
 		subBottom := onOff(wantControls, float32(76), 28)
-		hasNative := tp.subIdx >= 0 && len(tp.cues) > 0
+		hasNative := tp.hasSubtitleActive()
 		if !a.syncAndDrawAISubtitle(c, "tv", tp.aiSubSource(), at, tp.paused, hasNative, subBottom, bounds.H) {
 			a.tvSubtitleOverlay(c, tp, at, subBottom, bounds.H)
 		}
@@ -1838,12 +1993,12 @@ func (a *app) tvStage(c *ui.Context, t *tvApp, tp *tvPlayer) {
 	})
 }
 
-// tvSubtitleOverlay draws the external subtitle cue showing at at.
+// tvSubtitleOverlay draws the external or container-embedded subtitle cue at at.
 func (a *app) tvSubtitleOverlay(c *ui.Context, tp *tvPlayer, at time.Duration, bottom, stageH float32) {
-	if tp.subIdx < 0 || len(tp.cues) == 0 || a.clear {
+	if a.clear {
 		return
 	}
-	text := tp.cueIndex.Active(at)
+	text := tp.activeSubtitle(at)
 	if text == "" {
 		return
 	}
@@ -2034,6 +2189,7 @@ const (
 	tvBarDrawer = iota
 	tvBarNav
 	tvBarStream
+	tvBarAudio
 	tvBarSub
 	tvBarSpeed
 	tvBarCast
@@ -2050,13 +2206,15 @@ func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, 
 	}
 	multi := !tp.live && len(tp.episodes()) > 1
 	streams := (tp.res != nil && len(tp.res.Streams) > 1) || (tp.live && len(tp.channel.URLs) > 1)
-	subs := !tp.live || (tp.res != nil && len(tp.res.Subs) > 0) // VOD can always search online
+	hasMultiAudio := !tp.live && len(tp.audioTracks) >= 2
+	subs := !tp.live || (tp.res != nil && len(tp.res.Subs) > 0) || len(tp.embedSubs) > 0 // VOD can always search online
 	winW, _ := a.roomSize(c)
 	fit := a.fitFor(c, tp.pl.vp, w, tvBarBase, sidePanel(&tp.drawerOpen, sideW(winW)))
 	show := fitBar(w-fit.width(), tvBarBase, []float32{
 		tvBarDrawer: 61,
 		tvBarNav:    onOff(multi, float32(70), 0),
 		tvBarStream: onOff(streams, float32(82), 0),
+		tvBarAudio:  onOff(hasMultiAudio, float32(64), 0),
 		tvBarSub:    onOff(subs, float32(64), 0),
 		tvBarSplit:  36,
 		tvBarSpeed:  onOff(!tp.live, float32(49), 0),
@@ -2115,6 +2273,9 @@ func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, 
 			}
 			if streams && show[tvBarStream] {
 				a.tvStreamMenu(c, tp)
+			}
+			if hasMultiAudio && show[tvBarAudio] {
+				a.tvAudioMenu(c, tp)
 			}
 			if subs && show[tvBarSub] {
 				a.tvSubMenu(c, tp)
@@ -2212,11 +2373,11 @@ func (a *app) tvProgress(c *ui.Context, tp *tvPlayer, at, dur time.Duration) {
 }
 
 func (tp *tvPlayer) menuOpen() bool {
-	return tp.speedOpen || tp.volumeOpen || tp.streamOpen || tp.subMenuOpen || tp.skipOpen || tp.castOpen
+	return tp.speedOpen || tp.volumeOpen || tp.streamOpen || tp.audioMenuOpen || tp.subMenuOpen || tp.skipOpen || tp.castOpen
 }
 
 func (a *app) tvCloseMenus(tp *tvPlayer) {
-	tp.speedOpen, tp.volumeOpen, tp.streamOpen, tp.subMenuOpen = false, false, false, false
+	tp.speedOpen, tp.volumeOpen, tp.streamOpen, tp.audioMenuOpen, tp.subMenuOpen = false, false, false, false, false
 	tp.skipOpen, tp.castOpen = false, false
 }
 
@@ -2588,9 +2749,67 @@ func (tp *tvPlayer) aiSubSource() aisub.StreamSource {
 	}
 }
 
+func (a *app) tvAudioMenu(c *ui.Context, tp *tvPlayer) {
+	if len(tp.audioTracks) < 2 {
+		return
+	}
+	curLabel := ""
+	for _, tr := range tp.audioTracks {
+		if tr.TrackNum == tp.audioTrackNum {
+			curLabel = tr.Label
+			break
+		}
+	}
+	btn := chip(c.Key("tv-audio"), "音轨", tp.audioTrackNum != 0)
+	if curLabel != "" {
+		btn.Label(tl("音轨：" + curLabel))
+	} else {
+		btn.Label(tl("音轨"))
+	}
+	if btn.Clicked() {
+		open := !tp.audioMenuOpen
+		a.tvCloseMenus(tp)
+		tp.audioMenuOpen = open
+	}
+	barMenu(c, "tv-audio-menu", btn, &tp.audioMenuOpen, 240, func() {
+		seen := make(map[string]int, len(tp.audioTracks))
+		for i, tr := range tp.audioTracks {
+			label := tvFirst(tr.Label, fmt.Sprintf("音轨 %d", i+1))
+			seen[label]++
+			if seen[label] > 1 {
+				label = fmt.Sprintf("%s (%d)", label, seen[label])
+			}
+			on := tr.TrackNum == tp.audioTrackNum
+			if choice(c.Key(fmt.Sprintf("tv-audio:%d", tr.TrackNum)), label, on).Clicked() && !on {
+				tp.audioMenuOpen = false
+				a.tvSelectAudioTrack(tp, tr.TrackNum)
+			}
+		}
+	})
+}
+
+func tvEmbedSubChoice(c *ui.Context, trackNum uint64, title string, nth int, on bool) ui.Element {
+	if nth > 1 {
+		title = fmt.Sprintf("%s (%d)", title, nth)
+	}
+	b := ui.ButtonBase(c.Key(fmt.Sprintf("tv-sub-embed:%d", trackNum))).Role(ui.RoleMenuItemRadio).Checked(on).
+		Label(tl("内嵌 · "+title)).Row().Gap(6).Padding(6, 10).Radius(7).AlignItems(ui.Center).Justify(ui.Center).FocusRing(false)
+	if b.Hovered() || b.FocusVisible() {
+		b.Background(vid.press)
+	}
+	return b.Children(func() {
+		ui.Row(c).Height(18).PaddingX(5).Radius(4).AlignItems(ui.Center).
+			Background(onOff(on, vid.accent.Alpha(0.22), ui.RGBA(255, 255, 255, 0.12))).Children(func() {
+			ui.Text(c, tl("内嵌")).FontSize(10.5).FontWeight(700).TextColor(onOff(on, vid.accent, vid.text.Alpha(0.75))).SingleLine()
+		})
+		ui.Text(c, tl(title)).FontSize(13).FontWeight(onOff(on, 700, 500)).TextColor(onOff(on, vid.accent, vid.text)).SingleLine().Shrink(1).MinWidth(0)
+	})
+}
+
 func (a *app) tvSubMenu(c *ui.Context, tp *tvPlayer) {
-	label := onOff(a.aiSub.on, "AI 字幕", onOff(tp.subIdx >= 0, "字幕", "字幕关"))
-	btn := chip(c.Key("tv-sub"), label, a.aiSub.on || tp.subIdx >= 0)
+	subOn := tp.subIdx >= 0 || tp.embedSubNum != 0
+	label := onOff(a.aiSub.on, "AI 字幕", onOff(subOn, "字幕", "字幕关"))
+	btn := chip(c.Key("tv-sub"), label, a.aiSub.on || subOn)
 	btn.Label(tl("字幕：" + label))
 	if btn.Clicked() {
 		open := !tp.subMenuOpen
@@ -2599,25 +2818,41 @@ func (a *app) tvSubMenu(c *ui.Context, tp *tvPlayer) {
 	}
 	key := tp.aiSubKey()
 	barMenu(c, "tv-sub-menu", btn, &tp.subMenuOpen, 300, func() {
-		if choice(c, "关闭字幕", !a.aiSub.on && tp.subIdx < 0).Clicked() {
+		if choice(c, "关闭字幕", !a.aiSub.on && !subOn).Clicked() {
 			tp.subMenuOpen = false
 			a.setAISubEnabled(false, key)
 			a.tvLoadSubtitle(tp, -1)
+			tp.embedSubNum = 0
+			tp.embedSubAuto = true
 		}
 		var subs []tvbox.SubtitleTrack
 		if tp.res != nil {
 			subs = tp.res.Subs
 		}
 		ui.Scroll(c.Key("tv-sub-list")).MaxHeight(360).Shrink(0).Gap(1).Children(func() {
+			embedLabels := make(map[string]int, len(tp.embedSubs))
+			for i, s := range tp.embedSubs {
+				title := tvFirst(s.Label, fmt.Sprintf("字幕 %d", i+1))
+				n := embedLabels[title] + 1
+				embedLabels[title] = n
+				on := !a.aiSub.on && tp.embedSubNum == s.TrackNum
+				if tvEmbedSubChoice(c, s.TrackNum, title, n, on).Clicked() {
+					tp.subMenuOpen = false
+					a.setAISubEnabled(false, key)
+					if tp.embedSubNum != s.TrackNum {
+						a.tvSelectEmbeddedSubtitle(tp, s.TrackNum)
+					}
+				}
+			}
 			labels := make(map[string]int, len(subs))
 			for i, s := range subs {
 				label := tvSubtitleLabel(s, i)
 				n := labels[label] + 1
 				labels[label] = n
-				if tvSubChoice(c, i, label, n, !a.aiSub.on && i == tp.subIdx).Clicked() {
+				if tvSubChoice(c, i, label, n, !a.aiSub.on && tp.embedSubNum == 0 && i == tp.subIdx).Clicked() {
 					tp.subMenuOpen = false
 					a.setAISubEnabled(false, key)
-					if i != tp.subIdx {
+					if i != tp.subIdx || tp.embedSubNum != 0 {
 						a.tvLoadSubtitle(tp, i)
 					}
 				}
@@ -2628,7 +2863,7 @@ func (a *app) tvSubMenu(c *ui.Context, tp *tvPlayer) {
 				a.tvSearchOnlineSubs(tp)
 			}
 		}
-		a.aiSubMenuItems(c, "tv-sub", key, func() { tp.subMenuOpen = false }, func() { a.tvLoadSubtitle(tp, -1) })
+		a.aiSubMenuItems(c, "tv-sub", key, func() { tp.subMenuOpen = false }, func() { a.tvLoadSubtitle(tp, -1); tp.embedSubAuto = true })
 		a.subtitleSizeRow(c, "tv-sub-size")
 	})
 }

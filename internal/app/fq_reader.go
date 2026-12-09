@@ -312,6 +312,9 @@ type fqReaderState struct {
 
 	// Prefetch de-duplication ("sourceID:itemID" -> true)
 	prefetched map[string]bool
+
+	// Session-only auto-reading state (#388)
+	autoRead fqAutoReadState
 }
 
 // fqOpenChapter opens itemID of (sourceID, bookID) in the chapter reader.
@@ -329,15 +332,43 @@ func (a *app) fqOpenChapterAt(sourceID, bookID, itemID string, order, targetPara
 	itemID = strings.TrimSpace(itemID)
 
 	rd := &f.reader
-	sameBook := rd.sourceID == srcID && rd.bookID == bookID && bookID != ""
+	enteringReader := f.top() == nil || f.top().kind != fqPageReader
+	sameBook := !enteringReader && rd.sourceID == srcID && rd.bookID == bookID && bookID != ""
 	sameChapter := sameBook && rd.itemID == itemID
 
-	// Flush progress of the outgoing chapter before replacing reader state.
-	if rd.chapter != nil && rd.itemID != "" && !sameChapter {
+	// Flush progress of the outgoing chapter before replacing reader state,
+	// unless we are replacing it with an explicit cloud-progress jump.
+	if f.progressSync.suppressOutgoingCheckpoint {
+		f.progressSync.suppressOutgoingCheckpoint = false
+	} else if !enteringReader && rd.chapter != nil && rd.itemID != "" && !sameChapter {
 		a.fqReaderCheckpoint()
+	}
+	if !sameBook {
+		if rItem, rOrd, ok := a.fqProgressOnOpenBook(f, srcID, bookID, itemID, order); ok {
+			itemID = rItem
+			order = rOrd
+		}
+	} else if !sameChapter {
+		f.progressSync.banner = fqCloudProgressBanner{}
+		f.progressSync.openBaselineValid = false
+		f.progressSync.openReopenedUnchanged = false
+		f.progressSync.pendingAutoJump = false
+		f.progressSync.idleDirty = false
 	}
 	if !sameChapter {
 		a.fqTTSOnChapterChanging(srcID, bookID, itemID)
+		if !sameBook {
+			a.fqAutoReadStop()
+		} else if rd.autoRead.active && !rd.autoRead.waitingChapter {
+			rd.autoRead.scrollFrac = 0
+			rd.autoRead.lastScrollY = 0
+			rd.autoRead.pageElapsed = 0
+			rd.autoRead.pageDuration = 0
+			rd.autoRead.chapterEndHold = 0
+			rd.autoRead.lastTickAt = time.Time{}
+			rd.autoRead.pageTrackItem = itemID
+			rd.autoRead.pageTrackIdx = 0
+		}
 	}
 
 	var refreshPara int
@@ -434,7 +465,9 @@ func (a *app) fqOpenChapterAt(sourceID, bookID, itemID string, order, targetPara
 			}
 			if saved.LastItemID == itemID && (saved.ParagraphIndex > 0 || saved.ScrollOffset > 0) {
 				rd.pendingPara = max(0, saved.ParagraphIndex)
-				rd.pendingRestoreRatio = fqClampRatio(saved.ScrollOffset)
+				if saved.ScrollOffset > 0 {
+					rd.pendingRestoreRatio = fqClampRatio(saved.ScrollOffset)
+				}
 			}
 		}
 	}
@@ -495,11 +528,16 @@ func (a *app) fqOpenChapterAt(sourceID, bookID, itemID string, order, targetPara
 				initRatio = fqClampRatio(rd.pendingRestoreRatio)
 			}
 			if a.fqRecordHistoryEnabled() && rd.bookID != "" {
-				a.fqRecordReadProgress(srcID, rd.bookID, itemID, ch.Title, effOrder, initPara, initRatio)
+				if !(f.progressSync.banner.visible && f.progressSync.banner.bookID == rd.bookID) {
+					a.fqRecordReadProgressOnOpen(srcID, rd.bookID, itemID, ch.Title, effOrder, initPara, initRatio, !sameBook)
+				}
 			}
 			rd.lastSavedPara = initPara
 			rd.lastSavedRatio = initRatio
 			rd.dirtyProgress = false
+			if sameBook && !sameChapter {
+				a.fqProgressUploadCurrent(f, rd)
+			}
 
 			if f.svc != nil {
 				f.cacheStats = f.svc.CacheStats()
@@ -518,7 +556,7 @@ func (a *app) fqOpenChapterAt(sourceID, bookID, itemID string, order, targetPara
 					}
 				}
 			}
-			if rd.tocOpen && (rd.toc == nil || len(rd.toc.chapters) == 0) {
+			if (rd.tocOpen || f.progressSync.pendingAutoJump) && (rd.toc == nil || len(rd.toc.chapters) == 0) {
 				a.fqReaderEnsureTOC(false)
 			}
 			a.fqReaderPrefetchNext(f, ch)
@@ -617,8 +655,10 @@ func (a *app) fqReaderEnsureTOC(refresh bool) {
 				}
 			}
 			if f.svc != nil {
+				f.reloadLocal()
 				f.cacheStats = f.svc.CacheStats()
 			}
+			a.fqProgressEvaluateActive(f)
 		})
 	}()
 }
@@ -1236,6 +1276,7 @@ func (a *app) fqReaderOpenTOC() {
 	if rd.tocOpen {
 		rd.typoOpen = false
 		rd.bookmarksOpen = false
+		rd.autoRead.panelOpen = false
 		if toc := fqReaderActiveTOC(f, rd); toc == nil || len(toc.chapters) == 0 {
 			a.fqReaderEnsureTOC(false)
 		} else {
@@ -1278,6 +1319,7 @@ func (a *app) fqReaderOpenBookmarks() {
 	if rd.bookmarksOpen {
 		rd.tocOpen = false
 		rd.typoOpen = false
+		rd.autoRead.panelOpen = false
 		rd.reloadBookmarks(f.svc)
 	} else {
 		rd.bmNoteBox.CancelFocus()
@@ -1294,6 +1336,7 @@ func (a *app) fqReaderOpenTypo() {
 	if rd.typoOpen {
 		rd.tocOpen = false
 		rd.bookmarksOpen = false
+		rd.autoRead.panelOpen = false
 	}
 }
 
@@ -1306,6 +1349,7 @@ func (a *app) fqReaderOpenSearch() {
 	rd.searchOpen = true
 	rd.searchFocusPending = true
 	rd.typoOpen = false
+	rd.autoRead.panelOpen = false
 }
 
 func fqNeedsIndent(trimmed string) bool {
@@ -1549,7 +1593,10 @@ func (a *app) fqReaderView(c *ui.Context) {
 		}
 	}
 
-	// Track scroll position for debounced progress checkpointing.
+	// Advance session auto-reading (scroll/paged) and keep mutual exclusion with TTS.
+	a.fqAutoReadTick(c, f, rd, nb, paged)
+
+	// Track scroll position for debounced local persistence and idle cloud checkpointing.
 	if rd.chapter != nil && rd.pendingPara < 0 && rd.pendingRestoreRatio < 0 {
 		now := c.Now()
 		if now.IsZero() {
@@ -1559,13 +1606,29 @@ func (a *app) fqReaderView(c *ui.Context) {
 			rd.lastObservedY = rd.scroll.Y
 			rd.lastMoveAt = now
 			rd.dirtyProgress = true
+			f.progressSync.idleDirty = true
+			f.progressSync.idleMoveAt = now
+			if f.progressSync.openBaselineBookID == rd.bookID {
+				f.progressSync.openReopenedUnchanged = false
+				if f.progressSync.openBaselineValid && !f.progressSync.banner.visible {
+					f.progressSync.openBaselineValid = false
+				}
+			}
 		}
 		if rd.dirtyProgress {
 			elapsed := now.Sub(rd.lastMoveAt)
 			if elapsed >= fqProgressDebounce {
-				a.fqReaderCheckpoint()
+				a.fqReaderSaveLocalProgress()
 			} else {
 				c.After(fqProgressDebounce - elapsed)
+			}
+		}
+		if f.progressSync.idleDirty {
+			elapsed := now.Sub(f.progressSync.idleMoveAt)
+			if elapsed >= fqCloudProgressIdleDebounce {
+				a.fqProgressUploadCurrent(f, rd)
+			} else {
+				c.After(fqCloudProgressIdleDebounce - elapsed)
 			}
 		}
 	}
@@ -1583,6 +1646,7 @@ func (a *app) fqReaderView(c *ui.Context) {
 		ui.Column(c.Key("fq-reader-frame")).Fill().Children(func() {
 			a.fqReaderTopBar(c, f, rd, rp, winW, leftInset, rightInset)
 			ui.Box(c).Height(1).Background(rp.hairline)
+			a.fqReaderCloudProgressBanner(c, f, rd, rp, leftInset, rightInset)
 
 			// Main chapter body region.
 			ui.Box(c.Key("fq-reader-stage")).Grow(1).MinHeight(0).Clip().Children(func() {
@@ -1610,7 +1674,11 @@ func (a *app) fqReaderView(c *ui.Context) {
 				a.fqTTSFloatingBar(c, f, rd, rp, nb, winW)
 			})
 
-			ui.Box(c).Height(1).Background(rp.hairline)
+			if paged && rd.autoRead.active && rd.autoRead.pageDuration > 0 {
+				fqAutoReadPagedProgressBar(c, rd, rp, paged)
+			} else {
+				ui.Box(c).Height(1).Background(rp.hairline)
+			}
 			a.fqReaderStatusStrip(c, f, rd, rp, nb, paged, leftInset)
 		})
 
@@ -1623,6 +1691,9 @@ func (a *app) fqReaderView(c *ui.Context) {
 		}
 		if rd.typoOpen {
 			a.fqReaderTypoPopover(c, rd, rp, rightInset)
+		}
+		if rd.autoRead.active && rd.autoRead.panelOpen {
+			a.fqReaderAutoReadPopover(c, rd, rp, winW, rightInset)
 		}
 		if rd.searchOpen {
 			a.fqReaderSearchBar(c, f, rd, rp, winW, winH, rightInset, paged)
@@ -1658,8 +1729,9 @@ func (a *app) fqReaderTopBar(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRe
 			}
 		})
 
-		// Action pills: 听书, 目录, 查找, 快速书签, 书签, 排版
+		// Action pills: 听书, 自动阅读, 目录, 查找, 快速书签, 书签, 排版
 		a.fqTTSBarButton(c, f, rd, rp, compact)
+		a.fqAutoReadBarButton(c, f, rd, rp, compact)
 		if fqReaderBarBtn(c.Key("fq-rd-btn-toc"), rp, fqIconTOC, "目录", rd.tocOpen, compact).Clicked() {
 			a.fqReaderOpenTOC()
 		}
@@ -1696,6 +1768,11 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 	if paged {
 		sc.Scrollbars(false)
 	}
+	if rd.autoRead.active {
+		sc.OnClick(func() {
+			a.fqAutoReadTogglePause()
+		})
+	}
 	var prevScrollTop float32
 	hasScrollTop := false
 	if sb := sc.Bounds(); sb.H > 0 {
@@ -1708,7 +1785,7 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 	ttsPara, ttsHighlighted := a.fqTTSHighlightPara(f, rd)
 	ttsBarOpen := a.fqTTSActiveForReader(f, rd)
 	customFont := rd.fontFamily
-	selectable := !ch.FontUnmapped
+	selectable := !ch.FontUnmapped && !rd.autoRead.active
 	indentOn := !rd.noIndent
 	paraGap := fontSize * 0.72
 	measuredAny := false
@@ -2259,6 +2336,7 @@ func (a *app) fqReaderTypoPopover(c *ui.Context, rd *fqReaderState, rp fqReaderP
 				}
 			})
 		})
+		a.fqReaderCloudAutoSyncRow(c, a.fq, rp)
 	})
 }
 
@@ -2932,6 +3010,9 @@ func (a *app) fqReaderEscape() bool {
 	case rd.typoOpen:
 		rd.typoOpen = false
 		return true
+	case rd.autoRead.panelOpen:
+		rd.autoRead.panelOpen = false
+		return true
 	case rd.bookmarksOpen:
 		rd.bookmarksOpen = false
 		rd.bmNoteBox.CancelFocus()
@@ -2944,9 +3025,9 @@ func (a *app) fqReaderEscape() bool {
 	}
 }
 
-// fqReaderCheckpoint persists the active chapter's paragraph index and scroll
-// ratio immediately if reading history is enabled and position moved.
-func (a *app) fqReaderCheckpoint() {
+// fqReaderSaveLocalProgress persists the active chapter's paragraph index and
+// scroll ratio to the local bookshelf store when the position has moved.
+func (a *app) fqReaderSaveLocalProgress() {
 	f := a.fq
 	if f == nil || f.svc == nil || !a.fqRecordHistoryEnabled() {
 		return
@@ -2970,13 +3051,23 @@ func (a *app) fqReaderCheckpoint() {
 	rd.lastSavedRatio = ratio
 }
 
+// fqReaderCheckpoint persists the active chapter's local reading progress and
+// flushes an incremental cloud progress upload on chapter switch, reader exit,
+// mode suspend, or app close.
+func (a *app) fqReaderCheckpoint() {
+	a.fqReaderSaveLocalProgress()
+	if f := a.fq; f != nil {
+		a.fqProgressUploadCurrent(f, &f.reader)
+	}
+}
+
 // fqReaderHasOverlay reports whether any reader drawer, popover, or search bar is open.
 func (a *app) fqReaderHasOverlay() bool {
 	if a.fq == nil {
 		return false
 	}
 	rd := &a.fq.reader
-	return rd.searchOpen || rd.typoOpen || rd.bookmarksOpen || rd.tocOpen
+	return rd.searchOpen || rd.typoOpen || rd.autoRead.panelOpen || rd.bookmarksOpen || rd.tocOpen
 }
 
 // fqReaderInputFocused reports whether a reader text input currently holds focus.

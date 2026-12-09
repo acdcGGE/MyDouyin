@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"runtime"
 	"strings"
@@ -277,8 +278,14 @@ func (w *ttWeb) Load(ctx context.Context, u string, layout bool) error {
 	return err
 }
 
+var (
+	ttReadWebCookiesFn  = func() ([]mygo.Cookie, error) { return siteCookies("tiktok.com") }
+	ttSetWebCookieFn    = mygo.Cookies.Set
+	ttDeleteWebCookieFn = mygo.Cookies.Delete
+)
+
 func (w *ttWeb) Cookies() ([]dy.Cookie, error) {
-	list, err := mygo.Cookies.List(mygo.CookieFilter{Domain: "tiktok.com"})
+	list, err := ttReadWebCookiesFn()
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +310,10 @@ func (w *ttWeb) Cookies() ([]dy.Cookie, error) {
 // openTikTokLogin opens the TikTok login page inside the WebView and saves
 // cookies once a session cookie appears.
 func (a *app) openTikTokLogin() {
-	a.ensureTikTokClient()
+	tt := a.ensureTikTokClient()
+	if tt == nil {
+		return
+	}
 	if err := a.ttWeb.open(tiktokLoginURL); err != nil {
 		a.toast = "TikTok 登录页打不开：" + err.Error()
 		return
@@ -328,7 +338,16 @@ func (a *app) openTikTokLogin() {
 				continue
 			}
 			if tiktok.LoggedIn(cs) {
-				_ = a.tt.SaveCookies(cs)
+				if err := tt.SaveCookies(cs); err != nil {
+					log.Printf("tiktok: save login cookies: %v", err)
+					a.post(func() {
+						a.ttWeb.layout = false
+						a.ttWeb.login = false
+						a.ttWeb.title = ""
+						a.toast = "保存 Cookie 失败：" + err.Error()
+					})
+					return
+				}
 				a.post(func() {
 					a.ttWeb.layout = false
 					a.ttWeb.login = false
@@ -355,8 +374,9 @@ func (a *app) openTikTokLogin() {
 }
 
 // importTikTokCookies parses browser-exported cookies (JSON, cURL, Cookie header,
-// or Netscape format), injects them into the shared WebView2/WebKit cookie store
-// (including HttpOnly cookies), saves them to TikTok/cookies.json, and loads the account.
+// or Netscape format), persists them via the TikTok cookie store (DPAPI-protected
+// on Windows), injects them into the shared WebView2/WebKit cookie store
+// (including HttpOnly cookies), and loads the account.
 func (a *app) importTikTokCookies(raw string) {
 	if a.ttWeb.importing {
 		return
@@ -374,13 +394,22 @@ func (a *app) importTikTokCookies(raw string) {
 	a.ttWeb.importing = true
 	a.ttWeb.importErr = ""
 	go func() {
+		if err := tt.SaveCookies(cs); err != nil {
+			log.Printf("tiktok: save imported cookies: %v", err)
+			a.post(func() {
+				a.ttWeb.importing = false
+				a.ttWeb.importErr = "写入 Cookie 失败：" + err.Error()
+				a.toast = "保存 Cookie 失败：" + err.Error()
+			})
+			return
+		}
 		var firstErr error
 		for _, ck := range cs {
 			var exp time.Time
 			if ck.Expires > 0 {
 				exp = time.Unix(ck.Expires, 0)
 			}
-			if err := mygo.Cookies.Set(mygo.Cookie{
+			if err := ttSetWebCookieFn(mygo.Cookie{
 				Name:     ck.Name,
 				Value:    ck.Value,
 				Domain:   ck.Domain,
@@ -391,9 +420,6 @@ func (a *app) importTikTokCookies(raw string) {
 			}); err != nil && firstErr == nil {
 				firstErr = err
 			}
-		}
-		if err := tt.SaveCookies(cs); err != nil && firstErr == nil {
-			firstErr = err
 		}
 		a.post(func() {
 			a.ttWeb.importing = false
@@ -423,14 +449,24 @@ func (a *app) importTikTokCookies(raw string) {
 // clearTikTokWebCookies removes TikTok cookies from the embedded WebView store on logout.
 func clearTikTokWebCookies() {
 	go func() {
-		list, err := mygo.Cookies.List(mygo.CookieFilter{Domain: "tiktok.com"})
-		if err != nil {
-			return
-		}
-		for _, ck := range list {
-			_ = mygo.Cookies.Delete(ck)
+		if err := clearTikTokWebCookiesSync(); err != nil {
+			log.Printf("tiktok: clear web cookies: %v", err)
 		}
 	}()
+}
+
+func clearTikTokWebCookiesSync() error {
+	list, err := ttReadWebCookiesFn()
+	if err != nil {
+		return err
+	}
+	var firstErr error
+	for _, ck := range list {
+		if err := ttDeleteWebCookieFn(ck); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // verifyTikTok surfaces the TikTok WebView on the video page so the user can

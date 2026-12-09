@@ -96,6 +96,10 @@ func TestAISubSettingsPresetPersistAndTestConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if err := tt.Click("播放与弹幕"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	tvClickScrolled(t, a, tt, "AI 实时字幕接口")
 	tt.Frame()
 

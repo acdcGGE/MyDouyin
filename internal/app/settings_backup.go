@@ -22,6 +22,8 @@ import (
 
 	"douyin/internal/aisub"
 	"douyin/internal/fq"
+	livepkg "douyin/internal/live"
+	"douyin/internal/xm"
 )
 
 // A settings backup (#189) is settings.json in an envelope that says what it
@@ -33,8 +35,12 @@ const (
 	webdavBackupName      = "mydouyin-settings.json"
 	webdavFQShelfName     = "mydouyin-fanqie-shelf.json"
 	webdavFQSourcesName   = "mydouyin-fanqie-sources.json"
+	webdavLiveFollowsName = "mydouyin-live-follows.json"
+	webdavXMSubsName      = "mydouyin-ximalaya-subs.json"
 	webdavProbeName       = "mydouyin-test.json" // 测试连接 puts it and takes it away
 	webdavTimeout         = 30 * time.Second
+	liveMaxFollowsBytes   = 8 << 20
+	xmMaxSubsBytes        = 8 << 20
 )
 
 type backupFile struct {
@@ -58,6 +64,7 @@ func (s *settings) keepLocal(from settings) {
 	s.FQSidecarAllowRemote = from.FQSidecarAllowRemote
 	s.FQSidecarChapterPath = from.FQSidecarChapterPath
 	s.ExtPlayerPath = from.ExtPlayerPath
+	s.DownloadDir = from.DownloadDir
 	s.ProxyURL = from.ProxyURL
 	s.Companion = from.Companion
 	var cfg, local aisub.Config
@@ -413,9 +420,11 @@ func (d davClient) check(ctx context.Context) error {
 }
 
 type davBackupBundle struct {
-	settings  []byte
-	fqShelf   []byte
-	fqSources []byte
+	settings    []byte
+	fqShelf     []byte
+	fqSources   []byte
+	liveFollows []byte
+	xmSubs      []byte
 }
 
 func (d davClient) upload(ctx context.Context, data []byte) error {
@@ -437,6 +446,16 @@ func (d davClient) uploadBundle(ctx context.Context, bundle davBackupBundle) err
 	}
 	if len(bundle.fqSources) > 0 {
 		if err := d.put(ctx, dir.JoinPath(webdavFQSourcesName), bundle.fqSources); err != nil {
+			return err
+		}
+	}
+	if len(bundle.liveFollows) > 0 {
+		if err := d.put(ctx, dir.JoinPath(webdavLiveFollowsName), bundle.liveFollows); err != nil {
+			return err
+		}
+	}
+	if len(bundle.xmSubs) > 0 {
+		if err := d.put(ctx, dir.JoinPath(webdavXMSubsName), bundle.xmSubs); err != nil {
 			return err
 		}
 	}
@@ -498,6 +517,16 @@ func (d davClient) downloadBundle(ctx context.Context, includeFQ bool) (davBacku
 			return davBackupBundle{}, err
 		} else if exists {
 			bundle.fqSources = sources
+		}
+		if follows, exists, err := d.getOptional(ctx, dir.JoinPath(webdavLiveFollowsName), liveMaxFollowsBytes); err != nil {
+			return davBackupBundle{}, err
+		} else if exists {
+			bundle.liveFollows = follows
+		}
+		if xmSubs, exists, err := d.getOptional(ctx, dir.JoinPath(webdavXMSubsName), xmMaxSubsBytes); err != nil {
+			return davBackupBundle{}, err
+		} else if exists {
+			bundle.xmSubs = xmSubs
 		}
 	}
 	return bundle, nil
@@ -606,6 +635,147 @@ func (a *app) restoreFQBackup(shelf, sources []byte) error {
 	return nil
 }
 
+func (a *app) liveBackupPayload() ([]byte, error) {
+	path := a.liveFollowsPath()
+	if a.ml != nil && a.ml.follows != nil {
+		hasData := len(a.ml.follows.List()) > 0 || len(a.ml.follows.CustomGroups()) > 0
+		if !hasData && path != "" {
+			hasData = localFileExists(path)
+		}
+		if !hasData {
+			return nil, nil
+		}
+		return a.ml.follows.ExportBackup()
+	}
+	if path == "" || !localFileExists(path) {
+		return nil, nil
+	}
+	st, err := livepkg.NewFollowStore(path)
+	if err != nil {
+		return nil, err
+	}
+	return st.ExportBackup()
+}
+
+func (a *app) restoreLiveBackup(payload []byte) error {
+	if len(payload) == 0 {
+		return nil
+	}
+	if a.ml != nil && a.ml.follows != nil {
+		_, err := a.ml.follows.ImportBackup(payload)
+		return err
+	}
+	path := a.liveFollowsPath()
+	if path == "" {
+		return errors.New("找不到设置文件夹")
+	}
+	st, err := livepkg.NewFollowStore(path)
+	if err != nil {
+		return err
+	}
+	_, err = st.ImportBackup(payload)
+	return err
+}
+
+func (a *app) xmSubsPath() string {
+	if dir := strings.TrimSpace(a.hgDir()); dir != "" {
+		return filepath.Join(dir, "ximalaya-subs.json")
+	}
+	return ""
+}
+
+func (a *app) xmSessionPath() string {
+	if dir := strings.TrimSpace(a.hgDir()); dir != "" {
+		return filepath.Join(dir, "ximalaya-session.json")
+	}
+	return ""
+}
+
+func (a *app) xmHistoryPath() string {
+	if dir := strings.TrimSpace(a.hgDir()); dir != "" {
+		return filepath.Join(dir, "ximalaya-history.json")
+	}
+	return ""
+}
+
+func (a *app) xmBackupPayload() ([]byte, error) {
+	path := a.xmSubsPath()
+	if path == "" || !localFileExists(path) {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var list []xm.Album
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, err
+	}
+	if len(list) == 0 {
+		return nil, nil
+	}
+	return json.MarshalIndent(list, "", "  ")
+}
+
+func (a *app) restoreXMBackup(payload []byte) error {
+	if len(payload) == 0 {
+		return nil
+	}
+	var incoming []xm.Album
+	if err := json.Unmarshal(payload, &incoming); err != nil {
+		return err
+	}
+	if a.xm != nil && a.xm.svc != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		for i := len(incoming) - 1; i >= 0; i-- {
+			al := incoming[i]
+			if strings.TrimSpace(al.ID) == "" {
+				continue
+			}
+			_ = a.xm.svc.SetSubscribed(ctx, al, true)
+		}
+		a.xm.subsLoaded = false
+		return nil
+	}
+	path := a.xmSubsPath()
+	if path == "" {
+		return errors.New("找不到设置文件夹")
+	}
+	var existing []xm.Album
+	if raw, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(raw, &existing)
+	}
+	seen := make(map[string]int, len(existing)+len(incoming))
+	merged := make([]xm.Album, 0, len(existing)+len(incoming))
+	for _, al := range append(existing, incoming...) {
+		id := strings.TrimSpace(al.ID)
+		if id == "" {
+			continue
+		}
+		al.ID = id
+		al.CoverURL = xm.NormalizeImageURL(al.CoverURL)
+		if idx, ok := seen[id]; ok {
+			merged[idx] = xmMergeUIAlbum(merged[idx], al)
+			continue
+		}
+		seen[id] = len(merged)
+		merged = append(merged, al)
+	}
+	raw, err := json.MarshalIndent(merged, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
 func (a *app) webdavBackupBundle(now time.Time) (davBackupBundle, error) {
 	data, err := a.settingsBackupJSON(now)
 	if err != nil {
@@ -619,6 +789,16 @@ func (a *app) webdavBackupBundle(now time.Time) (davBackupBundle, error) {
 		}
 		bundle.fqShelf = shelf
 		bundle.fqSources = sources
+		liveFollows, err := a.liveBackupPayload()
+		if err != nil {
+			return davBackupBundle{}, err
+		}
+		bundle.liveFollows = liveFollows
+		xmSubs, err := a.xmBackupPayload()
+		if err != nil {
+			return davBackupBundle{}, err
+		}
+		bundle.xmSubs = xmSubs
 	}
 	return bundle, nil
 }
@@ -634,7 +814,19 @@ func (a *app) restoreWebDAVBundle(bundle davBackupBundle) (backupFile, bool, err
 			return bk, false, err
 		}
 	}
-	return bk, hasFQ, nil
+	hasLive := len(bundle.liveFollows) > 0
+	if hasLive {
+		if err := a.restoreLiveBackup(bundle.liveFollows); err != nil {
+			return bk, false, err
+		}
+	}
+	hasXM := len(bundle.xmSubs) > 0
+	if hasXM {
+		if err := a.restoreXMBackup(bundle.xmSubs); err != nil {
+			return bk, false, err
+		}
+	}
+	return bk, hasFQ || hasLive || hasXM, nil
 }
 
 // backupState is the settings' 备份 page: the WebDAV fields being edited,

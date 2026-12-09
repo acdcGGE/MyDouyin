@@ -42,6 +42,8 @@ import dev.margbug.mydouyin.tv.core.PairRequest
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.QrStart
+import dev.margbug.mydouyin.tv.core.ReadChapter
+import dev.margbug.mydouyin.tv.core.ReadProgress
 import dev.margbug.mydouyin.tv.core.SearchResponse
 import dev.margbug.mydouyin.tv.core.SuggestResponse
 import dev.margbug.mydouyin.tv.core.ToastLevel
@@ -59,19 +61,24 @@ import dev.margbug.mydouyin.tv.remote.ModalKind
 import dev.margbug.mydouyin.tv.remote.OpenAction
 import dev.margbug.mydouyin.tv.remote.RemoteMachine
 import dev.margbug.mydouyin.tv.remote.RemoteState
+import dev.margbug.mydouyin.tv.remote.ShortPhase
 import dev.margbug.mydouyin.tv.remote.Transition
 import dev.margbug.mydouyin.tv.remote.UiIntent
 import dev.margbug.mydouyin.tv.remote.openActionFor
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** A value fetched from the core. */
@@ -101,7 +108,17 @@ data class FeedState(
     val loadingMore: Boolean = false,
 )
 
+enum class ShortDrawerTab(val label: String) { EPISODES("选集"), RELATED("相关作品"), COMMENTS("评论") }
+
 data class DetailUi(val card: MediaCard, val load: Load<Detail> = Load.Loading, val routeId: String = "", val group: Int = 0)
+
+/** The book open in the reader; [top] is the paragraph to scroll to once [chapter] shows ([READER_AT_END]: its last page). */
+data class ReaderUi(val book: MediaCard, val chapter: Load<ReadChapter>, val top: Int = 0, val gen: Int = 0)
+
+const val READER_AT_END = -1
+const val READER_FONT_MIN = 20
+const val READER_FONT_MAX = 44
+const val READER_FONT_DEFAULT = 28
 
 private fun MediaCard.reservationOnly() = extra["reservationOnly"] == JsonPrimitive(true)
 
@@ -189,11 +206,71 @@ const val NEED_SOURCE = "need_source"
 /** [AppViewModel.restoreFocusKey] value asking the page's first card to take focus once it exists. */
 const val FOCUS_FIRST = "\u0000first"
 
-internal fun startupMode(lastModeId: String?, defaultMode: Mode, modes: List<ModeInfo>): Mode {
-    val available = modes.map { it.id }
+internal fun startupMode(
+    lastModeId: String?,
+    defaultMode: Mode,
+    modes: List<ModeInfo>,
+    hiddenModes: Set<Mode> = emptySet(),
+): Mode {
+    val available = modes.map { it.id }.filter { it !in hiddenModes }.ifEmpty { modes.map { it.id } }
     return Mode.fromId(lastModeId.orEmpty())?.takeIf { it in available }
         ?: defaultMode.takeIf { it in available }
+        ?: available.firstOrNull()
         ?: Mode.TVBOX
+}
+
+internal data class ModeVisibilityUpdate(
+    val settings: TvSettings,
+    val fallbackActiveMode: Mode? = null,
+    val blockedLastVisible: Boolean = false,
+)
+
+/**
+ * Toggles [target] in [settings.hiddenModes], keeping at least one platform visible and moving
+ * `defaultMode` / [activeMode] to the first remaining visible platform when hidden.
+ */
+internal fun toggleModeVisibility(
+    settings: TvSettings,
+    activeMode: Mode,
+    target: Mode,
+): ModeVisibilityUpdate {
+    val hidden = settings.hiddenModes.toMutableList()
+    if (target in hidden) {
+        hidden.removeAll { it == target }
+        return ModeVisibilityUpdate(settings = settings.copy(hiddenModes = hidden))
+    }
+    val nextHidden = (hidden + target).distinct()
+    val visible = ModeGroup.visibleModes(nextHidden.toSet())
+    if (visible.isEmpty()) {
+        return ModeVisibilityUpdate(settings = settings, blockedLastVisible = true)
+    }
+    val nextDefault = if (settings.defaultMode in nextHidden) visible.first() else settings.defaultMode
+    val nextActive = if (activeMode in nextHidden) visible.first() else null
+    return ModeVisibilityUpdate(
+        settings = settings.copy(hiddenModes = nextHidden, defaultMode = nextDefault),
+        fallbackActiveMode = nextActive,
+    )
+}
+
+/** Builds a D-pad channel switcher list, grouping Mode.LIVE rooms by their subscription group when >1 group exists. */
+internal fun liveListFor(card: MediaCard, list: List<MediaCard>): LiveList {
+    val lives = list.filter { it.isLive || it.source == Mode.LIVE }
+        .let { if (it.any { c -> c.source == card.source && c.id == card.id }) it else listOf(card) + it }
+        .distinctBy { "${it.source.id}:${it.id}" }
+    val groupNames = lives.map { it.extra["group"]?.jsonPrimitive?.contentOrNull.orEmpty() }
+    val distinctNonEmpty = groupNames.filter { it.isNotEmpty() }.distinct()
+    val groups = if (distinctNonEmpty.size > 1) {
+        val grouped = LinkedHashMap<String, MutableList<MediaCard>>()
+        lives.forEachIndexed { i, c ->
+            val g = groupNames[i].ifEmpty { "其他" }
+            grouped.getOrPut(g) { mutableListOf() }.add(c)
+        }
+        grouped.entries.map { it.key to it.value.toList() }
+    } else {
+        listOf("" to lives)
+    }
+    val flatIndex = groups.flatMap { it.second }.indexOfFirst { it.source == card.source && it.id == card.id }.coerceAtLeast(0)
+    return LiveList(groups, flatIndex)
 }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -228,6 +305,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var mode by mutableStateOf(Mode.TVBOX)
         private set
+    private var groupMemory by mutableStateOf(
+        ModeGroupMemory.decode(modePreferences.all["groupModes"] as? String),
+    )
     var channels by mutableStateOf<Load<List<ChannelTab>>>(Load.Loading)
         private set
     var channelId by mutableStateOf<String?>(null)
@@ -258,6 +338,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val prefetched = HashMap<String, PlaySession>()
     var comments by mutableStateOf<Load<List<Comment>>?>(null)
         private set
+    var shortDrawerTab by mutableStateOf(ShortDrawerTab.EPISODES)
+        private set
+    var relatedWorks by mutableStateOf<Load<List<MediaCard>>?>(null)
+        private set
+    private var relatedWorksForId: String? = null
+    private var relatedWorksJob: Job? = null
 
     // --- other panes ---
     var search by mutableStateOf(SearchUi())
@@ -287,6 +373,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     init {
+        viewModelScope.launch { ApkInstall.events.collect(::onInstallEvent) }
         val app = getApplication<Application>()
         // Starting again would only crash again: show why, and start on 重试.
         val dataDir = CoreRuntime.dataDir(app)
@@ -321,7 +408,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     settings = runCatching { c.settings() }.getOrDefault(TvSettings())
                     loadModes()
                     val lastModeId = modePreferences.all["lastMode"] as? String
-                    selectMode(startupMode(lastModeId, settings.defaultMode, modes))
+                    selectMode(startupMode(lastModeId, settings.defaultMode, modes, settings.hiddenModes.toSet()))
                     refreshHistory()
                     launch { refreshCompanion() }
                     refreshRemoteUrl()
@@ -333,6 +420,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun coverUrl(card: MediaCard): String {
         val c = client ?: return card.cover
         return if (card.cover.isBlank()) "" else c.imageUrl(card.cover, card.source)
+    }
+
+    fun sessionCoverUrl(session: PlaySession?): String {
+        val raw = session?.cover?.takeIf { it.isNotBlank() }
+            ?: playOrigin?.takeIf { session == null || (it.source == session.source && it.id == session.id) }?.cover.orEmpty()
+                .ifBlank {
+                    val detCard = detail?.load?.valueOrNull?.card ?: detail?.card
+                    detCard?.takeIf { session == null || (it.source == session.source && it.id == session.id) }?.cover.orEmpty()
+                }
+        if (raw.isBlank()) return ""
+        val src = session?.source ?: playOrigin?.source ?: mode
+        return client?.imageUrl(raw, src) ?: raw
     }
 
     // ---------------------------------------------------------------- remote control
@@ -391,10 +490,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             Effect.ClosePlayer -> {
                 resolveJob?.cancel()
+                relatedWorksJob?.cancel()
                 playback.close()
                 playbackQueue = null
                 liveList = null
                 comments = null
+                relatedWorks = null
+                relatedWorksForId = null
+                shortDrawerTab = ShortDrawerTab.EPISODES
+                playOrigin = null
                 prefetched.clear()
             }
             Effect.TogglePlayPause -> playback.togglePlayPause()
@@ -404,6 +508,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             is Effect.FeedStep -> shortStep(effect.delta)
             is Effect.VideoStep -> videoStep(effect.delta)
             is Effect.ChannelStep -> liveStep(effect.delta)
+            is Effect.PageStep -> turnPage(effect.delta)
+            Effect.CloseReader -> closeReader()
         }
     }
 
@@ -420,7 +526,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             is CoreEvent.RemoteOpen -> {
                 leaveOverlays()
-                openCard(MediaCard(source = event.source, id = event.id, extra = buildJsonObject { if (event.url.isNotEmpty()) put("url", event.url) }))
+                openCard(MediaCard(source = event.source, id = event.id, isLive = event.source == Mode.LIVE, extra = buildJsonObject { if (event.url.isNotEmpty()) put("url", event.url) }))
             }
             is CoreEvent.SourceAdded -> {
                 showToast("手机已添加片源：${event.name.ifEmpty { event.kind }}")
@@ -432,17 +538,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             is CoreEvent.RemoteKeyPressed -> _injectKeys.tryEmit(event.key)
             is CoreEvent.Handoff -> {
                 leaveOverlays()
-                showToast("已从电脑接力：${event.card.title}")
+                val label = if (event.card.source == Mode.LIVE) "正在播放直播：${event.card.title}" else "已从电脑接力：${event.card.title}"
+                showToast(label)
+                if (event.card.isLive || event.card.source == Mode.LIVE) {
+                    val candidates = feeds.values.flatMap { it.load.valueOrNull?.items.orEmpty() }.filter { it.source == event.card.source }
+                    liveList = liveListFor(event.card, candidates)
+                }
                 // `episode` here is the 0-based index (internal/companion Handoff); the card's is 1-based.
                 val req = PlayRequest(event.card.source, event.card.id, episodeIndex = event.episode, extra = event.card.extra)
                 playOrigin = event.card
-                play(req, live = event.card.isLive, startAtSec = event.positionSec)
+                play(req, live = event.card.isLive || event.card.source == Mode.LIVE, startAtSec = event.positionSec)
             }
             is CoreEvent.CompanionChanged -> companion = companion.copy(paired = event.paired, online = event.online, peerName = event.peerName)
             is CoreEvent.AuthUpdated -> {
                 modes = modes.map { if (it.id == event.mode) it.copy(signedIn = event.signedIn, needsLogin = !event.signedIn && it.needsLogin) else it }
                 if (event.signedIn) showToast("${event.mode.fallbackLabel} 已登录 ${event.account}")
                 if (login?.mode == event.mode && event.signedIn) closeLogin()
+                if (phoneRemoteLoginMode == event.mode && event.signedIn) closeModal()
                 viewModelScope.launch { refreshAuth() }
                 invalidateMode(event.mode)
             }
@@ -467,6 +579,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun leaveOverlays() {
         when (remote) {
             is RemoteState.LongPlayer, is RemoteState.ShortFeed -> intent(UiIntent.ClosePlayer)
+            is RemoteState.Reader -> intent(UiIntent.CloseReader)
             else -> Unit
         }
         if (remote is RemoteState.Modal) intent(UiIntent.CloseModal)
@@ -486,7 +599,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun showError(e: Throwable) {
         val detail = (e as? CoreException)?.detail
         val hint = when (detail?.action) {
-            ErrorAction.LOGIN -> "（到 设置 → 账号 扫码登录）"
+            ErrorAction.LOGIN -> "（到 设置 → 平台与账号 扫码登录）"
             ErrorAction.PROXY -> if (detail.code == "youtube_verification") "" else "（需要代理：手机扫码助手里填写）"
             ErrorAction.COMPANION -> "（需要桌面伴侣在线）"
             else -> if (detail?.code == NEED_SOURCE) "（MyTV → 片源，或用手机扫码助手粘贴订阅）" else ""
@@ -504,15 +617,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { c.modes() }.onSuccess { list -> if (list.isNotEmpty()) modes = list }
     }
 
+    val hiddenModes: Set<Mode> get() = settings.hiddenModes.toSet()
+
     fun modeInfo(m: Mode = mode): ModeInfo = modes.firstOrNull { it.id == m } ?: ModeInfo(m)
 
+    fun primaryMode(group: ModeGroup): Mode = groupMemory.primaryMode(group, mode, hiddenModes)
+
     fun chooseMode(m: Mode) {
-        if (modes.none { it.id == m }) return
-        modePreferences.edit().putString("lastMode", m.id).apply()
+        if (modes.none { it.id == m } || m in hiddenModes) return
+        groupMemory = groupMemory.remember(m)
+        modePreferences.edit()
+            .putString("lastMode", m.id)
+            .putString("groupModes", groupMemory.encode())
+            .apply()
         selectMode(m)
     }
 
+    /** Switches active mode without leaving the current pane (e.g. when hiding the active mode in Settings). */
+    private fun switchActiveModeInBackground(m: Mode) {
+        if (modes.none { it.id == m }) return
+        groupMemory = groupMemory.remember(m)
+        modePreferences.edit()
+            .putString("lastMode", m.id)
+            .putString("groupModes", groupMemory.encode())
+            .apply()
+        if (m != mode) {
+            searchJob?.cancel()
+            suggestJob?.cancel()
+            search = search.copy(suggest = SuggestResponse(), submission = null)
+            mode = m
+            hero = null
+            channelId = null
+            loadChannels(m)
+        }
+    }
+
     fun selectMode(m: Mode) {
+        groupMemory = groupMemory.remember(m)
         if (m != mode) {
             searchJob?.cancel()
             suggestJob?.cancel()
@@ -536,15 +677,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ensureActive()
             channels = result.fold({ Load.Ready(it) }, { Load.Failed(errorOf(it)) })
             val list = channels.valueOrNull.orEmpty()
-            if (channelId == null || list.none { it.id == channelId }) list.firstOrNull()?.let { selectChannel(it) }
+            if (channelId == null || list.none { it.id == channelId }) list.firstOrNull()?.let { selectChannel(it, showFeed = false) }
         }
     }
 
     fun currentChannel(): ChannelTab? = channels.valueOrNull?.firstOrNull { it.id == channelId }
 
-    fun selectChannel(tab: ChannelTab) {
+    fun selectChannel(tab: ChannelTab, showFeed: Boolean = true) {
         channelId = tab.id
-        page = Page.FEED
+        if (showFeed) page = Page.FEED
         hero = null
         when (tab.kind) {
             ChannelKind.SOURCES -> refreshSources()
@@ -626,6 +767,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (m == mode && page == Page.FEED) channelId?.let { ensureFeed(m, it) }
     }
 
+    private fun invalidateAllModes() {
+        feeds.clear()
+        if (page == Page.FEED) channelId?.let { ensureFeed(mode, it) }
+    }
+
     /** Card focus drives the hero header after 400 ms so fast scrolling never flickers it. */
     fun onCardFocused(card: MediaCard, focusKey: String) {
         restoreFocusKey = null
@@ -657,8 +803,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 play(requestFor(card), live = false)
             }
             OpenAction.LIVE_PLAYER -> {
-                val lives = list.filter { it.isLive }.ifEmpty { listOf(card) }
-                liveList = LiveList(listOf("" to lives), lives.indexOf(card).coerceAtLeast(0))
+                liveList = liveListFor(card, list)
                 playOrigin = card
                 play(requestFor(card), live = true)
             }
@@ -673,13 +818,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun requestFor(card: MediaCard) = PlayRequest(card.source, card.id, episodeIndex = card.episodeIndex, extra = card.extra)
 
-    /** The card behind what is playing, for progress reports (hub history). */
-    private var playOrigin: MediaCard? = null
+    internal var playOrigin by mutableStateOf<MediaCard?>(null)
+        private set
 
     fun openDetail(card: MediaCard) {
-        val c = client ?: return
         detail = DetailUi(card)
         intent(UiIntent.OpenDetail)
+        fetchDetail(card)
+    }
+
+    private fun fetchDetail(card: MediaCard) {
+        val c = client ?: return
         viewModelScope.launch {
             val r = runCatching { c.detail(card) }
             val d = detail ?: return@launch
@@ -700,6 +849,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val route = det.routes.firstOrNull { it.id == d.routeId } ?: det.routes.firstOrNull()
         val ep = route?.episodes?.firstOrNull { it.index == episodeIndex }
         val card = det.card ?: d.card
+        if (card.source == Mode.FANQIE) return openReader(card, if (resume) "" else ep?.id.orEmpty())
         playOrigin = card
         val req = PlayRequest(card.source, card.id, routeId = route?.id.orEmpty(), episodeIndex = episodeIndex, episodeId = ep?.id.orEmpty(), extra = card.extra)
         play(req, live = card.isLive, startAtSec = if (resume) det.resumePositionSec else 0)
@@ -717,7 +867,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val c = client ?: return
         viewModelScope.launch {
             runCatching { c.interact(InteractRequest(card.source, card.id, action, target, card.authorId)) }
-                .onSuccess { a -> detail = detail?.copy(load = Load.Ready(det.copy(collected = a.collected, followed = a.followed))) }
+                .onSuccess { a ->
+                    detail = detail?.copy(load = Load.Ready(det.copy(collected = a.collected, followed = a.followed)))
+                    if (card.source == Mode.FANQIE || card.source == Mode.XIMALAYA) invalidateMode(card.source)
+                }
                 .onFailure(::showError)
         }
     }
@@ -740,11 +893,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     playback.open(s, request, startAtSec, playOrigin)
                     if (remote is RemoteState.ShortFeed) {
                         comments = null
+                        if (relatedWorksForId != s.id) {
+                            relatedWorksJob?.cancel()
+                            relatedWorks = null
+                            relatedWorksForId = null
+                            shortDrawerTab = if (s.episodes.size > 1) ShortDrawerTab.EPISODES else ShortDrawerTab.COMMENTS
+                        }
+                        if (s.source == Mode.HONGGUO && relatedWorksForId != s.id) {
+                            loadRelatedWorks()
+                        }
                         prefetchNext()
                     }
                 }
             }.onFailure { e ->
                 showError(e)
+                playback.failSwitch(errorOf(e).message)
                 if (playback.session == null) intent(UiIntent.ClosePlayer)
             }
         }
@@ -754,18 +917,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun switchQuality(id: String) {
         val r = playback.request ?: return
-        resolve(r.copy(quality = id), (playback.positionMs() / 1000).toInt())
+        val resumeSec = if (playback.session?.isLive == true) null else (playback.positionMs() / 1000).toInt()
+        resolve(r.copy(quality = id), resumeSec)
     }
 
     fun switchRoute(id: String) {
         val r = playback.request ?: return
-        resolve(r.copy(routeId = id), (playback.positionMs() / 1000).toInt())
+        val resumeSec = if (playback.session?.isLive == true) null else (playback.positionMs() / 1000).toInt()
+        resolve(r.copy(routeId = id), resumeSec)
     }
 
     fun playEpisode(index: Int) {
         val s = playback.session ?: return
         val r = playback.request ?: return
         val ep = s.episodes.firstOrNull { it.index == index } ?: return
+        playback.prepareSwitch()
         resolve(r.copy(episodeIndex = ep.index, episodeId = ep.id), 0)
     }
 
@@ -797,6 +963,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun playQueuedCard() {
         val q = playbackQueue ?: return
         playOrigin = q.current
+        playback.prepareSwitch(q.current)
         resolve(queuedRequestFor(q.current))
     }
 
@@ -862,6 +1029,67 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun selectShortDrawerTab(tab: ShortDrawerTab) {
+        shortDrawerTab = tab
+        when (tab) {
+            ShortDrawerTab.RELATED -> loadRelatedWorks()
+            ShortDrawerTab.COMMENTS -> if (comments == null || comments is Load.Failed) loadComments()
+            ShortDrawerTab.EPISODES -> Unit
+        }
+    }
+
+    fun openShortDrawer(tab: ShortDrawerTab) {
+        val st = remote as? RemoteState.ShortFeed ?: return
+        selectShortDrawerTab(tab)
+        if (st.phase == ShortPhase.SIDE_DRAWER) return
+        if (st.phase != ShortPhase.FEED_PLAYING) intent(UiIntent.PickedFromList)
+        onKey(KeyInput(RemoteKey.RIGHT, KeyPhase.UP))
+    }
+
+    fun openRelatedWorksDrawer() = openShortDrawer(ShortDrawerTab.RELATED)
+
+    fun loadRelatedWorks(force: Boolean = false) {
+        val s = playback.session ?: return
+        if (!force && relatedWorksForId == s.id && (relatedWorks is Load.Ready || relatedWorks == Load.Loading)) return
+        val cachedDetail = detail?.load?.valueOrNull
+        val cachedCard = cachedDetail?.card ?: detail?.card
+        if (!force && cachedDetail != null && cachedCard?.source == s.source && cachedCard.id == s.id) {
+            relatedWorksForId = s.id
+            relatedWorks = Load.Ready(cachedDetail.related)
+            return
+        }
+        val c = client ?: return
+        relatedWorksJob?.cancel()
+        relatedWorksForId = s.id
+        relatedWorks = Load.Loading
+        relatedWorksJob = viewModelScope.launch {
+            val res = runCatching { c.detail(MediaCard(source = s.source, id = s.id)) }
+            ensureActive()
+            if (relatedWorksForId != s.id) return@launch
+            relatedWorks = res.fold({ Load.Ready(it.related) }, { Load.Failed(errorOf(it)) })
+        }
+    }
+
+    /** Switches the active vertical drama player straight to a related version/season card (#399). */
+    fun playRelatedCard(card: MediaCard) {
+        if (card.reservationOnly()) {
+            showToast("这部短剧还未上线")
+            return
+        }
+        val existing = playbackQueue?.cards.orEmpty()
+        val idx = existing.indexOfFirst { it.source == card.source && it.id == card.id }
+        playbackQueue = if (idx >= 0) playbackQueue?.copy(index = idx) else PlaybackQueue(listOf(card), 0, null)
+        playOrigin = card
+        shortDrawerTab = ShortDrawerTab.EPISODES
+        relatedWorksJob?.cancel()
+        relatedWorks = null
+        relatedWorksForId = null
+        comments = null
+        intent(UiIntent.PickedFromList)
+        playback.prepareSwitch(card)
+        resolve(queuedRequestFor(card))
+    }
+
     fun interact(action: InteractAction) {
         val s = playback.session ?: return
         val c = client ?: return
@@ -876,7 +1104,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { c.interact(InteractRequest(s.source, s.id, action, target, authorIdOf(s))) }
                 .onSuccess { a ->
                     if (playback.session?.sessionId == s.sessionId) playback.updateActions(a)
-                    showToast(actionToast(action, a))
+                    detail?.load?.valueOrNull?.let { det ->
+                        val detCard = det.card ?: detail?.card
+                        if (detCard?.source == s.source && detCard.id == s.id) {
+                            detail = detail?.copy(load = Load.Ready(det.copy(collected = a.collected, followed = a.followed)))
+                        }
+                    }
+                    if (s.source == Mode.LIVE && action == InteractAction.FOLLOW) {
+                        invalidateMode(Mode.LIVE)
+                        if (mode == Mode.LIVE) loadChannels(Mode.LIVE)
+                    }
+                    if (s.source == Mode.XIMALAYA && action == InteractAction.COLLECT) {
+                        invalidateMode(Mode.XIMALAYA)
+                    }
+                    showToast(actionToast(s.source, action, a))
                 }
                 .onFailure(::showError)
         }
@@ -885,9 +1126,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun authorIdOf(s: PlaySession): String =
         playbackQueue?.current?.takeIf { it.id == s.id }?.authorId ?: ""
 
-    private fun actionToast(action: InteractAction, a: dev.margbug.mydouyin.tv.core.PlayActions) = when (action) {
+    private fun actionToast(source: Mode, action: InteractAction, a: dev.margbug.mydouyin.tv.core.PlayActions) = when (action) {
         InteractAction.LIKE -> if (a.liked) "已点赞" else "已取消点赞"
-        InteractAction.COLLECT -> if (a.collected) "已收藏" else "已取消收藏"
+        InteractAction.COLLECT -> if (source == Mode.XIMALAYA) {
+            if (a.collected) "已订阅" else "已取消订阅"
+        } else {
+            if (a.collected) "已收藏" else "已取消收藏"
+        }
         InteractAction.FOLLOW -> if (a.followed) "已关注" else "已取消关注"
         InteractAction.COIN -> "已投币"
         InteractAction.TRIPLE -> "三连成功"
@@ -1059,12 +1304,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Opens the system installer on the checked APK, or asks for the permission Android 8 wants first. */
     fun installUpdate() {
         val r = update as? UpdateUi.Ready ?: return
+        if (r.installing) return
         val app = getApplication<Application>()
-        update = when {
-            !ApkInstall.allowed(app) -> r.copy(needsPermission = true)
-            ApkInstall.start(app, File(r.path)) -> r.copy(needsPermission = false)
-            else -> UpdateUi.Failed("这台设备没有系统安装器，打不开安装包", r.update)
+        if (!ApkInstall.allowed(app)) {
+            update = r.copy(needsPermission = true, installing = false)
+            return
         }
+        update = r.copy(needsPermission = false, installing = true)
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { ApkInstall.start(app, File(r.path)) }
+            val cur = update as? UpdateUi.Ready ?: return@launch
+            update = when (result) {
+                ApkInstallResult.SessionCommitted -> cur
+                ApkInstallResult.StartedFallback -> cur.copy(installing = false)
+                is ApkInstallResult.Failed -> UpdateUi.Failed(result.message, cur.update)
+            }
+        }
+    }
+
+    private fun onInstallEvent(event: ApkInstallEvent) {
+        val (next, notice) = applyInstallEvent(update, event)
+        update = next
+        if (notice != null) showToast(notice)
     }
 
     fun allowInstalls() {
@@ -1074,24 +1336,47 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Back from the system page that grants the install permission: carry on installing. */
     fun onResumed() {
         val r = update as? UpdateUi.Ready ?: return
-        if (r.needsPermission && ApkInstall.allowed(getApplication())) installUpdate()
+        when {
+            r.needsPermission && ApkInstall.allowed(getApplication()) -> installUpdate()
+            r.installing && updateJob?.isActive != true -> update = r.copy(installing = false)
+        }
     }
 
     // ---------------------------------------------------------------- settings & accounts
 
     fun updateSettings(transform: (TvSettings) -> TvSettings) {
         val c = client ?: return
-        val next = transform(settings)
+        val prev = settings
+        val next = transform(prev)
         settings = next
         viewModelScope.launch {
-            runCatching { c.saveSettings(next) }.onSuccess { settings = it }.onFailure(::showError)
+            runCatching { c.saveSettings(next) }
+                .onSuccess { settings = it }
+                .onFailure {
+                    if (settings == next) settings = prev
+                    showError(it)
+                }
         }
+    }
+
+    fun toggleModeVisibility(target: Mode) {
+        val update = toggleModeVisibility(settings, mode, target)
+        if (update.blockedLastVisible) {
+            showToast("至少保留一个启用的平台", ToastLevel.WARN)
+            return
+        }
+        updateSettings { update.settings }
+        update.fallbackActiveMode?.let(::switchActiveModeInBackground)
     }
 
     private suspend fun refreshAuth() {
         val c = client ?: return
         runCatching { c.authStatus() }.onSuccess { auth = it }
     }
+
+    fun isSignedIn(m: Mode = mode): Boolean = auth.modes[m.id]?.signedIn ?: modeInfo(m).signedIn
+
+    fun accountName(m: Mode = mode): String = auth.modes[m.id]?.account.orEmpty()
 
     fun startLogin(m: Mode = mode, preferWeb: Boolean = false) {
         val c = client ?: return
@@ -1100,6 +1385,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (site != null) {
             closeLogin()
             webLogin = WebLoginUi(site)
+            return
+        }
+        if (!modeSupportsQrLogin(m)) {
+            closeWebLogin()
+            closeLogin()
+            openPhoneRemote(m)
             return
         }
 
@@ -1210,7 +1501,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun openPhoneRemote() {
+    var phoneRemoteLoginMode by mutableStateOf<Mode?>(null)
+        private set
+
+    fun openPhoneRemote(loginMode: Mode? = null) {
+        phoneRemoteLoginMode = loginMode
         intent(UiIntent.OpenModal(ModalKind.PHONE_REMOTE))
         refreshRemoteUrl()
     }
@@ -1220,7 +1515,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val c = client ?: return
         viewModelScope.launch { runCatching { c.health() }.onSuccess { if (it.remoteWebUrl.isNotEmpty()) remoteWebUrl = it.remoteWebUrl } }
     }
-    fun closeModal() = intent(UiIntent.CloseModal)
+    fun closeModal() {
+        phoneRemoteLoginMode = null
+        intent(UiIntent.CloseModal)
+    }
 
     // ---------------------------------------------------------------- companion
 
@@ -1271,7 +1569,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         showToast("已与「${r.peerName}」配对，正在同步…")
                         runCatching { c.companionSync() }
                         refreshCompanion()
+                        refreshAuth()
                         loadModes()
+                        invalidateAllModes()
                         refreshSources()
                     } else {
                         pairing = p.copy(code = "", busy = false, error = "配对码不对，请看电脑上的 6 位数字")
@@ -1287,7 +1587,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { c.companionSync() }.onSuccess {
                 showToast("已同步桌面配置、登录与观看记录")
                 refreshCompanion()
+                refreshAuth()
                 loadModes()
+                invalidateAllModes()
                 refreshSources()
             }.onFailure(::showError)
         }
@@ -1297,6 +1599,118 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val c = client ?: return
         viewModelScope.launch {
             runCatching { c.unpair() }.onSuccess { showToast("已解除配对"); refreshCompanion() }.onFailure(::showError)
+        }
+    }
+
+    // ---------------------------------------------------------------- MyFanqie reader
+
+    var reader by mutableStateOf<ReaderUi?>(null)
+        private set
+    private val readerPrefs = app.getSharedPreferences("reader", Context.MODE_PRIVATE)
+    var readerFontSp by mutableIntStateOf(readerPrefs.getInt("fontSp", READER_FONT_DEFAULT))
+        private set
+    private val _readerPages = MutableSharedFlow<Int>(extraBufferCapacity = 8)
+    /** Page turns for the reader's list to scroll; at a chapter's end it calls [turnChapter]. */
+    val readerPages: SharedFlow<Int> = _readerPages
+    /** The paragraph at the top of the reader now. */
+    private var readerAt = 0
+    private var readerSaveJob: Job? = null
+    private var readerNext: ReadChapter? = null
+
+    /** Opens [book] at [itemId], or where it was left when empty. */
+    fun openReader(book: MediaCard, itemId: String = "") {
+        intent(UiIntent.OpenReader)
+        loadChapter(book, itemId, atEnd = false)
+    }
+
+    private fun loadChapter(book: MediaCard, itemId: String, atEnd: Boolean) {
+        val c = client ?: return
+        val gen = (reader?.gen ?: 0) + 1
+        val ready = readerNext?.takeIf { itemId.isNotEmpty() && it.itemId == itemId }
+        readerNext = null
+        if (ready != null) return showChapter(book, ready, atEnd, gen)
+        reader = ReaderUi(book, Load.Loading, gen = gen)
+        viewModelScope.launch {
+            val r = runCatching { c.readChapter(book.id, itemId) }
+            if (reader?.gen != gen) return@launch
+            r.fold({ showChapter(book, it, atEnd, gen) }, { reader = ReaderUi(book, Load.Failed(errorOf(it)), gen = gen) })
+        }
+    }
+
+    private fun showChapter(book: MediaCard, ch: ReadChapter, atEnd: Boolean, gen: Int) {
+        readerAt = if (atEnd) ch.paragraphs.lastIndex.coerceAtLeast(0) else ch.paragraph
+        reader = ReaderUi(book, Load.Ready(ch), top = if (atEnd) READER_AT_END else ch.paragraph, gen = gen)
+        saveReading()
+        if (ch.nextId.isEmpty()) return
+        val c = client ?: return
+        viewModelScope.launch {
+            val next = runCatching { c.readChapter(book.id, ch.nextId) }.getOrNull()
+            if (reader?.gen == gen) readerNext = next
+        }
+    }
+
+    /** A page turn from the remote or a tap; a chapter that failed to load loads again. */
+    fun turnPage(delta: Int) {
+        val r = reader ?: return
+        when (r.chapter) {
+            is Load.Ready -> _readerPages.tryEmit(delta)
+            is Load.Failed -> loadChapter(r.book, "", atEnd = false)
+            Load.Loading -> Unit
+        }
+    }
+
+    /** Past either end of a chapter: the next one from its top, the previous from its last page. */
+    fun turnChapter(delta: Int, atEnd: Boolean = delta < 0) {
+        val r = reader ?: return
+        val ch = r.chapter.valueOrNull ?: return
+        val id = if (delta > 0) ch.nextId else ch.prevId
+        if (id.isEmpty()) return showToast(if (delta > 0) "已经是最后一章了" else "已经是第一章了")
+        loadChapter(r.book, id, atEnd)
+    }
+
+    /** 目录 in the reader's panel: the book's detail page, whose contents pick a chapter. */
+    fun readerContents() {
+        val book = reader?.book ?: return
+        intent(UiIntent.CloseReader)
+        openDetail(book)
+    }
+
+    /** The reader's list settled with [paragraph] on top; saved once it rests 1.5 s. */
+    fun onReaderAt(paragraph: Int) {
+        if (paragraph == readerAt) return
+        readerAt = paragraph
+        readerSaveJob?.cancel()
+        readerSaveJob = viewModelScope.launch {
+            delay(1_500)
+            saveReading()
+        }
+    }
+
+    private fun saveReading(): Job? {
+        readerSaveJob?.cancel()
+        val ch = reader?.chapter?.valueOrNull ?: return null
+        val c = client ?: return null
+        val p = ReadProgress(ch.bookId, ch.itemId, readerAt)
+        return viewModelScope.launch { runCatching { c.saveReadProgress(p) } }
+    }
+
+    fun setReaderFont(delta: Int) {
+        readerFontSp = (readerFontSp + delta).coerceIn(READER_FONT_MIN, READER_FONT_MAX)
+        readerPrefs.edit().putInt("fontSp", readerFontSp).apply()
+    }
+
+    /** Leaving the reader: once the place is saved, the detail page and the shelves show it. */
+    private fun closeReader() {
+        val book = reader?.book
+        val saved = saveReading()
+        reader = null
+        readerNext = null
+        viewModelScope.launch {
+            saved?.join()
+            invalidateMode(Mode.FANQIE)
+            refreshHistory()
+            val d = detail
+            if (book != null && d != null && d.card.id == book.id) fetchDetail(d.card)
         }
     }
 
@@ -1386,3 +1800,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         CoreRuntime.stop()
     }
 }
+
+/** Modes with a direct QR / device-code login flow on TV; others use phone cookie import or companion sync. */
+internal fun modeSupportsQrLogin(mode: Mode): Boolean =
+    mode != Mode.TVBOX && mode != Mode.LIVE && mode != Mode.TIKTOK && mode != Mode.FANQIE

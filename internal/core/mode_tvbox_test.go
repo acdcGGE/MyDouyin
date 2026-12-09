@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -317,4 +318,134 @@ func TestTVBoxSpiderWaitingForAScanSendsTheUserToTheDesktop(t *testing.T) {
 	if status == http.StatusOK || env.Error.Action != ActionRetry || !strings.Contains(env.Error.Message, "二维码会在电脑上弹出") {
 		t.Fatalf("HTTP %d %+v, want the user sent to scan on the desktop", status, env.Error)
 	}
+}
+
+// Pure type-3 JAR spider subscriptions (e.g. 肥猫 / 摸鱼儿) explain why search
+// cannot run without an Android source engine, distinguish unpaired vs paired
+// desktop states, search normally once an external engine is connected, and
+// leave genuinely unsearchable non-T3 subscriptions unchanged (#369).
+func TestTVBoxSearchGuidesMissingAndroidSourceEngine(t *testing.T) {
+	t3Sub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"sites":[{"key":"fm","name":"肥猫","type":3,"api":"csp_FeiMao","searchable":1}]}`)
+	}))
+	defer t3Sub.Close()
+
+	unsearchableSub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"sites":[{"key":"cms","name":"只读站","type":1,"api":%q,"searchable":0}]}`, "http://"+r.Host+"/api.php/provide/vod/")
+	}))
+	defer unsearchableSub.Close()
+
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/engine/health" {
+			io.WriteString(w, `{"status":"ok"}`)
+			return
+		}
+		var req struct{ Method string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "searchContent" {
+			io.WriteString(w, `{"code":0,"data":{"list":[{"vod_id":"99","vod_name":"三体"}]}}`)
+			return
+		}
+		io.WriteString(w, `{"code":0,"data":{"list":[]}}`)
+	}))
+	defer engine.Close()
+
+	brokenDesktop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "电脑端没有安卓源引擎", http.StatusNotFound)
+	}))
+	defer brokenDesktop.Close()
+
+	lan := func(u string) string { return strings.Replace(u, "127.0.0.1", "localhost.", 1) }
+
+	t.Run("pure T3 unpaired asks to pair companion", func(t *testing.T) {
+		c := startCore(t, Config{})
+		var added struct{ Error Error }
+		if st := call(t, c, "POST", "/api/v1/tvbox/sources", TVSourceInput{Kind: "sub", URL: lan(t3Sub.URL)}, &added); st != http.StatusOK {
+			t.Fatalf("add sub: HTTP %d %+v", st, added.Error)
+		}
+		a, err := c.mode(ModeTVBox)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = a.Search(context.Background(), "三体", "")
+		var ce *Error
+		if !errors.As(err, &ce) || ce.Code != "need_companion" || ce.Action != ActionCompanion || !strings.Contains(ce.Message, "桌面伴侣") {
+			t.Fatalf("Search err = %v (%+v), want need_companion guiding to companion", err, ce)
+		}
+		var found struct{ Sections []SearchSection }
+		if st := call(t, c, "GET", "/api/v1/search?mode=tvbox&q="+url.QueryEscape("三体"), nil, &found); st != http.StatusOK {
+			t.Fatalf("search HTTP %d", st)
+		}
+		if len(found.Sections) != 1 || !strings.Contains(found.Sections[0].Error, "安卓源引擎") || !strings.Contains(found.Sections[0].Error, "桌面伴侣") {
+			t.Fatalf("sections = %+v", found.Sections)
+		}
+	})
+
+	t.Run("pure T3 paired without engine guides to check desktop engine", func(t *testing.T) {
+		c := startCore(t, Config{})
+		c.env.paired = func() bool { return true }
+		var added struct{ Error Error }
+		if st := call(t, c, "POST", "/api/v1/tvbox/sources", TVSourceInput{Kind: "sub", URL: lan(t3Sub.URL)}, &added); st != http.StatusOK {
+			t.Fatalf("add sub: HTTP %d %+v", st, added.Error)
+		}
+		a, err := c.mode(ModeTVBox)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Case 1: paired, external engine URL not configured yet (type-3 skipped during load).
+		_, err = a.Search(context.Background(), "三体", "")
+		var ce *Error
+		if !errors.As(err, &ce) || ce.Code != "need_companion" || ce.Action != ActionCompanion || !strings.Contains(ce.Message, "确认已配对的电脑在线") {
+			t.Fatalf("paired/no-url Search err = %v (%+v), want desktop engine check hint", err, ce)
+		}
+		// Case 2: paired, external engine URL configured but desktop lacks engine or is offline.
+		if err := a.(*tvboxMode).SetExternalEngine(lan(brokenDesktop.URL) + "/engine"); err != nil {
+			t.Fatal(err)
+		}
+		_, err = a.Search(context.Background(), "三体", "")
+		ce = nil
+		if !errors.As(err, &ce) || ce.Code != "need_companion" || ce.Action != ActionCompanion || !strings.Contains(ce.Message, "确认已配对的电脑在线") {
+			t.Fatalf("paired/broken-engine Search err = %v (%+v), want desktop engine check hint", err, ce)
+		}
+	})
+
+	t.Run("pure T3 with external engine searches normally", func(t *testing.T) {
+		c := startCore(t, Config{})
+		a, err := c.mode(ModeTVBox)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.(*tvboxMode).SetExternalEngine(lan(engine.URL) + "/engine"); err != nil {
+			t.Fatal(err)
+		}
+		var added struct{ Error Error }
+		if st := call(t, c, "POST", "/api/v1/tvbox/sources", TVSourceInput{Kind: "sub", URL: lan(t3Sub.URL)}, &added); st != http.StatusOK {
+			t.Fatalf("add sub: HTTP %d %+v", st, added.Error)
+		}
+		var found struct{ Sections []SearchSection }
+		if st := call(t, c, "GET", "/api/v1/search?mode=tvbox&q="+url.QueryEscape("三体"), nil, &found); st != http.StatusOK {
+			t.Fatalf("search HTTP %d", st)
+		}
+		if len(found.Sections) != 1 || found.Sections[0].Error != "" || len(found.Sections[0].Items) != 1 || found.Sections[0].Items[0].ID != "fm::99" {
+			t.Fatalf("sections = %+v", found.Sections)
+		}
+	})
+
+	t.Run("truly unsearchable non-T3 subscription keeps original error", func(t *testing.T) {
+		c := startCore(t, Config{})
+		var added struct{ Error Error }
+		if st := call(t, c, "POST", "/api/v1/tvbox/sources", TVSourceInput{Kind: "sub", URL: lan(unsearchableSub.URL)}, &added); st != http.StatusOK {
+			t.Fatalf("add sub: HTTP %d %+v", st, added.Error)
+		}
+		a, err := c.mode(ModeTVBox)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = a.Search(context.Background(), "三体", "")
+		var ce *Error
+		if !errors.As(err, &ce) || ce.Code != "unsupported" || ce.Message != "这个订阅没有能搜索的站点" {
+			t.Fatalf("Search err = %v (%+v), want unsupported original error", err, ce)
+		}
+	})
 }

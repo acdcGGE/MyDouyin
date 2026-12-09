@@ -198,13 +198,21 @@ func TestScalarLeveler(t *testing.T) {
 	t.Parallel()
 	nominal := dbToLinear(-LoudnessScalarHeadroomDB)
 	s := NewScalarLeveler(LoudnessMeta{})
-	for _, v := range []float64{0, 0.137, 0.5, 1} {
+	for _, v := range []float64{0, 0.137, 0.5, 1, 1.5, 2.5, MaxVolumeGain} {
 		if got := s.EffectiveVolume(v, false); got != v {
 			t.Errorf("disabled EffectiveVolume(%v) = %v", v, got)
 		}
 	}
+	if got := s.EffectiveVolume(MaxVolumeGain+1, false); got != MaxVolumeGain {
+		t.Errorf("disabled EffectiveVolume(>max) = %v, want %v", got, MaxVolumeGain)
+	}
 	if got := s.EffectiveVolume(1, true); math.Abs(got-nominal) > 1e-9 {
 		t.Errorf("no metadata: volume %v, want nominal %v", got, nominal)
+	}
+	// When levelling is enabled without metadata, user gain > 1 consumes the
+	// -6 dB headroom smoothly up to full scale 1.0.
+	if got := s.EffectiveVolume(2.0, true); got < 0.99 || got > 1.0 {
+		t.Errorf("no metadata at 200%%: volume %v, want near 1.0", got)
 	}
 
 	loud := NewScalarLeveler(NewLoudnessMeta(-7.5, 1.0)).Gain()

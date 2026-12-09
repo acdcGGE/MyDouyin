@@ -18,6 +18,7 @@ import (
 	"douyin/internal/aisub"
 	"douyin/internal/dy"
 	"douyin/internal/fq"
+	livepkg "douyin/internal/live"
 	"douyin/internal/yt"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -70,12 +71,14 @@ type settings struct {
 	ExtPlayer        string        `json:"extPlayer,omitempty"`       // 外部播放器's ID, "" for the first found (#185)
 	ExtPlayerPath    string        `json:"extPlayerPath,omitempty"`   // the player program picked by hand
 	ExtPlayerArgs    string        `json:"extPlayerArgs,omitempty"`   // the options it starts with: 超分, 插帧
+	DownloadDir      string        `json:"downloadDir,omitempty"`     // 下载位置, "" for the system's Downloads (#366)
 	ProxyURL         string        `json:"proxyUrl,omitempty"`        // TikTok's proxy, http(s):// or socks5://; "" finds the system's
 	TikTokRegion     string        `json:"tiktokRegion,omitempty"`    // e.g. "US", "JP", "GB"
 	Subtitles        *bool         `json:"subtitles,omitempty"`       // nil or true shows WebVTT subtitles on TikTok
 	SubTranslate     *bool         `json:"subTranslate,omitempty"`    // nil or true translates non-Chinese subtitles to Chinese
 	SubtitleSize     float32       `json:"subtitleSize,omitempty"`    // 字幕大小, a scale of subSizes; 0 for 标准
 	SeeThrough       float64       `json:"seeThrough,omitempty"`      // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
+	PipShape         string        `json:"pipShape,omitempty"`        // 小窗方向: "" follows the picture, "portrait" or "landscape" (#371)
 	CloseToTray      bool          `json:"closeToTray,omitempty"`     // 关闭窗口时缩到托盘 rather than quit
 	MinimizeToTray   bool          `json:"minimizeToTray,omitempty"`  // 最小化窗口时缩到托盘 (#362)
 	TrayKeepsPlaying bool          `json:"trayPlaying,omitempty"`     // 缩到托盘时继续播放 rather than pause (#362)
@@ -221,12 +224,14 @@ func (s settings) equal(other settings) bool {
 		s.HGSourceReader == other.HGSourceReader &&
 		s.HGDenseGrid == other.HGDenseGrid &&
 		s.ExtPlayer == other.ExtPlayer && s.ExtPlayerPath == other.ExtPlayerPath && s.ExtPlayerArgs == other.ExtPlayerArgs &&
+		s.DownloadDir == other.DownloadDir &&
 		s.ProxyURL == other.ProxyURL &&
 		s.TikTokRegion == other.TikTokRegion &&
 		eqBoolPtr(s.Subtitles, other.Subtitles, true) &&
 		eqBoolPtr(s.SubTranslate, other.SubTranslate, true) &&
 		s.SubtitleSize == other.SubtitleSize &&
 		s.SeeThrough == other.SeeThrough &&
+		s.PipShape == other.PipShape &&
 		s.CloseToTray == other.CloseToTray &&
 		s.MinimizeToTray == other.MinimizeToTray &&
 		s.TrayKeepsPlaying == other.TrayKeepsPlaying &&
@@ -321,6 +326,7 @@ func (a *app) loadSettings(file string) {
 	a.setDanmakuBlock(s.DanmakuBlock)
 	a.orbit.theme = s.Theme
 	a.mode = parseAppMode(s.Mode)
+	a.recordGroupMode(a.mode)
 	if slices.ContainsFunc(launchPages, func(l struct{ value, label string }) bool { return l.value == s.StartPage }) {
 		a.launchPage = s.StartPage
 	}
@@ -336,6 +342,7 @@ func (a *app) loadSettings(file string) {
 	a.hgSourceReader = s.HGSourceReader
 	a.hgDenseGrid = s.HGDenseGrid
 	a.ext.id, a.ext.path, a.ext.args = s.ExtPlayer, s.ExtPlayerPath, s.ExtPlayerArgs
+	setDownloadDir(s.DownloadDir)
 	a.applyThemeSource()
 	a.loudnessNorm = s.LoudnessNorm
 	loudnessNormNow.Store(a.loudnessNorm)
@@ -355,6 +362,9 @@ func (a *app) loadSettings(file string) {
 	a.subTranslateOff = s.SubTranslate != nil && !*s.SubTranslate
 	a.subSize = s.SubtitleSize
 	a.seeThrough = min(maxSeeThrough, max(0, s.SeeThrough))
+	if slices.ContainsFunc(pipShapes, func(p struct{ value, label string }) bool { return p.value == s.PipShape }) {
+		a.pipShape = s.PipShape
+	}
 	a.closeToTray = s.CloseToTray
 	a.minimizeToTray, a.trayKeepsPlaying = s.MinimizeToTray, s.TrayKeepsPlaying
 	if slices.ContainsFunc(blurActions, func(b struct{ value, label string }) bool { return b.value == s.BlurAction }) {
@@ -505,12 +515,14 @@ func (a *app) current() settings {
 		ExtPlayer:         a.ext.id,
 		ExtPlayerPath:     a.ext.path,
 		ExtPlayerArgs:     a.ext.args,
+		DownloadDir:       customDownloadDir(),
 		ProxyURL:          a.proxyURL,
 		TikTokRegion:      region,
 		Subtitles:         subs,
 		SubTranslate:      subTr,
 		SubtitleSize:      a.subSize,
 		SeeThrough:        a.seeThrough,
+		PipShape:          a.pipShape,
 		CloseToTray:       a.closeToTray,
 		MinimizeToTray:    a.minimizeToTray,
 		TrayKeepsPlaying:  a.trayKeepsPlaying,
@@ -562,10 +574,12 @@ func (a *app) current() settings {
 }
 
 type settingsWriter struct {
-	mu      sync.Mutex
-	writeMu sync.Mutex
-	pending *settings
-	timer   *time.Timer
+	mu          sync.Mutex
+	writeMu     sync.Mutex
+	pending     *settings
+	path        string
+	writtenPath string
+	timer       *time.Timer
 }
 
 // saveSettings queues the latest changed settings at the end of a frame.
@@ -573,22 +587,29 @@ func (a *app) saveSettings() {
 	if a.settingsFile == "" {
 		return
 	}
+	w := &a.settingsSave
 	s := a.current()
 	if s.equal(a.saved) {
-		return
+		w.mu.Lock()
+		w.path = a.settingsFile
+		needsPathSync := w.writtenPath != "" && w.writtenPath != a.settingsFile && w.pending == nil
+		w.mu.Unlock()
+		if !needsPathSync {
+			return
+		}
 	}
 	s.DanmakuBlock = slices.Clone(s.DanmakuBlock)
 	s.KeyBindings = maps.Clone(s.KeyBindings)
 	a.saved = s
-	w := &a.settingsSave
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.path = a.settingsFile
 	w.pending = &s
 	if w.timer == nil {
-		path, win := a.settingsFile, a.win
+		win := a.win
 		var timer *time.Timer
 		timer = time.AfterFunc(1500*time.Millisecond, func() {
-			if err := w.write(path, timer); err != nil && win != nil {
+			if err := w.write("", timer); err != nil && win != nil {
 				win.Update(func() { a.toast = "设置没存上：" + err.Error() })
 			}
 		})
@@ -605,7 +626,10 @@ func (w *settingsWriter) write(path string, timer *time.Timer) error {
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
 	w.mu.Lock()
-	if timer != nil && w.timer != timer || w.pending == nil {
+	if path == "" {
+		path = w.path
+	}
+	if timer != nil && w.timer != timer || w.pending == nil || path == "" {
 		w.mu.Unlock()
 		return nil
 	}
@@ -618,13 +642,15 @@ func (w *settingsWriter) write(path string, timer *time.Timer) error {
 	w.mu.Unlock()
 
 	err := writeSettings(path, s)
+	w.mu.Lock()
 	if err != nil {
-		w.mu.Lock()
 		if w.pending == nil {
 			w.pending = s
 		}
-		w.mu.Unlock()
+	} else {
+		w.writtenPath = path
 	}
+	w.mu.Unlock()
 	return err
 }
 
@@ -646,63 +672,131 @@ func writeSettings(path string, s *settings) error {
 // qualityChoices are the settings dialog's definitions, Douyin's pick first.
 var qualityChoices = []string{"智能", "4K", "2K", "1080P", "720P", "540P"}
 
+// liveQualityChoices are 聚合直播's default quality choices in settings.
+var liveQualityChoices = []string{"智能", "原画", "蓝光", "超清", "高清"}
+
 // settingsPage is a page of the settings, which the dialog's side lists.
 type settingsPage int
 
 const (
-	settingsWatch settingsPage = iota
-	settingsLook
+	settingsModes settingsPage = iota
 	settingsChannels
+	settingsWatch
+	settingsLook
+	settingsNetwork
 	settingsKeys
-	settingsGeneral
+	settingsAbout
 )
 
-var settingsPageNames = [...]string{"观影", "外观与窗口", "频道与账号", "快捷键", "通用"}
+var settingsPageNames = [...]string{
+	settingsModes:    "各模式专属",
+	settingsChannels: "频道与账号",
+	settingsWatch:    "播放与弹幕",
+	settingsLook:     "外观与窗口",
+	settingsNetwork:  "网络与互联",
+	settingsKeys:     "快捷键",
+	settingsAbout:    "备份与关于",
+}
+
+var settingsNavSections = []struct {
+	title string
+	pages []settingsPage
+}{
+	{"模式与频道", []settingsPage{settingsModes, settingsChannels}},
+	{"全局体验", []settingsPage{settingsWatch, settingsLook, settingsNetwork, settingsKeys, settingsAbout}},
+}
+
+var settingsModeGroupLabels = [modeGroupCount]string{
+	modeGroupShort:   "短视频",
+	modeGroupHongguo: "红果",
+	modeGroupVideo:   "视频社区",
+	modeGroupVOD:     "影视剧集",
+	modeGroupLive:    "聚合直播",
+	modeGroupRead:    "阅读听书",
+}
+
+var settingsKeyScopes = []struct {
+	id, label string
+}{
+	{"all", "全部"},
+	{"window", "全局与切模式"},
+	{"player", "通用播放"},
+	{"short", "抖音 · TikTok"},
+	{"hongguo", "红果短剧"},
+	{"bili", "哔哩哔哩"},
+	{"fanqie", "番茄阅读"},
+}
+
+func keyGroupScope(title string) string {
+	switch title {
+	case "窗口":
+		return "window"
+	case "播放":
+		return "player"
+	case "抖音 / TikTok", "本地视频":
+		return "short"
+	case "红果短剧":
+		return "hongguo"
+	case "哔哩哔哩":
+		return "bili"
+	case "番茄小说阅读":
+		return "fanqie"
+	default:
+		return "other"
+	}
+}
 
 var (
 	iconSettingsWatch    = strokeIcon(`<polygon points="6 3 20 12 6 21 6 3"/>`)
 	iconSettingsLook     = strokeIcon(`<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/>`)
 	iconSettingsChannels = strokeIcon(`<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>`)
+	iconSettingsNetwork  = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>`)
 	iconSettingsKeys     = strokeIcon(`<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 15h6"/>`)
 	iconChevronUp        = strokeIcon(`<path d="m18 15-6-6-6 6"/>`)
 )
 
 var settingsPageIcons = [...]*ui.SVG{
+	settingsModes:    iconSettingsChannels,
+	settingsChannels: iconSettingsChannels,
 	settingsWatch:    iconSettingsWatch,
 	settingsLook:     iconSettingsLook,
-	settingsChannels: iconSettingsChannels,
+	settingsNetwork:  iconSettingsNetwork,
 	settingsKeys:     iconSettingsKeys,
-	settingsGeneral:  iconSettings,
+	settingsAbout:    iconSettings,
 }
 
-// openSettings opens the settings on page p rather than the mode's own.
+// openSettings opens the settings on page p and clears any active search query.
 func (a *app) openSettings(p settingsPage) {
 	a.settingsOpen, a.settingsWasOpen, a.settingsPage = true, true, p
+	a.settingsQuery = ""
 }
 
-// openAISubSettings opens 观影 with the AI 实时字幕接口 panel expanded.
+// openModeSettings opens 各模式专属 pre-selected to m's mode group.
+func (a *app) openModeSettings(m appMode) {
+	a.settingsModeGroup = modeGroupOf(m)
+	a.openSettings(settingsModes)
+}
+
+// openAISubSettings opens 播放与弹幕 with the AI 实时字幕接口 panel expanded.
 func (a *app) openAISubSettings() {
 	a.settingsAISubOpen = true
 	a.openSettings(settingsWatch)
 }
 
-// openTVEngineSettings opens 频道与账号 with the 高级 · 红果签名与 MyTV 引擎 panel expanded.
+// openTVEngineSettings opens 各模式专属 → 影视剧集 with MyTV's TMDB & Android engine panel expanded.
 func (a *app) openTVEngineSettings() {
-	a.settingsChanAdvOpen = true
-	a.openSettings(settingsChannels)
+	a.settingsTVAdvOpen = true
+	a.openModeSettings(modeTVBox)
 }
 
-// settingsDialog is the settings, over the window while open: 5 pages listed
-// down the side with icons and a quiet version footer, the chosen page beside
-// them in grouped cards.
+// settingsDialog is the settings overlay: 7 pages under 2 quiet nav sections
+// with a global search box on the left, a single-row 6-group bar inside
+// 各模式专属 (zero secondary sub-tabs), and grouped cards on the right.
 func (a *app) settingsDialog(c *ui.Context) {
 	if a.settingsOpen && !a.settingsWasOpen {
-		switch a.mode {
-		case modeHongguo, modeTVBox, modeFanqie:
-			a.settingsPage = settingsChannels
-		default:
-			a.settingsPage = settingsWatch
-		}
+		a.settingsPage = settingsModes
+		a.settingsModeGroup = modeGroupOf(a.mode)
+		a.settingsQuery = ""
 	}
 	// The signer's fields apply as they lose focus, the page or the dialog
 	// closing with them.
@@ -711,10 +805,15 @@ func (a *app) settingsDialog(c *ui.Context) {
 		a.reconfigureHG()
 	}
 	a.hgSignerURLFocused, a.hgSignerTokenFocused = urlFocused, tokFocused
-	_, winH := c.Size()
+	panelW, panelH, topPad := dialogSafeSize(c, 820, 600, 32, 48)
+	navW := min(float32(204), max(float32(136), panelW*0.30))
+	searching := strings.TrimSpace(a.settingsQuery) != ""
 	ui.DialogBase(c.Key("settings"), &a.settingsOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(740).Height(min(560, winH-48)).Radius(14).Clip().Background(pal.popover).
+		if topPad > 0 {
+			back.Padding(topPad, 0, 16, 0)
+		}
+		panel.Width(panelW).Height(panelH).Radius(14).Clip().Background(pal.popover).
 			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label(tl("设置"))
 		// Window theme leaves Background transparent for the native video hole;
 		// restore an opaque background inside the dialog so ui.Select popups do
@@ -723,34 +822,74 @@ func (a *app) settingsDialog(c *ui.Context) {
 		dlgTheme.Background = pal.popover
 		ui.Themed(c, &dlgTheme).Grow(1).Background(ui.Transparent).Children(func() {
 			ui.Row(c).Grow(1).AlignItems(ui.Stretch).Children(func() {
-				ui.Column(c.Key("settings-nav")).Width(188).Padding(20, 12, 14, 12).Gap(4).
+				ui.Column(c.Key("settings-nav")).Width(navW).Padding(16, 12, 12, 12).Gap(4).
 					Background(onOff(pal.dark, pal.raised, pal.bg)).Role(ui.RoleTabList).Children(func() {
-					ui.Text(c, tl("设置")).FontSize(16).FontWeight(700).TextColor(pal.strong).Padding(0, 10, 14, 10)
-					for i, name := range settingsPageNames {
-						p := settingsPage(i)
-						on := p == a.settingsPage
-						b := ui.ButtonBase(c.Key("settings-nav-"+name)).Role(ui.RoleTab).AccessSelected(on).Label(tl(name)).
-							Row().Height(38).Padding(0, 10, 0, 0).Gap(10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
-						switch {
-						case on:
-							b.Background(pal.press)
-						case b.Hovered() || b.FocusVisible():
-							b.Background(pal.hover)
-						}
-						b.Children(func() {
-							ui.Box(c).Width(3).Height(18).Radius(2).Background(onOff(on, pal.accent, ui.Transparent))
-							ui.Icon(c, settingsPageIcons[p]).Size(15, 15).TextColor(onOff(on, pal.strong, pal.muted))
-							ui.Text(c, tl(name)).FontSize(13.5).FontWeight(onOff(on, 600, 500)).TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
+					ui.Row(c).AlignItems(ui.Center).Padding(0, 6, 8, 8).Gap(6).Children(func() {
+						ui.Text(c, tl("设置")).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+						curBadge := ui.ButtonBase(c.Key("settings-nav-cur-mode")).Row().Height(22).PaddingX(7).Gap(4).Radius(6).
+							AlignItems(ui.Center).FocusRing(false).Background(pal.press).Label(tl("当前模式"))
+						curBadge.Children(func() {
+							if bmp := modeLogo(a.mode); bmp != nil {
+								ui.Image(c, bmp).Size(13, 13).Radius(3)
+							}
+							ui.Text(c, tl(modeAbout[a.mode].short)).FontSize(11).FontWeight(500).TextColor(pal.text).SingleLine()
 						})
-						if b.Clicked() {
-							a.settingsPage = p
-							if p != settingsKeys {
-								a.keyRec = nil
+						if curBadge.Clicked() {
+							a.openModeSettings(a.mode)
+						}
+					})
+					ui.Row(c.Key("settings-search-wrap")).Height(30).PaddingX(9).Gap(5).Radius(8).Margin(0, 2, 6, 2).AlignItems(ui.Center).
+						Background(pal.searchTint).Border(1, onOff(c.Focused(a.settingsSearchBox), pal.focusBorder, pal.searchBorder)).Children(func() {
+						ui.Icon(c, iconSearch).Size(13, 13).TextColor(pal.muted)
+						ui.TextInputBase(c.Key("settings-search"), &a.settingsQuery).Bind(&a.settingsSearchBox).Grow(1).MinWidth(0).
+							Placeholder(tl("搜索设置项…")).FontSize(12).Label(tl("搜索设置项"))
+						if a.settingsQuery != "" {
+							if iconButton(c.Key("settings-search-clear"), iconClose, 11, pal.muted, "清空搜索").Clicked() {
+								a.settingsQuery = ""
+							}
+						}
+					})
+					for secIdx, sec := range settingsNavSections {
+						topMargin := float32(8)
+						if secIdx == 0 {
+							topMargin = 2
+						}
+						ui.Text(c, tl(sec.title)).FontSize(11).FontWeight(600).TextColor(pal.faint).Padding(topMargin, 10, 3, 10).SingleLine()
+						for _, p := range sec.pages {
+							name := settingsPageNames[p]
+							on := !searching && p == a.settingsPage
+							b := ui.ButtonBase(c.Key("settings-nav-"+name)).Role(ui.RoleTab).AccessSelected(on).Label(tl(name)).
+								Row().Height(35).Padding(0, 10, 0, 0).Gap(9).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
+							switch {
+							case on:
+								b.Background(pal.press)
+							case b.Hovered() || b.FocusVisible():
+								b.Background(pal.hover)
+							}
+							b.Children(func() {
+								ui.Box(c).Width(3).Height(17).Radius(2).Background(onOff(on, pal.accent, ui.Transparent))
+								if p == settingsModes {
+									if bmp := modeLogo(a.mode); bmp != nil {
+										ui.Image(c, bmp).Size(15, 15).Radius(3)
+									} else {
+										ui.Icon(c, settingsPageIcons[p]).Size(15, 15).TextColor(onOff(on, pal.strong, pal.muted))
+									}
+								} else {
+									ui.Icon(c, settingsPageIcons[p]).Size(15, 15).TextColor(onOff(on, pal.strong, pal.muted))
+								}
+								ui.Text(c, tl(name)).FontSize(13).FontWeight(onOff(on, 600, 500)).TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
+							})
+							if b.Clicked() {
+								a.settingsQuery = ""
+								a.settingsPage = p
+								if p != settingsKeys {
+									a.keyRec = nil
+								}
 							}
 						}
 					}
 					ui.Spacer(c)
-					ui.Box(c).Height(1).Margin(8, 4, 8, 4).Background(pal.hairline)
+					ui.Box(c).Height(1).Margin(6, 4, 6, 4).Background(pal.hairline)
 					verTag := "开发版"
 					if v := mygo.App.Version(); v != "" {
 						verTag = "v" + v
@@ -768,15 +907,34 @@ func (a *app) settingsDialog(c *ui.Context) {
 						ui.Text(c, tl(verTag)).FontSize(12).TextColor(pal.muted).SingleLine()
 					})
 					if vb.Clicked() {
-						a.settingsPage = settingsGeneral
+						a.settingsQuery = ""
+						a.settingsPage = settingsAbout
 						a.keyRec = nil
 					}
 				})
 				ui.Box(c).Width(1).Background(pal.hairline)
 				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
 					ui.Row(c).Height(54).AlignItems(ui.Center).Padding(0, 18, 0, 24).Gap(8).Children(func() {
-						ui.Text(c, tl(settingsPageNames[a.settingsPage])).FontSize(15).FontWeight(700).TextColor(pal.strong).Grow(1)
-						if a.settingsPage == settingsKeys {
+						headerTitle := settingsPageNames[a.settingsPage]
+						if searching {
+							headerTitle = "搜索结果"
+						}
+						ui.Text(c, tl(headerTitle)).FontSize(15).FontWeight(700).TextColor(pal.strong).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+						if !searching && a.settingsPage != settingsModes {
+							jb := ui.ButtonBase(c.Key("settings-jump-mode")).Row().Height(28).PaddingX(10).Gap(6).Radius(8).
+								AlignItems(ui.Center).FocusRing(false).Border(1, pal.hairline).Label(tl("当前模式设置"))
+							jb.Background(onOff(jb.Hovered() || jb.FocusVisible(), pal.press, pal.hover))
+							jb.Children(func() {
+								if bmp := modeLogo(a.mode); bmp != nil {
+									ui.Image(c, bmp).Size(15, 15).Radius(3)
+								}
+								ui.Text(c, tl(modeAbout[a.mode].short+" 设置")).FontSize(12).FontWeight(500).TextColor(pal.text).SingleLine()
+							})
+							if jb.Clicked() {
+								a.openModeSettings(a.mode)
+							}
+						}
+						if !searching && a.settingsPage == settingsKeys {
 							rst := ui.Button(c.Key("keys-reset"), tl("恢复默认"))
 							if a.keyOverrides == nil {
 								rst.Disabled(true)
@@ -789,7 +947,49 @@ func (a *app) settingsDialog(c *ui.Context) {
 						}
 					})
 					ui.Box(c).Height(1).Background(pal.hairline)
-					ui.Scroll(c.Key(fmt.Sprint("settings-page", a.settingsPage))).Grow(1).Padding(12, 24, 24, 24).Children(func() {
+					if !searching && a.settingsPage == settingsModes {
+						// Strict single-row 6-group capsule bar (zero secondary sub-tabs below).
+						ui.Row(c.Key("settings-mode-groups")).Padding(10, 20, 10, 20).Gap(6).AlignItems(ui.Center).Children(func() {
+							for i := range modeGroupCount {
+								def := modeGroupDefs[i]
+								on := def.id == a.settingsModeGroup
+								label := settingsModeGroupLabels[def.id]
+								b := ui.ButtonBase(c.Key("settings-mode-grp-" + def.id.String())).Role(ui.RoleTab).AccessSelected(on).
+									Label(tl(label)).Row().Grow(1).Shrink(1).MinWidth(0).Height(34).PaddingX(6).Gap(4).Radius(9).
+									AlignItems(ui.Center).Justify(ui.Center).FocusRing(false)
+								switch {
+								case on:
+									b.Background(pal.accent.Alpha(0.14)).Border(1, pal.accent.Alpha(0.45))
+								case b.Hovered() || b.FocusVisible():
+									b.Background(pal.press).Border(1, pal.hairline)
+								default:
+									b.Background(pal.hover).Border(1, pal.hairline)
+								}
+								logoMode := def.modes[0]
+								if slices.Contains(def.modes, a.mode) {
+									logoMode = a.mode
+								}
+								b.Children(func() {
+									if bmp := modeLogo(logoMode); bmp != nil {
+										ui.Image(c, bmp).Size(14, 14).Radius(3)
+									}
+									ui.Text(c, tl(label)).FontSize(11.5).FontWeight(onOff(on, 600, 500)).
+										TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
+								})
+								if b.Clicked() {
+									a.settingsModeGroup = def.id
+								}
+							}
+						})
+						ui.Box(c).Height(1).Background(pal.hairline)
+					}
+					scrollKey := fmt.Sprint("settings-page", a.settingsPage)
+					if searching {
+						scrollKey = "settings-search-results"
+					} else if a.settingsPage == settingsModes {
+						scrollKey = "settings-mode-" + a.settingsModeGroup.String()
+					}
+					ui.Scroll(c.Key(scrollKey)).Grow(1).Padding(12, 24, 24, 24).Children(func() {
 						a.settingsBody(c)
 					})
 				})
@@ -809,324 +1009,526 @@ func (a *app) settingsDialog(c *ui.Context) {
 	a.settingsWasOpen = a.settingsOpen
 }
 
-// settingsBody renders the chosen settings page in grouped cards.
-func (a *app) settingsBody(c *ui.Context) {
-	rows := 0 // in the card being built, each after the first under a hairline
-	groupIdx := 0
-	group := func(title string, body func()) {
+type settingsItemKind uint8
+
+const (
+	settingsItemRow settingsItemKind = iota
+	settingsItemDisclosure
+)
+
+type settingsCollectedItem struct {
+	kind    settingsItemKind
+	key     string
+	label   string
+	note    string
+	pill    string
+	pillOK  bool
+	open    *bool
+	control func()
+	body    func()
+}
+
+// settingsUI renders settings cards directly in normal mode, or collects and
+// filters matching rows/disclosures across pages in global search mode.
+type settingsUI struct {
+	c          *ui.Context
+	query      string // lowercased trimmed search query; "" for normal mode
+	breadcrumb string // active section prefix in search mode
+	rows       int
+	groupIdx   int
+	searchHits int
+	collecting bool
+	pending    []settingsCollectedItem
+}
+
+func (s *settingsUI) searching() bool { return s.query != "" }
+
+func settingsTextMatches(q string, parts ...string) bool {
+	if q == "" {
+		return true
+	}
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		if strings.Contains(strings.ToLower(p), q) || strings.Contains(strings.ToLower(english(p)), q) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *settingsUI) renderRow(label, note string, control func()) {
+	if s.rows > 0 {
+		ui.Box(s.c).Height(1).Margin(0, 16, 0, 16).Background(pal.hairline)
+	}
+	s.rows++
+	ui.Row(s.c).Gap(16).AlignItems(ui.Center).MinHeight(52).Padding(11, 16, 11, 16).Children(func() {
+		ui.Column(s.c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+			ui.Text(s.c, tl(label)).FontSize(13.5).FontWeight(500).TextColor(pal.text)
+			if note != "" {
+				ui.Text(s.c, tl(note)).FontSize(12).TextColor(pal.muted)
+			}
+		})
+		if control != nil {
+			control()
+		}
+	})
+}
+
+func (s *settingsUI) renderDisclosure(key, title, note, pill string, pillOK bool, open *bool, body func()) {
+	if s.rows > 0 {
+		ui.Box(s.c).Height(1).Margin(0, 16, 0, 16).Background(pal.hairline)
+	}
+	s.rows++
+	hdr := ui.ButtonBase(s.c.Key(key+"-toggle")).Row().Gap(12).AlignItems(ui.Center).
+		MinHeight(50).Padding(10, 16, 10, 16).FocusRing(false).Label(tl(title))
+	if hdr.Hovered() || hdr.FocusVisible() {
+		hdr.Background(pal.hover)
+	}
+	hdr.Children(func() {
+		ui.Column(s.c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+			ui.Text(s.c, tl(title)).FontSize(13.5).FontWeight(500).TextColor(pal.text)
+			if note != "" {
+				ui.Text(s.c, tl(note)).FontSize(12).TextColor(pal.muted)
+			}
+		})
+		if pill != "" {
+			bg := onOff(pillOK, tvOKColor.Alpha(0.14), pal.press)
+			fg := onOff(pillOK, tvOKColor, pal.muted)
+			ui.Row(s.c).Height(22).PaddingX(8).Radius(6).AlignItems(ui.Center).Background(bg).Children(func() {
+				ui.Text(s.c, tl(pill)).FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
+			})
+		}
+		ui.Icon(s.c, onOff(*open, iconChevronDown, iconNext)).Size(14, 14).TextColor(pal.muted)
+	})
+	if hdr.Clicked() {
+		*open = !*open
+	}
+	if *open {
+		ui.Box(s.c).Height(1).Background(pal.hairline)
+		ui.Column(s.c.Key(key + "-body")).Background(onOff(pal.dark, ui.RGBA(0, 0, 0, 0.16), ui.RGBA(17, 20, 30, 0.025))).Children(func() {
+			saved := s.rows
+			s.rows = 0
+			body()
+			s.rows = saved
+		})
+	}
+}
+
+func (s *settingsUI) group(title string, body func()) {
+	if !s.searching() {
 		if title != "" {
 			top := float32(18)
-			if groupIdx == 0 {
+			if s.groupIdx == 0 {
 				top = 4
 			}
-			ui.Text(c, tl(title)).FontSize(12).FontWeight(600).TextColor(pal.muted).Margin(top, 4, 8, 4)
-		} else if groupIdx > 0 {
-			ui.Box(c).Height(14)
+			ui.Text(s.c, tl(title)).FontSize(12).FontWeight(600).TextColor(pal.muted).Margin(top, 4, 8, 4)
+		} else if s.groupIdx > 0 {
+			ui.Box(s.c).Height(14)
 		}
-		groupIdx++
-		ui.Column(c).Radius(12).Background(pal.hover).Border(1, pal.hairline).Clip().Children(func() {
-			rows = 0
+		s.groupIdx++
+		ui.Column(s.c).Radius(12).Background(pal.hover).Border(1, pal.hairline).Clip().Children(func() {
+			s.rows = 0
 			body()
 		})
-	}
-	row := func(label, note string, control func()) {
-		if rows > 0 {
-			ui.Box(c).Height(1).Margin(0, 16, 0, 16).Background(pal.hairline)
-		}
-		rows++
-		ui.Row(c).Gap(16).AlignItems(ui.Center).MinHeight(52).Padding(11, 16, 11, 16).Children(func() {
-			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Text(c, tl(label)).FontSize(13.5).FontWeight(500).TextColor(pal.text)
-				if note != "" {
-					ui.Text(c, tl(note)).FontSize(12).TextColor(pal.muted)
-				}
-			})
-			if control != nil {
-				control()
-			}
-		})
-	}
-	seg := func(key, label, cur string, opts []string, onPick func(string)) {
-		ui.Row(c.Key(key)).Padding(3).Gap(2).Radius(9).AlignItems(ui.Center).
-			Background(onOff(pal.dark, ui.RGBA(0, 0, 0, 0.28), ui.RGBA(17, 20, 30, 0.06))).
-			Border(1, pal.hairline).Label(tl(label)).Children(func() {
-			for _, opt := range opts {
-				on := opt == cur
-				b := ui.ButtonBase(c.Key(key + ":" + opt)).Height(26).PaddingX(10).Radius(6).Center().FocusRing(false).
-					AccessSelected(on).Label(tl(opt))
-				switch {
-				case on:
-					b.Background(onOff(pal.dark, ui.Hex("#2c2e38"), ui.Hex("#ffffff")))
-				case b.Hovered() || b.FocusVisible():
-					b.Background(pal.hover)
-				}
-				b.Children(func() {
-					ui.Text(c, tl(opt)).FontSize(12).FontWeight(onOff(on, 600, 500)).
-						TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
-				})
-				if b.Clicked() && !on {
-					onPick(opt)
-				}
-			}
-		})
-	}
-	disclosure := func(key, title, note, pill string, pillOK bool, open *bool, body func()) {
-		if rows > 0 {
-			ui.Box(c).Height(1).Margin(0, 16, 0, 16).Background(pal.hairline)
-		}
-		rows++
-		hdr := ui.ButtonBase(c.Key(key+"-toggle")).Row().Gap(12).AlignItems(ui.Center).
-			MinHeight(50).Padding(10, 16, 10, 16).FocusRing(false).Label(tl(title))
-		if hdr.Hovered() || hdr.FocusVisible() {
-			hdr.Background(pal.hover)
-		}
-		hdr.Children(func() {
-			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Text(c, tl(title)).FontSize(13.5).FontWeight(500).TextColor(pal.text)
-				if note != "" {
-					ui.Text(c, tl(note)).FontSize(12).TextColor(pal.muted)
-				}
-			})
-			if pill != "" {
-				bg := onOff(pillOK, tvOKColor.Alpha(0.14), pal.press)
-				fg := onOff(pillOK, tvOKColor, pal.muted)
-				ui.Row(c).Height(22).PaddingX(8).Radius(6).AlignItems(ui.Center).Background(bg).Children(func() {
-					ui.Text(c, tl(pill)).FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
-				})
-			}
-			ui.Icon(c, onOff(*open, iconChevronDown, iconNext)).Size(14, 14).TextColor(pal.muted)
-		})
-		if hdr.Clicked() {
-			*open = !*open
-		}
-		if *open {
-			ui.Box(c).Height(1).Background(pal.hairline)
-			ui.Column(c.Key(key + "-body")).Background(onOff(pal.dark, ui.RGBA(0, 0, 0, 0.16), ui.RGBA(17, 20, 30, 0.025))).Children(func() {
-				saved := rows
-				rows = 0
-				body()
-				rows = saved
-			})
-		}
-	}
-	field := func(key string, box *ui.Handle, text *string, placeholder, label string) {
-		ui.Row(c.Key(key+"-wrap")).Width(220).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
-			Background(pal.searchTint).Border(1, onOff(c.Focused(*box), pal.focusBorder, pal.searchBorder)).Children(func() {
-			in := ui.TextInputBase(c.Key(key), text).Bind(box).Grow(1).Placeholder(tl(placeholder)).FontSize(12.5).Label(tl(label))
-			if in.Submitted() {
-				a.reconfigureHG()
-				a.toast = "已应用红果签名配置"
-			}
-		})
+		return
 	}
 
-	switch a.settingsPage {
-	case settingsWatch:
-		group("播放与过滤", func() {
-			row("播完自动连播", "当前视频结束后自动切到下一个", func() {
-				ui.Switch(c.Key("autoNext"), &a.autoNext).Label(tl("连播开关"))
+	s.collecting = true
+	s.pending = nil
+	body()
+	items := s.pending
+	s.pending = nil
+	s.collecting = false
+
+	groupMatches := settingsTextMatches(s.query, s.breadcrumb, title)
+	var matched []settingsCollectedItem
+	for _, it := range items {
+		if groupMatches || settingsTextMatches(s.query, it.label, it.note) {
+			matched = append(matched, it)
+		}
+	}
+	if len(matched) == 0 {
+		return
+	}
+	s.searchHits += len(matched)
+	heading := s.breadcrumb
+	if title != "" && !strings.Contains(heading, title) {
+		if heading != "" {
+			heading = heading + " · " + title
+		} else {
+			heading = title
+		}
+	}
+	top := float32(18)
+	if s.groupIdx == 0 {
+		top = 4
+	}
+	ui.Text(s.c, tl(heading)).FontSize(12).FontWeight(600).TextColor(pal.muted).Margin(top, 4, 8, 4)
+	s.groupIdx++
+	ui.Column(s.c).Radius(12).Background(pal.hover).Border(1, pal.hairline).Clip().Children(func() {
+		s.rows = 0
+		for _, it := range matched {
+			switch it.kind {
+			case settingsItemRow:
+				s.renderRow(it.label, it.note, it.control)
+			case settingsItemDisclosure:
+				s.renderDisclosure(it.key, it.label, it.note, it.pill, it.pillOK, it.open, it.body)
+			}
+		}
+	})
+}
+
+func (s *settingsUI) row(label, note string, control func()) {
+	if s.collecting {
+		s.pending = append(s.pending, settingsCollectedItem{
+			kind:    settingsItemRow,
+			label:   label,
+			note:    note,
+			control: control,
+		})
+		return
+	}
+	s.renderRow(label, note, control)
+}
+
+func (s *settingsUI) disclosure(key, title, note, pill string, pillOK bool, open *bool, body func()) {
+	if s.collecting {
+		s.pending = append(s.pending, settingsCollectedItem{
+			kind:   settingsItemDisclosure,
+			key:    key,
+			label:  title,
+			note:   note,
+			pill:   pill,
+			pillOK: pillOK,
+			open:   open,
+			body:   body,
+		})
+		return
+	}
+	s.renderDisclosure(key, title, note, pill, pillOK, open, body)
+}
+
+func (s *settingsUI) seg(key, label, cur string, opts []string, onPick func(string)) {
+	ui.Row(s.c.Key(key)).Padding(3).Gap(2).Radius(9).AlignItems(ui.Center).
+		Background(onOff(pal.dark, ui.RGBA(0, 0, 0, 0.28), ui.RGBA(17, 20, 30, 0.06))).
+		Border(1, pal.hairline).Label(tl(label)).Children(func() {
+		for _, opt := range opts {
+			on := opt == cur
+			b := ui.ButtonBase(s.c.Key(key + ":" + opt)).Height(26).PaddingX(10).Radius(6).Center().FocusRing(false).
+				AccessSelected(on).Label(tl(opt))
+			switch {
+			case on:
+				b.Background(onOff(pal.dark, ui.Hex("#2c2e38"), ui.Hex("#ffffff")))
+			case b.Hovered() || b.FocusVisible():
+				b.Background(pal.hover)
+			}
+			b.Children(func() {
+				ui.Text(s.c, tl(opt)).FontSize(12).FontWeight(onOff(on, 600, 500)).
+					TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
 			})
-			row("跳过直播间", "推荐与关注流自动跳过直播，直播页不受影响", func() {
+			if b.Clicked() && !on {
+				onPick(opt)
+			}
+		}
+	})
+}
+
+func (a *app) settingsHGField(c *ui.Context, key string, box *ui.Handle, text *string, placeholder, label string) {
+	ui.Row(c.Key(key+"-wrap")).Width(220).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
+		Background(pal.searchTint).Border(1, onOff(c.Focused(*box), pal.focusBorder, pal.searchBorder)).Children(func() {
+		in := ui.TextInputBase(c.Key(key), text).Bind(box).Grow(1).Placeholder(tl(placeholder)).FontSize(12.5).Label(tl(label))
+		if in.Submitted() {
+			a.reconfigureHG()
+			a.toast = "已应用红果签名配置"
+		}
+	})
+}
+
+// settingsBody renders the chosen settings page (or cross-page search results).
+func (a *app) settingsBody(c *ui.Context) {
+	q := strings.ToLower(strings.TrimSpace(a.settingsQuery))
+	s := &settingsUI{c: c, query: q}
+	if q != "" {
+		a.settingsSearchResults(s)
+		return
+	}
+	switch a.settingsPage {
+	case settingsModes:
+		a.settingsModeGroupBody(s, a.settingsModeGroup)
+	case settingsChannels:
+		a.settingsChannelsBody(s, true)
+	case settingsWatch:
+		a.settingsWatchBody(s)
+	case settingsLook:
+		a.settingsLookBody(s)
+	case settingsNetwork:
+		a.settingsNetworkBody(s)
+	case settingsKeys:
+		a.settingsKeysBody(s)
+	case settingsAbout:
+		a.settingsAboutBody(s)
+	}
+}
+
+func (a *app) settingsSearchResults(s *settingsUI) {
+	// Search across all 6 mode groups (all 10 mode cards).
+	for i := range modeGroupCount {
+		a.settingsModeGroupBody(s, modeGroupID(i))
+	}
+	// Search across all global pages (skipping duplicated account overview in channels).
+	s.breadcrumb = "频道与账号"
+	a.settingsChannelsBody(s, false)
+	s.breadcrumb = "播放与弹幕"
+	a.settingsWatchBody(s)
+	s.breadcrumb = "外观与窗口"
+	a.settingsLookBody(s)
+	s.breadcrumb = "网络与互联"
+	a.settingsNetworkBody(s)
+	s.breadcrumb = "备份与关于"
+	a.settingsAboutBody(s)
+	if s.searchHits == 0 {
+		ui.Text(s.c, tl("没有匹配的设置项")).FontSize(13).TextColor(pal.muted).Padding(24, 0, 24, 0)
+	}
+}
+
+func (a *app) settingsModeHeader(s *settingsUI, m appMode, title string, isCurrent, collapsible bool) bool {
+	collapsed := collapsible && a.settingsCollapsedMode[m]
+	top := float32(18)
+	if s.groupIdx == 0 {
+		top = 4
+	}
+	hdrRow := func() {
+		if bmp := modeLogo(m); bmp != nil {
+			ui.Image(s.c, bmp).Size(15, 15).Radius(3)
+		}
+		ui.Text(s.c, tl(title)).FontSize(12.5).FontWeight(600).TextColor(onOff(isCurrent, pal.strong, pal.muted)).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+		if isCurrent {
+			ui.Row(s.c).Height(20).PaddingX(7).Radius(5).AlignItems(ui.Center).Background(pal.accent.Alpha(0.14)).Children(func() {
+				ui.Text(s.c, tl("当前正在使用")).FontSize(11).FontWeight(600).TextColor(pal.accent).SingleLine()
+			})
+		} else if collapsible {
+			ui.Row(s.c).Gap(3).AlignItems(ui.Center).Children(func() {
+				ui.Text(s.c, tl(onOff(collapsed, "展开", "收起"))).FontSize(11.5).TextColor(pal.muted).SingleLine()
+				ui.Icon(s.c, onOff(collapsed, iconNext, iconChevronDown)).Size(12, 12).TextColor(pal.muted)
+			})
+		}
+	}
+	if collapsible {
+		btn := ui.ButtonBase(s.c.Key("settings-mode-collapse-"+m.String())).Row().Gap(7).AlignItems(ui.Center).
+			Margin(top, 2, 8, 2).Padding(4, 6, 4, 4).Radius(7).FocusRing(false).Label(tl(title))
+		if btn.Hovered() || btn.FocusVisible() {
+			btn.Background(pal.hover)
+		}
+		btn.Children(hdrRow)
+		if btn.Clicked() {
+			a.settingsCollapsedMode[m] = !a.settingsCollapsedMode[m]
+			collapsed = a.settingsCollapsedMode[m]
+		}
+	} else {
+		ui.Row(s.c).Gap(7).AlignItems(ui.Center).Margin(top, 4, 8, 4).Children(hdrRow)
+	}
+	return collapsed
+}
+
+func (a *app) settingsModeCard(s *settingsUI, m appMode, title string, isCurrent, collapsible bool, body func()) {
+	if s.searching() {
+		s.breadcrumb = "各模式专属 · " + modeAbout[m].short
+		s.group(title, body)
+		return
+	}
+	if a.settingsModeHeader(s, m, title, isCurrent, collapsible) {
+		s.groupIdx++
+		return
+	}
+	s.groupIdx++
+	ui.Column(s.c).Radius(12).Background(pal.hover).Border(1, pal.hairline).Clip().Children(func() {
+		s.rows = 0
+		body()
+	})
+}
+
+func (a *app) settingsModeGroupBody(s *settingsUI, gid modeGroupID) {
+	def := modeGroupDefs[gid]
+	modes := slices.Clone(def.modes)
+	// Place currently active mode FIRST in 2-mode groups.
+	if len(modes) > 1 {
+		if idx := slices.Index(modes, a.mode); idx > 0 {
+			modes[0], modes[idx] = modes[idx], modes[0]
+		}
+	}
+	isDual := len(modes) > 1
+	for _, m := range modes {
+		isCurrent := m == a.mode
+		collapsible := isDual && !isCurrent
+		a.settingsModeSection(s, m, isCurrent, collapsible)
+	}
+}
+
+func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsible bool) {
+	c := s.c
+	switch m {
+	case modeDouyin:
+		a.settingsModeCard(s, modeDouyin, "抖音（MyDouyin）", isCurrent, collapsible, func() {
+			a.douyinAccountRow(c, s.row)
+			s.row("抖音启动页", "进入抖音时优先打开的页面，下次启动生效", func() {
+				labels, cur := make([]string, len(launchPages)), ""
+				for i, l := range launchPages {
+					labels[i] = l.label
+					if l.value == a.launchPage {
+						cur = l.label
+					}
+				}
+				s.seg("startPage", "抖音启动页选择", cur, labels, func(v string) {
+					a.launchPage = launchPages[slices.Index(labels, v)].value
+				})
+			})
+			s.row("跳过直播间", "推荐与关注流自动跳过直播，直播页不受影响", func() {
 				on := a.skipLive
 				if ui.Switch(c.Key("skipLive"), &on).Label(tl("跳过直播开关")).Changed() {
 					a.setSkipLive(on)
 				}
 			})
-			row("跳过广告带货", "推荐流自动跳过广告与带货推广", func() {
+			s.row("跳过广告带货", "推荐流自动跳过广告与带货推广", func() {
 				on := a.skipAds
 				if ui.Switch(c.Key("skipAds"), &on).Label(tl("跳过广告带货开关")).Changed() {
 					a.setSkipAds(on)
 				}
 			})
-			row("音量均衡", "自动平衡不同视频和直播间的响度差异", func() {
-				on := a.loudnessNorm
-				if ui.Switch(c.Key("loudnessNorm"), &on).Label(tl("音量均衡开关")).Changed() {
-					a.setLoudnessNorm(on)
+			s.row("关注默认排序", "打开关注页时默认使用的视频排序方式", func() {
+				cur := onOff(a.followLatest, "最新发布", "综合排序")
+				s.seg("followLatest", "关注默认排序选择", cur, []string{"综合排序", "最新发布"}, func(v string) {
+					a.followLatest = v == "最新发布"
+				})
+			})
+			s.row("搜索默认范围", "在抖音搜索时默认展示综合结果或仅视频", func() {
+				cur := onOff(a.searchVideos, "视频", "综合")
+				s.seg("searchVideos", "搜索默认范围选择", cur, []string{"综合", "视频"}, func(v string) {
+					a.searchVideos = v == "视频"
+				})
+			})
+			for _, dir := range a.lv.store.Folders {
+				s.row(dir, "本地视频目录", func() {
+					if ui.Button(c.Key("local-remove:"+dir), tl("移除")).Clicked() {
+						a.removeLocalFolder(dir)
+					}
+				})
+			}
+			s.row("本地视频文件夹", "抖音左侧栏「本地」读取的视频目录（含子文件夹）", func() {
+				if ui.Button(c.Key("local-settings-add"), tl("选择…")).Disabled(a.lv.picking).Clicked() {
+					a.pickLocalFolders()
 				}
 			})
 		})
 
-		group("画面与交互", func() {
-			row("沉浸播放", "鼠标静止 2.5 秒后自动隐藏控制栏与按钮", func() {
-				on := !a.keepOverlay
-				if ui.Switch(c.Key("immersive"), &on).Label(tl("沉浸播放开关")).Changed() {
-					a.keepOverlay = !on
+	case modeTikTok:
+		a.settingsModeCard(s, modeTikTok, "TikTok（MyTikTok）", isCurrent, collapsible, func() {
+			a.tiktokAccountRow(c, s.row)
+			regionChoice := a.ttRegion
+			if regionChoice == "" {
+				regionChoice = "US"
+			}
+			regionChoices := []string{"US", "JP", "GB", "SG", "KR", "TW"}
+			s.row("TikTok 区域", "设置请求语言与地区提示", func() {
+				if trSelect(c.Key("ttRegion"), &regionChoice, regionChoices).Width(92).Label(tl("TikTok 区域选择")).Changed() {
+					a.applyTikTokRegion(regionChoice)
+					if a.isTikTok() && a.ttFeed != nil {
+						a.refresh(a.ttFeed)
+					}
 				}
 			})
-			row("互动面板位置", "评论区和直播互动展开的位置，下方支持拖动调高", func() {
-				cur := onOff(a.commentsBelow, "下方", "右侧")
-				seg("commentsBelow", "互动面板位置选择", cur, []string{"右侧", "下方"}, func(v string) {
-					a.commentsBelow = v == "下方"
-				})
-			})
-			row("调速步进", "按 [ / ] 快捷键增减倍速的幅度", func() {
-				labels := make([]string, len(speedSteps))
-				for i, step := range speedSteps {
-					labels[i] = fmt.Sprintf("%gx", step)
-				}
-				cur := fmt.Sprintf("%gx", a.playSpeedStep())
-				seg("speedStep", "调速步进选择", cur, labels, func(v string) {
-					a.speedStep = speedSteps[slices.Index(labels, v)]
-				})
-			})
-		})
-
-		group("字幕与弹幕", func() {
 			subOn := !a.subtitlesOff
-			trOn := !a.subTranslateOff
-			row("显示外语字幕", "TikTok 与 YouTube 自动加载多语言字幕", func() {
-				if ui.Switch(c.Key("subtitles"), &subOn).Label(tl("显示字幕开关")).Changed() {
+			s.row("显示外语字幕", "TikTok 与 YouTube 自动加载多语言字幕", func() {
+				if ui.Switch(c.Key("tt-subtitles"), &subOn).Label(tl("显示字幕开关")).Changed() {
 					a.subtitlesOff = !subOn
 				}
 			})
-			row("外语字幕自动译为中文", "外语字幕自动翻译为中文显示", func() {
-				if ui.Switch(c.Key("subTranslate"), &trOn).Label(tl("字幕自动译为中文开关")).Changed() {
+			trOn := !a.subTranslateOff
+			s.row("外语字幕自动译为中文", "外语字幕自动翻译为中文显示", func() {
+				if ui.Switch(c.Key("tt-subTranslate"), &trOn).Label(tl("字幕自动译为中文开关")).Changed() {
 					a.subTranslateOff = !trOn
 				}
 			})
-			merge := !a.dmMergeOff
-			row("合并重复弹幕", "刷屏内容折叠为单条，如「来了×12」", func() {
-				if ui.Switch(c.Key("dmMerge"), &merge).Label(tl("合并重复弹幕开关")).Changed() {
-					a.dmMergeOff = !merge
-				}
-			})
-			if merge {
-				row("合并计数样式", "彩色角标「来了×12」，或同色括号「来了(12)」", func() {
-					seg("dmMergeText", "合并计数样式", onOff(a.dmMergeText, "同色括号", "彩色角标"), []string{"彩色角标", "同色括号"}, func(v string) {
-						a.dmMergeText = v == "同色括号"
-					})
-				})
+			proxyNote := "自动（系统代理）"
+			if strings.TrimSpace(a.proxyURL) != "" {
+				proxyNote = a.proxyURL
 			}
-			row("弹幕屏蔽词", "含以下词的弹幕不显示，仅保存在本机", func() {
-				ui.Row(c.Key("dmBlock-wrap")).Width(210).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
-					Background(pal.searchTint).Border(1, onOff(c.Focused(a.dmBlockBox), pal.focusBorder, pal.searchBorder)).Children(func() {
-					in := ui.TextInputBase(c.Key("dmBlock"), &a.dmBlockText).Bind(&a.dmBlockBox).Grow(1).Placeholder(tl("输入词，回车添加")).FontSize(12.5).Label(tl("添加屏蔽词"))
-					if in.Submitted() && strings.TrimSpace(a.dmBlockText) != "" {
-						a.setDanmakuBlock(append(slices.Clone(a.dmBlock), a.dmBlockText))
-						a.dmBlockText = ""
-					}
-				})
-			})
-			if len(a.dmBlock) > 0 {
-				ui.Row(c.Key("dmBlock-list")).Wrap().Gap(6).Padding(0, 16, 12, 16).Children(func() {
-					for i, w := range a.dmBlock {
-						b := ui.ButtonBase(c.Key("dmBlock:"+w)).Row().Height(24).PaddingX(10).Gap(5).Radius(12).AlignItems(ui.Center).
-							FocusRing(false).Label(tl("移除屏蔽词 "+w)).Border(1, pal.hairline)
-						b.Background(onOff(b.Hovered() || b.FocusVisible(), pal.press, pal.pillBg))
-						b.Children(func() {
-							ui.Text(c, tl(w)).FontSize(12).TextColor(pal.text).SingleLine()
-							ui.Icon(c, iconClose).Size(10, 10).TextColor(pal.muted)
-						})
-						if b.Clicked() {
-							a.setDanmakuBlock(slices.Delete(slices.Clone(a.dmBlock), i, i+1))
-						}
-					}
-				})
-			}
-			aiPill := onOff(a.aiSub.cfg.Ready(), "已配置", "未配置")
-			disclosure("aisub", "AI 实时字幕接口", "自填 OpenAI 兼容语音识别与翻译接口", aiPill, a.aiSub.cfg.Ready(), &a.settingsAISubOpen, func() {
-				a.aiSubRows(c, row)
-			})
-		})
-		ui.Text(c, tl("倍速、清晰度、清屏与弹幕样式请在播放栏实时调整")).FontSize(12).TextColor(pal.muted).Margin(10, 4, 0, 4)
-
-	case settingsLook:
-		group("界面外观", func() {
-			row("主题模式", "切换界面的明暗外观", func() {
-				cur := "跟随系统"
-				switch a.orbit.theme {
-				case "dark":
-					cur = "深色"
-				case "light":
-					cur = "浅色"
+			s.row("海外网络代理", proxyNote, func() {
+				if ui.Button(c.Key("tt-jump-network"), tl("前往网络设置")).Clicked() {
+					a.openSettings(settingsNetwork)
 				}
-				seg("appTheme", "主题模式选择", cur, []string{"跟随系统", "深色", "浅色"}, func(v string) {
-					switch v {
-					case "深色":
-						a.orbit.theme = "dark"
-					case "浅色":
-						a.orbit.theme = "light"
-					default:
-						a.orbit.theme = ""
-					}
-					a.applyThemeSource()
-				})
-			})
-			row("界面语言 · Language", "界面菜单与提示文字语言", func() {
-				langSegmented(c)
-			})
-			row("界面缩放", "文字与按钮整体缩放，也可按 "+zoomKeyName, func() {
-				labels := make([]string, len(uiScales))
-				cur := ""
-				for i, s := range uiScales {
-					labels[i] = fmt.Sprintf("%d%%", int(math.Round(float64(s)*100)))
-					if s == a.zoomScale() {
-						cur = labels[i]
-					}
-				}
-				seg("uiScale", "界面大小选择", cur, labels, func(v string) {
-					a.uiScale = uiScales[slices.Index(labels, v)]
-				})
-			})
-			row("侧栏显示文字", "左侧栏图标下方常驻名称，宽度不变", func() {
-				ui.Switch(c.Key("dockLabels"), &a.dockLabels).Label(tl("侧栏显示文字开关"))
-			})
-			row("播放时隐藏侧栏", "播放视频时左侧栏收起，画面用满宽度；鼠标移到窗口左边缘时滑出", func() {
-				ui.Switch(c.Key("dockAway"), &a.dockAwayWhilePlaying).Label(tl("播放时隐藏侧栏开关"))
 			})
 		})
 
-		group("窗口行为", func() {
-			row("切走窗口时", "切换到其他程序时的播放行为（小窗仅抖音、TikTok、红果与 B 站支持）", func() {
-				labels, cur := make([]string, len(blurActions)), ""
-				for i, b := range blurActions {
-					labels[i] = b.label
-					if b.value == a.blurAction {
-						cur = b.label
-					}
-				}
-				seg("blurAction", "切走窗口时选择", cur, labels, func(v string) {
-					a.blurAction, a.blurResume, a.blurPip = blurActions[slices.Index(labels, v)].value, nil, false
-				})
-			})
-			row("关闭窗口时缩到托盘", "保留托盘图标，点图标回到窗口，右键托盘退出", func() {
-				ui.Switch(c.Key("closeToTray"), &a.closeToTray).Label(tl("关闭窗口时缩到托盘"))
-			})
-			row("最小化窗口时缩到托盘", "最小化时也收进托盘；在托盘里不再按「切走窗口时」处理", func() {
-				ui.Switch(c.Key("minimizeToTray"), &a.minimizeToTray).Label(tl("最小化窗口时缩到托盘"))
-			})
-			row("缩到托盘时继续播放", "关闭或最小化到托盘后不暂停，适合听音乐", func() {
-				ui.Switch(c.Key("trayKeepsPlaying"), &a.trayKeepsPlaying).Label(tl("缩到托盘时继续播放"))
-			})
-			row("透明度", "窗口置顶和小窗时生效，也可按 "+seeThroughKeyName+" 或右键置顶按钮", func() {
-				tenths := math.Round(a.seeThrough * 10) // whole steps: a step of 0.1 snaps 0.7 down to 0.6
-				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					if ui.Slider(c.Key("seeThrough"), &tenths, 0, maxSeeThrough*10).Step(1).Width(150).Label(tl("窗口透明度")).Changed() {
-						a.setSeeThrough(tenths / 10)
-					}
-					ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(a.seeThrough*100)))).FontSize(13).TextColor(pal.muted).Width(36)
-				})
-			})
-		})
-
-	case settingsChannels:
-		group("平台账号", func() {
-			a.allAccountsRows(c, row)
-		})
-		a.modeSettings(c, group, row, seg)
-		group("各频道专属选项", func() {
-			a.tvChannelRows(c, row)
+	case modeHongguo:
+		a.settingsModeCard(s, modeHongguo, "红果短剧 · 播放与浏览", isCurrent, false, func() {
+			a.hgAccountSettingsRow(c, s.row)
 			nextSeason := !a.hgNextSeasonOff
-			row("红果短剧自动连播下一季", "多季短剧播完末集后自动续播下一季第 1 集", func() {
+			s.row("自动连播下一季", "多季短剧播完末集后自动续播下一季第 1 集", func() {
 				if ui.Switch(c.Key("hgNextSeason"), &nextSeason).Label(tl("自动连播下一季开关")).Changed() {
 					a.hgNextSeasonOff = !nextSeason
 				}
+			})
+			s.row("紧凑海报网格", "发现与分类页同屏展示更多短剧封面卡片", func() {
+				ui.Switch(c.Key("hgDenseGrid"), &a.hgDenseGrid).Label(tl("紧凑海报网格开关"))
+			})
+		})
+		if s.searching() {
+			s.breadcrumb = "各模式专属 · 红果"
+		}
+		s.group("红果网络与签名", func() {
+			s.row("红果绕过系统代理", "红果接口与视频直连", func() {
+				if ui.Switch(c.Key("hgDirect"), &a.hgDirect).Label(tl("红果直连开关")).Changed() {
+					a.reconfigureHG()
+				}
+			})
+			s.row("红果匿名设备", "拉取异常时可重置匿名设备标识", func() {
+				b := ui.Button(c.Key("hg-reset-device"), tl(onOff(a.hgResetBusy, "重置中…", "重置")))
+				if a.hgResetBusy {
+					b.Disabled(true)
+				} else if b.Clicked() {
+					a.resetHGDevice()
+				}
+			})
+			s.row("红果签名服务地址", "留空使用内置签名", func() {
+				a.settingsHGField(c, "hgSignerURL", &a.hgSignerURLBox, &a.hgSignerURL, "https://...", "红果签名服务地址")
+			})
+			s.row("红果签名 Token", "可选", func() {
+				a.settingsHGField(c, "hgSignerToken", &a.hgSignerTokenBox, &a.hgSignerToken, "Token", "红果签名服务 Token")
+			})
+		})
+
+	case modeBili:
+		a.settingsModeCard(s, modeBili, "哔哩哔哩（MyBili）", isCurrent, collapsible, func() {
+			a.biliAccountRow(c, s.row)
+			s.row("观看页布局", "经典宽屏把简介与三连放视频下方，沉浸布局视频全高展示", func() {
+				cur := onOff(a.biliImmersiveWatch(), "沉浸", "经典宽屏")
+				s.seg("biliWatchLayout", "观看页布局选择", cur, []string{"经典宽屏", "沉浸"}, func(v string) {
+					a.biliWatchLayout = onOff(v == "沉浸", "immersive", "")
+				})
+			})
+			s.row("首页卡片密度", "控制 B 站首页与热门页每行视频卡片列数", func() {
+				labels := make([]string, len(biliGridSpecs))
+				cur := biliGridSpecs[0].label
+				norm := normalizeBiliGridDensity(a.biliGridDensity)
+				for i, spec := range biliGridSpecs {
+					labels[i] = spec.label
+					if spec.key == norm {
+						cur = spec.label
+					}
+				}
+				s.seg("biliGridDensity", "首页卡片密度选择", cur, labels, func(v string) {
+					if idx := slices.Index(labels, v); idx >= 0 {
+						a.biliGridDensity = biliGridSpecs[idx].key
+					}
+				})
 			})
 			for i, what := range [2]struct{ key, title, note string }{
 				{"biliRightClick", "B 站画面右键单击", "在 B 站视频画面上按一下鼠标右键"},
 				{"biliRightDouble", "B 站画面右键双击", "设了双击时，单击会稍等片刻确认不是双击"},
 			} {
-				row(what.title, what.note, func() {
+				s.row(what.title, what.note, func() {
 					labels, cur := make([]string, len(biliRightActions)), ""
 					for j, r := range biliRightActions {
 						labels[j] = r.label
@@ -1134,16 +1536,21 @@ func (a *app) settingsBody(c *ui.Context) {
 							cur = r.label
 						}
 					}
-					seg(what.key, what.title, cur, labels, func(v string) {
+					s.seg(what.key, what.title, cur, labels, func(v string) {
 						a.biliRight[i] = biliRightActions[slices.Index(labels, v)].value
 					})
 				})
 			}
 			sponsorPill := onOff(a.sponsor.ready(), "已开启", "未开启")
-			disclosure("sponsor", "B 站空降助手", "按社区标注跳过广告、片头片尾，兼容 SponsorBlock 协议", sponsorPill, a.sponsor.ready(), &a.settingsSponsorOpen, func() {
-				a.sponsorRows(c, row, seg)
+			s.disclosure("sponsor", "B 站空降助手", "按社区标注跳过广告、片头片尾，兼容 SponsorBlock 协议", sponsorPill, a.sponsor.ready(), &a.settingsSponsorOpen, func() {
+				a.sponsorRows(c, s.row, s.seg)
 			})
-			row("YouTube 默认画质", "每条视频从该档起播，无该档时取不超过它的最高画质", func() {
+		})
+
+	case modeYouTube:
+		a.settingsModeCard(s, modeYouTube, "YouTube（MyYouTube）", isCurrent, collapsible, func() {
+			a.ytAccountRow(c, s.row)
+			s.row("YouTube 默认画质", "每条视频从该档起播，无该档时取不超过它的最高画质", func() {
 				labels := make([]string, len(ytQualities))
 				label := ""
 				for i, h := range ytQualities {
@@ -1156,252 +1563,605 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.ytSetQuality(ytQualities[slices.Index(labels, label)])
 				}
 			})
-			row("YouTube 默认剧场模式", "打开视频自动铺满窗口并收起侧栏", func() {
+			s.row("YouTube 默认剧场模式", "打开视频自动铺满窗口并收起侧栏", func() {
 				ui.Switch(c.Key("ytTheater"), &a.ytTheater).Label(tl("默认剧场模式开关"))
 			})
-			for _, dir := range a.lv.store.Folders {
-				row(dir, "本地视频目录", func() {
-					if ui.Button(c.Key("local-remove:"+dir), tl("移除")).Clicked() {
-						a.removeLocalFolder(dir)
-					}
-				})
-			}
-			row("本地视频文件夹", "抖音左侧栏「本地」读取的视频目录（含子文件夹）", func() {
-				if ui.Button(c.Key("local-settings-add"), tl("选择…")).Disabled(a.lv.picking).Clicked() {
-					a.pickLocalFolders()
+			subOn := !a.subtitlesOff
+			s.row("显示外语字幕", "TikTok 与 YouTube 自动加载多语言字幕", func() {
+				if ui.Switch(c.Key("yt-subtitles"), &subOn).Label(tl("YouTube 显示字幕开关")).Changed() {
+					a.subtitlesOff = !subOn
 				}
 			})
-			disclosure("channel-adv", "高级 · 红果签名与 MyTV 引擎", "直连开关、自定义签名、匿名设备重置、TMDB 密钥与安卓源引擎", "", false, &a.settingsChanAdvOpen, func() {
-				row("红果绕过系统代理", "红果接口与视频直连", func() {
-					if ui.Switch(c.Key("hgDirect"), &a.hgDirect).Label(tl("红果直连开关")).Changed() {
-						a.reconfigureHG()
-					}
-				})
-				row("红果匿名设备", "拉取异常时可重置匿名设备标识", func() {
-					b := ui.Button(c.Key("hg-reset-device"), tl(onOff(a.hgResetBusy, "重置中…", "重置")))
-					if a.hgResetBusy {
-						b.Disabled(true)
-					} else if b.Clicked() {
-						a.resetHGDevice()
-					}
-				})
-				row("红果签名服务地址", "留空使用内置签名", func() {
-					field("hgSignerURL", &a.hgSignerURLBox, &a.hgSignerURL, "https://...", "红果签名服务地址")
-				})
-				row("红果签名 Token", "可选", func() {
-					field("hgSignerToken", &a.hgSignerTokenBox, &a.hgSignerToken, "Token", "红果签名服务 Token")
-				})
-				a.tvAdvancedSettings(c, &rows)
+			trOn := !a.subTranslateOff
+			s.row("外语字幕自动译为中文", "外语字幕自动翻译为中文显示", func() {
+				if ui.Switch(c.Key("yt-subTranslate"), &trOn).Label(tl("YouTube 字幕译中开关")).Changed() {
+					a.subTranslateOff = !trOn
+				}
 			})
 		})
-		a.fqSettingsSection(c, group, row, seg, disclosure)
 
-	case settingsKeys:
-		ui.Row(c.Key("keys-search-wrap")).Height(34).PaddingX(12).Gap(8).Radius(9).Margin(0, 0, 12, 0).AlignItems(ui.Center).
-			Background(pal.searchTint).Border(1, onOff(c.Focused(a.settingsKeyBox), pal.focusBorder, pal.searchBorder)).Children(func() {
-			ui.TextInputBase(c.Key("keys-search"), &a.settingsKeyQuery).Bind(&a.settingsKeyBox).Grow(1).
-				Placeholder(tl("搜索快捷键，如「老板键」「清屏」「点赞」")).FontSize(12.5).Label(tl("搜索快捷键"))
-			if a.settingsKeyQuery != "" {
-				if iconButton(c.Key("keys-search-clear"), iconClose, 12, pal.muted, "清空搜索").Clicked() {
-					a.settingsKeyQuery = ""
-				}
-			}
+	case modeRenren:
+		a.settingsModeCard(s, modeRenren, "人人视频（MyRenren）", isCurrent, collapsible, func() {
+			a.rrAccountRow(c, s.row)
 		})
-		pill := func(e ui.Element, name string, color ui.Color) {
-			e.Height(26).PaddingX(10).Radius(6).AlignItems(ui.Center).Background(pal.raised).Border(1, color).Children(func() {
-				ui.Text(c, tl(name)).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
-			})
-		}
-		q := strings.ToLower(strings.TrimSpace(a.settingsKeyQuery))
-		matches := func(parts ...string) bool {
-			if q == "" {
-				return true
-			}
-			for _, p := range parts {
-				if p == "" {
-					continue
-				}
-				if strings.Contains(strings.ToLower(p), q) || strings.Contains(strings.ToLower(tl(p)), q) {
-					return true
-				}
-			}
-			return false
-		}
-		matchedAny := false
-		for _, g := range keyGroups {
-			var fixed []fixedKey
-			for _, k := range g.fixed {
-				if matches(g.title, k.what, k.name) {
-					fixed = append(fixed, k)
-				}
-			}
-			var acts []keyActionID
-			for _, id := range g.acts {
-				act := keyActions[id]
-				desc := ""
-				if id == actBoss {
-					desc = onOff(a.bossErr != "", a.bossErr, "暂停并藏起窗口，再按一次回来；在别的程序里也能按")
-				}
-				if matches(g.title, act.what, desc, a.bound(id).name) {
-					acts = append(acts, id)
-				}
-			}
-			if len(fixed) == 0 && len(acts) == 0 {
-				continue
-			}
-			matchedAny = true
-			group(g.title, func() {
-				for _, k := range fixed {
-					row(k.what, "", func() { pill(ui.Row(c), k.name, pal.hairline) })
-				}
-				for _, id := range acts {
-					act := keyActions[id]
-					r := a.keyRec
-					if r == nil || r.id != id {
-						desc := ""
-						if id == actBoss {
-							desc = onOff(a.bossErr != "", a.bossErr, "暂停并藏起窗口，再按一次回来；在别的程序里也能按")
+
+	case modeTVBox:
+		a.settingsModeCard(s, modeTVBox, "MyTV 影视（TVBox 订阅与网盘）", isCurrent, collapsible, func() {
+			a.tvChannelRows(c, s.row)
+			s.disclosure("tv-adv", "MyTV 高级 · TMDB 与安卓源引擎", "TMDB 密钥与本地安卓源引擎（T3 / Jar）", "", false, &a.settingsTVAdvOpen, func() {
+				if a.tv == nil && a.mode != modeTVBox {
+					s.row("MyTV 尚未启动", "切换到 MyTV 后可配置 TMDB 密钥与安卓源引擎", func() {
+						if ui.Button(c.Key("tv-adv-enter"), tl("进入 MyTV")).Clicked() {
+							a.switchMode(modeTVBox)
+							a.openTVEngineSettings()
 						}
-						row(act.what, desc, func() {
-							b := ui.ButtonBase(c.Key("key-" + act.id)).FocusRing(false).Label(tl("修改" + act.what + "的快捷键"))
-							pill(b, a.bound(id).name, onOff(b.Hovered(), pal.accent, pal.hairline))
-							if b.Clicked() {
-								a.keyRec = &keyRecording{id: id, focus: true, other: actNone}
-							}
-						})
-						continue
-					}
-					row(act.what, r.note, func() {
-						// It holds the focus, so that Escape comes to it before 设置,
-						// which would close.
-						rec := ui.Row(c.Key("key-rec")).Gap(8).Focusable().FocusRing(false).Label(tl("录制" + act.what + "的快捷键")).ObserveInput(a.recordKey)
-						rec.OnShortcut(0, ui.KeyEscape, func() { a.keyRec = nil })
-						if r.focus {
-							rec.Focus()
-							r.focus = false
-						} else if rec.FocusLeft() {
-							a.keyRec = nil
-						}
-						if r.other == actNone {
-							pill(rec, "按下新的快捷键或鼠标侧键，Esc 取消，⌫ 清除", pal.accent)
-							return
-						}
-						rec.Children(func() {
-							if ui.Button(c.Key("key-swap"), tl("交换")).Clicked() {
-								a.bindKey(id, r.combo)
-								a.keyRec = nil
-							}
-							if ui.Button(c.Key("key-cancel"), tl("取消")).Clicked() {
-								a.keyRec = nil
-							}
-						})
 					})
+					return
+				}
+				a.tvAdvancedSettings(c, &s.rows)
+			})
+		})
+
+	case modeLive:
+		a.settingsModeCard(s, modeLive, "聚合直播（MyLive）", isCurrent, false, func() {
+			s.row("四平台直播状态", a.liveAccountsSummary(), func() {
+				if ui.Button(c.Key("live-manage-auth"), tl("管理直播登录")).Clicked() {
+					a.settingsOpen = false
+					a.switchMode(modeLive)
+					a.liveOpenAuthDialog("")
 				}
 			})
-		}
-		if !matchedAny {
-			ui.Text(c, tl("没有匹配的快捷键")).FontSize(13).TextColor(pal.muted).Padding(24, 0, 24, 0)
-		}
-
-	case settingsGeneral:
-		group("网络与外部设备", func() {
-			row("海外网络代理", "TikTok 与 YouTube 共用，留空自动检测系统代理，支持 http:// 与 socks5://", func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.TextInput(c.Key("proxyUrl"), &a.proxyDraft).Width(172).Height(28).
-						Placeholder(tl("自动（系统代理）")).Label(tl("海外网络代理"))
-					if ui.Button(c.Key("proxyApply"), tl("应用")).Clicked() {
-						if err := a.applyProxySetting(a.proxyDraft); err != nil {
-							a.toast = err.Error()
-						} else if a.proxyURL == "" {
-							a.toast = "海外代理改回自动检测系统代理"
-						} else {
-							a.toast = "海外代理已生效：" + a.proxyURL
-						}
-					}
+			s.row("直播默认清晰度", "打开直播间时默认优先选择的清晰度档位", func() {
+				cur := a.liveQuality
+				if cur == "" || !slices.Contains(liveQualityChoices, cur) {
+					cur = "智能"
+				}
+				s.seg("liveQuality", "直播默认清晰度选择", cur, liveQualityChoices, func(v string) {
+					a.setLiveQuality(onOff(v == "智能", "", v))
 				})
 			})
-			a.extPlayerRow(c, row)
-			disclosure("ext-adv", "外部播放器高级选项（4K 超分 / 插帧）", "MyTV 默认外部打开、mpv 启动参数预设", "", false, &a.settingsExtAdvOpen, func() {
-				a.extPlayerAdvRows(c, row)
-			})
-			compPill := onOff(a.comp.on, "运行中", "未开启")
-			disclosure("companion", "客厅电视伴侣", "局域网同步订阅、登录与观看记录至电视版", compPill, a.comp.on, &a.settingsCompOpen, func() {
-				a.companionRows(c, row)
-			})
 		})
 
-		group("备份与同步", func() {
-			a.backupInlineRows(c, row, disclosure)
-		})
+	case modeFanqie:
+		if s.searching() {
+			s.breadcrumb = "各模式专属 · 番茄"
+			a.fqSettingsSection(c, s.group, s.row, s.seg, s.disclosure)
+			return
+		}
+		if a.settingsModeHeader(s, modeFanqie, "番茄小说（MyFanqie）", isCurrent, collapsible) {
+			s.groupIdx++
+			return
+		}
+		s.groupIdx++
+		a.fqSettingsSection(c, func(title string, body func()) {
+			if title != "" && title != "番茄小说" {
+				ui.Text(c, tl(title)).FontSize(12).FontWeight(600).TextColor(pal.muted).Margin(14, 4, 8, 4)
+			}
+			ui.Column(c).Radius(12).Background(pal.hover).Border(1, pal.hairline).Clip().Children(func() {
+				s.rows = 0
+				body()
+			})
+		}, s.row, s.seg, s.disclosure)
 
-		group("关于与更新", func() {
-			a.updateRows(c, row)
+	case modeXimalaya:
+		a.settingsModeCard(s, modeXimalaya, "喜马拉雅（MyXimalaya）", isCurrent, collapsible, func() {
+			a.xmAccountRow(c, s.row)
+			s.row("跨模式底部迷你播放器", "切到番茄小说或其他模式时有声书在底栏继续后台播放，其他模式播放视频时自动暂停", nil)
 		})
 	}
 }
 
-// allAccountsRows lists platform accounts in one place under 频道与账号.
-func (a *app) allAccountsRows(c *ui.Context, row func(string, string, func())) {
-	if a.c != nil {
-		if !a.isTikTok() {
-			who := "没登录"
-			if a.signedIn {
-				who = a.me.Name
+func (a *app) settingsChannelsBody(s *settingsUI, includeAccounts bool) {
+	c := s.c
+	a.modeSettings(c, s.group, s.row, s.seg)
+	if includeAccounts {
+		s.group("平台账号总览", func() {
+			a.allAccountsRows(c, s.row)
+		})
+	}
+}
+
+func (a *app) settingsWatchBody(s *settingsUI) {
+	c := s.c
+	s.group("通用播放", func() {
+		s.row("播完自动连播", "当前视频结束后自动切到下一个", func() {
+			ui.Switch(c.Key("autoNext"), &a.autoNext).Label(tl("连播开关"))
+		})
+		s.row("音量均衡", "自动平衡不同视频和直播间的响度差异", func() {
+			on := a.loudnessNorm
+			if ui.Switch(c.Key("loudnessNorm"), &on).Label(tl("音量均衡开关")).Changed() {
+				a.setLoudnessNorm(on)
 			}
-			row("抖音账号", who, func() {
-				if !a.signedIn {
-					if ui.Button(c.Key("login"), tl("扫码登录")).Clicked() {
-						a.settingsOpen = false
-						a.openLogin()
-					}
-				} else if ui.Button(c.Key("logout"), tl("退出登录")).Clicked() {
-					a.settingsOpen = false
-					a.logout()
+		})
+		s.row("调速步进", "按 [ / ] 快捷键增减倍速的幅度", func() {
+			labels := make([]string, len(speedSteps))
+			for i, step := range speedSteps {
+				labels[i] = fmt.Sprintf("%gx", step)
+			}
+			cur := fmt.Sprintf("%gx", a.playSpeedStep())
+			s.seg("speedStep", "调速步进选择", cur, labels, func(v string) {
+				a.speedStep = speedSteps[slices.Index(labels, v)]
+			})
+		})
+		a.extPlayerRow(c, s.row)
+		s.disclosure("ext-adv", "外部播放器高级选项（4K 超分 / 插帧）", "MyTV 默认外部打开、mpv 启动参数预设", "", false, &a.settingsExtAdvOpen, func() {
+			a.extPlayerAdvRows(c, s.row)
+		})
+		a.downloadDirRow(c, s.row)
+	})
+
+	s.group("画面与交互", func() {
+		s.row("沉浸播放", "鼠标静止 2.5 秒后自动隐藏控制栏与按钮", func() {
+			on := !a.keepOverlay
+			if ui.Switch(c.Key("immersive"), &on).Label(tl("沉浸播放开关")).Changed() {
+				a.keepOverlay = !on
+			}
+		})
+		s.row("互动面板位置", "评论区和直播互动展开的位置，下方支持拖动调高", func() {
+			cur := onOff(a.commentsBelow, "下方", "右侧")
+			s.seg("commentsBelow", "互动面板位置选择", cur, []string{"右侧", "下方"}, func(v string) {
+				a.commentsBelow = v == "下方"
+			})
+		})
+	})
+
+	s.group("弹幕与 AI 字幕", func() {
+		merge := !a.dmMergeOff
+		s.row("合并重复弹幕", "刷屏内容折叠为单条，如「来了×12」", func() {
+			if ui.Switch(c.Key("dmMerge"), &merge).Label(tl("合并重复弹幕开关")).Changed() {
+				a.dmMergeOff = !merge
+			}
+		})
+		if merge {
+			s.row("合并计数样式", "彩色角标「来了×12」，或同色括号「来了(12)」", func() {
+				s.seg("dmMergeText", "合并计数样式", onOff(a.dmMergeText, "同色括号", "彩色角标"), []string{"彩色角标", "同色括号"}, func(v string) {
+					a.dmMergeText = v == "同色括号"
+				})
+			})
+		}
+		s.row("弹幕屏蔽词", "含以下词的弹幕不显示，仅保存在本机", func() {
+			ui.Row(c.Key("dmBlock-wrap")).Width(210).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
+				Background(pal.searchTint).Border(1, onOff(c.Focused(a.dmBlockBox), pal.focusBorder, pal.searchBorder)).Children(func() {
+				in := ui.TextInputBase(c.Key("dmBlock"), &a.dmBlockText).Bind(&a.dmBlockBox).Grow(1).Placeholder(tl("输入词，回车添加")).FontSize(12.5).Label(tl("添加屏蔽词"))
+				if in.Submitted() && strings.TrimSpace(a.dmBlockText) != "" {
+					a.setDanmakuBlock(append(slices.Clone(a.dmBlock), a.dmBlockText))
+					a.dmBlockText = ""
 				}
 			})
-		} else {
-			who := "没登录"
-			if a.signedIn {
-				who = a.me.Name
-			}
-			row("TikTok 账号", who, func() {
-				if !a.signedIn {
-					if ui.Button(c.Key("login"), tl("登录 TikTok")).Clicked() {
-						a.settingsOpen = false
-						a.openTikTokLogin()
-					}
-				} else if ui.Button(c.Key("logout"), tl("退出登录")).Clicked() {
-					a.settingsOpen = false
-					if a.tt != nil {
-						_ = a.tt.Logout()
-						clearTikTokWebCookies()
-						a.signedIn = false
-						a.me = dy.User{}
-						a.mine = nil
-						a.mineTab = ""
-						a.ttFollows, a.ttFollowMsg = nil, ""
-						a.ttWeb.destroy()
-						a.toast = "已退出 TikTok"
+		})
+		if !s.searching() && len(a.dmBlock) > 0 {
+			ui.Row(c.Key("dmBlock-list")).Wrap().Gap(6).Padding(0, 16, 12, 16).Children(func() {
+				for i, w := range a.dmBlock {
+					b := ui.ButtonBase(c.Key("dmBlock:"+w)).Row().Height(24).PaddingX(10).Gap(5).Radius(12).AlignItems(ui.Center).
+						FocusRing(false).Label(tl("移除屏蔽词 "+w)).Border(1, pal.hairline)
+					b.Background(onOff(b.Hovered() || b.FocusVisible(), pal.press, pal.pillBg))
+					b.Children(func() {
+						ui.Text(c, tl(w)).FontSize(12).TextColor(pal.text).SingleLine()
+						ui.Icon(c, iconClose).Size(10, 10).TextColor(pal.muted)
+					})
+					if b.Clicked() {
+						a.setDanmakuBlock(slices.Delete(slices.Clone(a.dmBlock), i, i+1))
 					}
 				}
 			})
 		}
+		aiPill := onOff(a.aiSub.cfg.Ready(), "已配置", "未配置")
+		s.disclosure("aisub", "AI 实时字幕接口", "自填 OpenAI 兼容语音识别与翻译接口", aiPill, a.aiSub.cfg.Ready(), &a.settingsAISubOpen, func() {
+			a.aiSubRows(c, s.row)
+		})
+	})
+	if !s.searching() {
+		ui.Text(c, tl("倍速、清晰度、清屏与弹幕样式请在播放栏实时调整")).FontSize(12).TextColor(pal.muted).Margin(10, 4, 0, 4)
 	}
-	regionChoice := a.ttRegion
-	if regionChoice == "" {
-		regionChoice = "US"
-	}
-	regionChoices := []string{"US", "JP", "GB", "SG", "KR", "TW"}
-	row("TikTok 区域", "设置请求语言与地区提示", func() {
-		if trSelect(c.Key("ttRegion"), &regionChoice, regionChoices).Width(92).Label(tl("TikTok 区域选择")).Changed() {
-			a.applyTikTokRegion(regionChoice)
-			if a.isTikTok() && a.ttFeed != nil {
-				a.refresh(a.ttFeed)
+}
+
+func (a *app) settingsLookBody(s *settingsUI) {
+	c := s.c
+	s.group("界面外观", func() {
+		s.row("主题模式", "切换界面的明暗外观", func() {
+			cur := "跟随系统"
+			switch a.orbit.theme {
+			case "dark":
+				cur = "深色"
+			case "light":
+				cur = "浅色"
+			}
+			s.seg("appTheme", "主题模式选择", cur, []string{"跟随系统", "深色", "浅色"}, func(v string) {
+				switch v {
+				case "深色":
+					a.orbit.theme = "dark"
+				case "浅色":
+					a.orbit.theme = "light"
+				default:
+					a.orbit.theme = ""
+				}
+				a.applyThemeSource()
+			})
+		})
+		s.row("界面语言 · Language", "界面菜单与提示文字语言", func() {
+			langSegmented(c)
+		})
+		s.row("界面缩放", "文字与按钮整体缩放，也可按 "+zoomKeyName, func() {
+			labels := make([]string, len(uiScales))
+			cur := ""
+			for i, sc := range uiScales {
+				labels[i] = fmt.Sprintf("%d%%", int(math.Round(float64(sc)*100)))
+				if sc == a.zoomScale() {
+					cur = labels[i]
+				}
+			}
+			s.seg("uiScale", "界面大小选择", cur, labels, func(v string) {
+				a.uiScale = uiScales[slices.Index(labels, v)]
+			})
+		})
+		s.row("侧栏显示文字", "左侧栏图标下方常驻名称，宽度不变", func() {
+			ui.Switch(c.Key("dockLabels"), &a.dockLabels).Label(tl("侧栏显示文字开关"))
+		})
+		s.row("播放时隐藏侧栏", "播放视频时左侧栏收起，画面用满宽度；鼠标移到窗口左边缘时滑出", func() {
+			ui.Switch(c.Key("dockAway"), &a.dockAwayWhilePlaying).Label(tl("播放时隐藏侧栏开关"))
+		})
+	})
+
+	s.group("窗口行为", func() {
+		s.row("切走窗口时", "切换到其他程序时的播放行为（小窗仅抖音、TikTok、红果与 B 站支持）", func() {
+			labels, cur := make([]string, len(blurActions)), ""
+			for i, b := range blurActions {
+				labels[i] = b.label
+				if b.value == a.blurAction {
+					cur = b.label
+				}
+			}
+			s.seg("blurAction", "切走窗口时选择", cur, labels, func(v string) {
+				a.blurAction, a.blurResume, a.blurPip = blurActions[slices.Index(labels, v)].value, nil, false
+			})
+		})
+		s.row("关闭窗口时缩到托盘", "保留托盘图标，点图标回到窗口，右键托盘退出", func() {
+			ui.Switch(c.Key("closeToTray"), &a.closeToTray).Label(tl("关闭窗口时缩到托盘"))
+		})
+		s.row("最小化窗口时缩到托盘", "最小化时也收进托盘；在托盘里不再按「切走窗口时」处理", func() {
+			ui.Switch(c.Key("minimizeToTray"), &a.minimizeToTray).Label(tl("最小化窗口时缩到托盘"))
+		})
+		s.row("缩到托盘时继续播放", "关闭或最小化到托盘后不暂停，适合听音乐", func() {
+			ui.Switch(c.Key("trayKeepsPlaying"), &a.trayKeepsPlaying).Label(tl("缩到托盘时继续播放"))
+		})
+		s.row("小窗方向", "自动跟随视频横竖；固定后换视频不再翻转窗口，画面加黑边完整显示，小窗底栏也能切换", func() {
+			labels, cur := make([]string, len(pipShapes)), ""
+			for i, p := range pipShapes {
+				labels[i] = p.label
+				if p.value == a.pipShape {
+					cur = p.label
+				}
+			}
+			s.seg("pipShape", "小窗方向选择", cur, labels, func(v string) {
+				a.setPipShape(pipShapes[slices.Index(labels, v)].value)
+			})
+		})
+		s.row("透明度", "窗口置顶和小窗时生效，也可按 "+seeThroughKeyName+" 或右键置顶按钮", func() {
+			tenths := math.Round(a.seeThrough * 10) // whole steps: a step of 0.1 snaps 0.7 down to 0.6
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				if ui.Slider(c.Key("seeThrough"), &tenths, 0, maxSeeThrough*10).Step(1).Width(150).Label(tl("窗口透明度")).Changed() {
+					a.setSeeThrough(tenths / 10)
+				}
+				ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(a.seeThrough*100)))).FontSize(13).TextColor(pal.muted).Width(36)
+			})
+		})
+	})
+}
+
+func (a *app) settingsNetworkBody(s *settingsUI) {
+	c := s.c
+	s.group("海外网络分流", func() {
+		s.row("海外网络代理", "TikTok、YouTube 与 MyTV 共用，留空自动检测系统代理，支持 http:// 与 socks5://", func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("proxyUrl"), &a.proxyDraft).Width(172).Height(28).
+					Placeholder(tl("自动（系统代理）")).Label(tl("海外网络代理"))
+				if ui.Button(c.Key("proxyApply"), tl("应用")).Clicked() {
+					if err := a.applyProxySetting(a.proxyDraft); err != nil {
+						a.toast = err.Error()
+					} else if a.proxyURL == "" {
+						a.toast = "海外代理改回自动检测系统代理"
+					} else {
+						a.toast = "海外代理已生效：" + a.proxyURL
+					}
+				}
+			})
+		})
+		s.row("代理生效范围", "TikTok · YouTube · MyTV（海外请求与媒体流）", func() {
+			ui.Row(c).Height(22).PaddingX(8).Radius(6).AlignItems(ui.Center).Background(pal.accent.Alpha(0.14)).Children(func() {
+				ui.Text(c, tl("走代理")).FontSize(11.5).FontWeight(500).TextColor(pal.accent).SingleLine()
+			})
+		})
+		s.row("国内直连模式", "抖音 · 红果短剧 · 哔哩哔哩 · 人人视频 · 聚合直播 · 番茄小说 · 喜马拉雅", func() {
+			ui.Row(c).Height(22).PaddingX(8).Radius(6).AlignItems(ui.Center).Background(tvOKColor.Alpha(0.14)).Children(func() {
+				ui.Text(c, tl("直连")).FontSize(11.5).FontWeight(500).TextColor(tvOKColor).SingleLine()
+			})
+		})
+	})
+
+	s.group("跨设备协同", func() {
+		compPill := onOff(a.comp.on, "运行中", "未开启")
+		s.disclosure("companion", "客厅电视伴侣", "局域网同步订阅、登录与观看记录至电视版", compPill, a.comp.on, &a.settingsCompOpen, func() {
+			a.companionRows(c, s.row)
+		})
+	})
+}
+
+func (a *app) settingsKeysBody(s *settingsUI) {
+	c := s.c
+	ui.Row(c.Key("keys-search-wrap")).Height(34).PaddingX(12).Gap(8).Radius(9).Margin(0, 0, 10, 0).AlignItems(ui.Center).
+		Background(pal.searchTint).Border(1, onOff(c.Focused(a.settingsKeyBox), pal.focusBorder, pal.searchBorder)).Children(func() {
+		ui.TextInputBase(c.Key("keys-search"), &a.settingsKeyQuery).Bind(&a.settingsKeyBox).Grow(1).
+			Placeholder(tl("搜索快捷键，如「老板键」「清屏」「点赞」")).FontSize(12.5).Label(tl("搜索快捷键"))
+		if a.settingsKeyQuery != "" {
+			if iconButton(c.Key("keys-search-clear"), iconClose, 12, pal.muted, "清空搜索").Clicked() {
+				a.settingsKeyQuery = ""
 			}
 		}
 	})
+	activeScope := a.settingsKeyScope
+	if activeScope == "" {
+		activeScope = "all"
+	}
+	ui.Row(c.Key("keys-scope-bar")).Wrap().Gap(6).Margin(0, 0, 12, 0).AlignItems(ui.Center).Children(func() {
+		for _, sc := range settingsKeyScopes {
+			on := sc.id == activeScope
+			b := ui.ButtonBase(c.Key("keys-scope-" + sc.id)).Height(26).PaddingX(10).Radius(13).Center().FocusRing(false).
+				AccessSelected(on).Label(tl(sc.label))
+			switch {
+			case on:
+				b.Background(pal.accent.Alpha(0.16)).Border(1, pal.accent.Alpha(0.45))
+			case b.Hovered() || b.FocusVisible():
+				b.Background(pal.press).Border(1, pal.hairline)
+			default:
+				b.Background(pal.hover).Border(1, pal.hairline)
+			}
+			b.Children(func() {
+				ui.Text(c, tl(sc.label)).FontSize(11.5).FontWeight(onOff(on, 600, 500)).
+					TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
+			})
+			if b.Clicked() {
+				a.settingsKeyScope = sc.id
+			}
+		}
+	})
+	pill := func(e ui.Element, name string, color ui.Color) {
+		e.Height(26).PaddingX(10).Radius(6).AlignItems(ui.Center).Background(pal.raised).Border(1, color).Children(func() {
+			ui.Text(c, tl(name)).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
+		})
+	}
+	q := strings.ToLower(strings.TrimSpace(a.settingsKeyQuery))
+	matches := func(parts ...string) bool {
+		return settingsTextMatches(q, parts...)
+	}
+	matchedAny := false
+	for _, g := range keyGroups {
+		if activeScope != "all" && keyGroupScope(g.title) != activeScope {
+			continue
+		}
+		var fixed []fixedKey
+		for _, k := range g.fixed {
+			if matches(g.title, k.what, k.name) {
+				fixed = append(fixed, k)
+			}
+		}
+		var acts []keyActionID
+		for _, id := range g.acts {
+			act := keyActions[id]
+			desc := ""
+			if id == actBoss {
+				desc = onOff(a.bossErr != "", a.bossErr, "暂停并藏起窗口，再按一次回来；在别的程序里也能按")
+			}
+			if id == actStealth {
+				desc = onOff(a.stealth.keyErr != "", a.stealth.keyErr, stealthKeyNote)
+			}
+			if matches(g.title, act.what, desc, a.bound(id).name) {
+				acts = append(acts, id)
+			}
+		}
+		if len(fixed) == 0 && len(acts) == 0 {
+			continue
+		}
+		matchedAny = true
+		s.group(g.title, func() {
+			for _, k := range fixed {
+				s.row(k.what, "", func() { pill(ui.Row(c), k.name, pal.hairline) })
+			}
+			for _, id := range acts {
+				act := keyActions[id]
+				r := a.keyRec
+				if r == nil || r.id != id {
+					desc := ""
+					if id == actBoss {
+						desc = onOff(a.bossErr != "", a.bossErr, "暂停并藏起窗口，再按一次回来；在别的程序里也能按")
+					}
+					if id == actStealth {
+						desc = onOff(a.stealth.keyErr != "", a.stealth.keyErr, stealthKeyNote)
+					}
+					s.row(act.what, desc, func() {
+						b := ui.ButtonBase(c.Key("key-" + act.id)).FocusRing(false).Label(tl("修改" + act.what + "的快捷键"))
+						pill(b, a.bound(id).name, onOff(b.Hovered(), pal.accent, pal.hairline))
+						if b.Clicked() {
+							a.keyRec = &keyRecording{id: id, focus: true, other: actNone}
+						}
+					})
+					continue
+				}
+				s.row(act.what, r.note, func() {
+					// It holds the focus, so that Escape comes to it before 设置,
+					// which would close.
+					rec := ui.Row(c.Key("key-rec")).Gap(8).Focusable().FocusRing(false).Label(tl("录制" + act.what + "的快捷键")).ObserveInput(a.recordKey)
+					rec.OnShortcut(0, ui.KeyEscape, func() { a.keyRec = nil })
+					if r.focus {
+						rec.Focus()
+						r.focus = false
+					} else if rec.FocusLeft() {
+						a.keyRec = nil
+					}
+					if r.other == actNone {
+						pill(rec, "按下新的快捷键或鼠标侧键，Esc 取消，⌫ 清除", pal.accent)
+						return
+					}
+					rec.Children(func() {
+						if ui.Button(c.Key("key-swap"), tl("交换")).Clicked() {
+							a.bindKey(id, r.combo)
+							a.keyRec = nil
+						}
+						if ui.Button(c.Key("key-cancel"), tl("取消")).Clicked() {
+							a.keyRec = nil
+						}
+					})
+				})
+			}
+		})
+	}
+	if !matchedAny {
+		ui.Text(c, tl("没有匹配的快捷键")).FontSize(13).TextColor(pal.muted).Padding(24, 0, 24, 0)
+	}
+}
 
-	// YouTube account
+func (a *app) settingsAboutBody(s *settingsUI) {
+	c := s.c
+	s.group("备份与同步", func() {
+		a.backupInlineRows(c, s.row, s.disclosure)
+	})
+	s.group("关于与更新", func() {
+		a.updateRows(c, s.row)
+	})
+}
+
+func (a *app) douyinAccountState() (signedIn bool, name string) {
+	if !a.isTikTok() {
+		return a.signedIn, a.me.Name
+	}
+	if a.dySnap != nil {
+		return a.dySnap.signedIn, a.dySnap.me.Name
+	}
+	if a.c != nil && a.c.SignedIn() {
+		return true, ""
+	}
+	return false, ""
+}
+
+func (a *app) tiktokAccountState() (signedIn bool, name string) {
+	if a.isTikTok() {
+		return a.signedIn, a.me.Name
+	}
+	if a.ttSnap != nil {
+		return a.ttSnap.signedIn, a.ttSnap.me.Name
+	}
+	if a.tt != nil && a.tt.HasSession() {
+		return true, ""
+	}
+	return false, ""
+}
+
+func (a *app) douyinAccountRow(c *ui.Context, row func(string, string, func())) {
+	signedIn, name := a.douyinAccountState()
+	who := "没登录"
+	if signedIn {
+		who = name
+		if who == "" {
+			who = "已登录"
+		}
+	}
+	row("抖音账号", who, func() {
+		if a.isTikTok() {
+			if !signedIn {
+				if ui.Button(c.Key("dy-switch-login"), tl("切换到抖音登录")).Clicked() {
+					a.settingsOpen = false
+					a.switchMode(modeDouyin)
+					if a.c != nil {
+						a.openLogin()
+					}
+				}
+			} else if ui.Button(c.Key("dy-switch-manage"), tl("切换到抖音管理")).Clicked() {
+				a.switchMode(modeDouyin)
+				a.openModeSettings(modeDouyin)
+			}
+			return
+		}
+		if a.c == nil {
+			return
+		}
+		if !signedIn {
+			if ui.Button(c.Key("login"), tl("扫码登录")).Clicked() {
+				a.settingsOpen = false
+				a.openLogin()
+			}
+		} else if ui.Button(c.Key("logout"), tl("退出登录")).Clicked() {
+			a.settingsOpen = false
+			a.logout()
+		}
+	})
+}
+
+func (a *app) tiktokAccountRow(c *ui.Context, row func(string, string, func())) {
+	signedIn, name := a.tiktokAccountState()
+	who := "没登录"
+	if signedIn {
+		who = name
+		if who == "" {
+			who = "已登录"
+		}
+	}
+	row("TikTok 账号", who, func() {
+		if !a.isTikTok() {
+			if !signedIn {
+				if ui.Button(c.Key("tt-login"), tl("登录 TikTok")).Clicked() {
+					a.settingsOpen = false
+					a.switchMode(modeTikTok)
+					a.openTikTokLogin()
+				}
+			} else if ui.Button(c.Key("tt-manage"), tl("切换到 TikTok 管理")).Clicked() {
+				a.switchMode(modeTikTok)
+				a.openModeSettings(modeTikTok)
+			}
+			return
+		}
+		if !signedIn {
+			if ui.Button(c.Key("tt-login"), tl("登录 TikTok")).Clicked() {
+				a.settingsOpen = false
+				a.openTikTokLogin()
+			}
+		} else if ui.Button(c.Key("tt-logout"), tl("退出登录")).Clicked() {
+			a.settingsOpen = false
+			if a.tt != nil {
+				_ = a.tt.Logout()
+				clearTikTokWebCookies()
+				a.signedIn = false
+				a.me = dy.User{}
+				a.mine = nil
+				a.mineTab = ""
+				a.ttFollows, a.ttFollowMsg = nil, ""
+				a.ttWeb.destroy()
+				a.toast = "已退出 TikTok"
+			}
+		}
+	})
+}
+
+func (a *app) biliAccountRow(c *ui.Context, row func(string, string, func())) {
+	who := "没登录"
+	signedIn := false
+	if a.bili != nil && a.bili.signedIn {
+		signedIn = true
+		who = biliFirstNonEmpty(a.bili.account.Name, "已登录")
+	}
+	row("哔哩哔哩账号", who, func() {
+		if !signedIn {
+			if ui.Button(c.Key("bili-settings-login"), tl("登录 B 站")).Clicked() {
+				a.settingsOpen = false
+				a.ensureBili()
+				a.biliOpenLogin()
+			}
+		} else if ui.Button(c.Key("bili-settings-logout"), tl("退出登录")).Clicked() {
+			a.settingsOpen = false
+			a.biliLogout()
+		}
+	})
+}
+
+func (a *app) ytAccountRow(c *ui.Context, row func(string, string, func())) {
 	ytWho := "没登录"
 	ytSignedIn := false
 	if a.yt != nil && a.yt.signedIn {
@@ -1420,11 +2180,9 @@ func (a *app) allAccountsRows(c *ui.Context, row func(string, string, func())) {
 			a.ytLogout()
 		}
 	})
+}
 
-	// Hongguo account
-	a.hgAccountSettingsRow(c, row)
-
-	// Renren account
+func (a *app) rrAccountRow(c *ui.Context, row func(string, string, func())) {
 	rrWho := "没登录"
 	rrSignedIn := false
 	if a.rr != nil && a.rr.signedIn {
@@ -1448,7 +2206,86 @@ func (a *app) allAccountsRows(c *ui.Context, row func(string, string, func())) {
 	})
 }
 
-// updateRows renders the version, auto-update toggle and diagnostics in 通用.
+func (a *app) fqAccountSummaryRow(c *ui.Context, row func(string, string, func())) {
+	// Never call ensureFQ() passively during settings rendering so opening
+	// settings never touches the OS Keychain.
+	who := "未登录（免费章节可直接阅读）"
+	signedOrExpired := false
+	if a.fq != nil && a.fq.svc != nil {
+		st := a.fq.authStatus
+		signedOrExpired = st.Authenticated || st.Expired
+		switch {
+		case st.Expired:
+			who = "登录态已过期，请重新登录"
+		case st.Authenticated && st.IsVIP:
+			who = "已登录（SVIP 会员）"
+		case st.Authenticated:
+			who = "已登录"
+		}
+	}
+	row("番茄小说账号", who, func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if ui.Button(c.Key("fq-acct-auth"), tl("登录 / 管理")).Clicked() {
+				a.fqOpenAuthDialog()
+			}
+			if signedOrExpired {
+				if ui.Button(c.Key("fq-acct-logout"), tl("退出")).Clicked() {
+					a.fqLogout()
+				}
+			}
+		})
+	})
+}
+
+func (a *app) xmAccountRow(c *ui.Context, row func(string, string, func())) {
+	// Passive read only: never call ensureXM() while rendering settings.
+	who := "没登录"
+	signedIn := false
+	if a.xm != nil && a.xm.signedIn {
+		signedIn = true
+		who = xmFirstNonEmpty(a.xm.session.Nickname, "已登录")
+	}
+	row("喜马拉雅账号", who, func() {
+		if !signedIn {
+			if ui.Button(c.Key("xm-settings-login"), tl("登录喜马拉雅")).Clicked() {
+				a.settingsOpen = false
+				a.switchMode(modeXimalaya)
+				a.xmOpenLogin()
+			}
+		} else if ui.Button(c.Key("xm-settings-logout"), tl("退出登录")).Clicked() {
+			a.settingsOpen = false
+			a.xmLogout()
+		}
+	})
+}
+
+func (a *app) liveAccountsSummary() string {
+	huyaIn := a.ml != nil && a.livePlatformLoggedIn(a.ml, livepkg.PlatformHuya)
+	douyuIn := a.ml != nil && a.livePlatformLoggedIn(a.ml, livepkg.PlatformDouyu)
+	biliIn := a.bili != nil && (a.bili.signedIn || (a.bili.svc != nil && a.bili.svc.LoggedIn()))
+	dyIn, _ := a.douyinAccountState()
+	n := 0
+	for _, ok := range []bool{huyaIn, douyuIn, biliIn, dyIn} {
+		if ok {
+			n++
+		}
+	}
+	return fmt.Sprintf("虎牙 / 斗鱼 / B站 / 抖音 · 已登录 %d / 4 平台", n)
+}
+
+// allAccountsRows lists all platform accounts in one place under 频道与账号.
+func (a *app) allAccountsRows(c *ui.Context, row func(string, string, func())) {
+	a.douyinAccountRow(c, row)
+	a.tiktokAccountRow(c, row)
+	a.biliAccountRow(c, row)
+	a.ytAccountRow(c, row)
+	a.hgAccountSettingsRow(c, row)
+	a.rrAccountRow(c, row)
+	a.fqAccountSummaryRow(c, row)
+	a.xmAccountRow(c, row)
+}
+
+// updateRows renders the version, auto-update toggle and diagnostics in 备份与关于.
 func (a *app) updateRows(c *ui.Context, row func(string, string, func())) {
 	version := "开发版"
 	if v := mygo.App.Version(); v != "" {

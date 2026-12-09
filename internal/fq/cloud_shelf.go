@@ -164,25 +164,28 @@ func (w *webClient) doCloudJSON(ctx context.Context, method, endpoint, cookieHea
 
 // fetchCloudShelf fetches built-in Fanqie novel entries (book_type == 0) from the
 // user's cloud bookshelf and hydrates metadata in batches via /api/bookshelf/multidetail
-// and /api/book/simple/info. Non-auth partial hydration errors are reported via warnings
-// while preserving every verified book ID.
-func (w *webClient) fetchCloudShelf(ctx context.Context) ([]ShelfItem, []string, error) {
+// and /api/book/simple/info. Any user reading progress fields returned directly on
+// book_shelf_info or explicit read_* fields on multidetail are also extracted so
+// books that scrolled past read_history still receive cloud progress. Non-auth
+// partial hydration errors are reported via warnings while preserving every verified
+// book ID.
+func (w *webClient) fetchCloudShelf(ctx context.Context) ([]ShelfItem, []CloudProgress, []string, error) {
 	cookieHeader, gen, ok := w.auth.activeSession()
 	if !ok {
-		return nil, nil, ErrSessionExpired
+		return nil, nil, nil, ErrSessionExpired
 	}
 
 	endpoint := w.webBaseURL + "/reading/bookapi/bookshelf/info/v:version/?" + cloudShelfCommonQuery
 	resp, body, err := w.doCloudJSON(ctx, http.MethodGet, endpoint, cookieHeader, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		w.auth.markExpiredIfGen(gen)
-		return nil, nil, ErrSessionExpired
+		return nil, nil, nil, ErrSessionExpired
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("fq: cloud bookshelf info HTTP %d", resp.StatusCode)
+		return nil, nil, nil, fmt.Errorf("fq: cloud bookshelf info HTTP %d", resp.StatusCode)
 	}
 
 	var env struct {
@@ -202,20 +205,29 @@ func (w *webClient) fetchCloudShelf(ctx context.Context) ([]ShelfItem, []string,
 	if err := json.Unmarshal(body, &env); err != nil {
 		if strings.TrimSpace(resp.Header.Get("x-tt-agw-login")) == "0" {
 			w.auth.markExpiredIfGen(gen)
-			return nil, nil, ErrSessionExpired
+			return nil, nil, nil, ErrSessionExpired
 		}
-		return nil, nil, fmt.Errorf("fq: parse cloud bookshelf info: %w", err)
+		return nil, nil, nil, fmt.Errorf("fq: parse cloud bookshelf info: %w", err)
 	}
 	if isCloudBookAPIUnauth(resp, env.Code.Int()) {
 		w.auth.markExpiredIfGen(gen)
-		return nil, nil, ErrSessionExpired
+		return nil, nil, nil, ErrSessionExpired
 	}
 	if env.Code.Int() != 0 {
 		msg := StripHTMLText(env.Message)
 		if msg != "" {
-			return nil, nil, fmt.Errorf("fq: cloud bookshelf info code %d: %s", env.Code.Int(), msg)
+			return nil, nil, nil, fmt.Errorf("fq: cloud bookshelf info code %d: %s", env.Code.Int(), msg)
 		}
-		return nil, nil, fmt.Errorf("fq: cloud bookshelf info code %d", env.Code.Int())
+		return nil, nil, nil, fmt.Errorf("fq: cloud bookshelf info code %d", env.Code.Int())
+	}
+
+	var shelfProgress []CloudProgress
+	if obj, perr := decodeJSONObject(body); perr == nil {
+		for _, row := range mapSlice(mapObj(obj, "data"), "book_shelf_info") {
+			if cp, ok := parseCloudProgressRow(row); ok {
+				shelfProgress = append(shelfProgress, cp)
+			}
+		}
 	}
 
 	items := make([]ShelfItem, 0, len(env.Data.BookShelfInfo))
@@ -259,7 +271,7 @@ func (w *webClient) fetchCloudShelf(ctx context.Context) ([]ShelfItem, []string,
 		})
 	}
 	if len(bookIDs) == 0 {
-		return items, nil, nil
+		return items, shelfProgress, nil, nil
 	}
 
 	var warnings []string
@@ -267,17 +279,20 @@ func (w *webClient) fetchCloudShelf(ctx context.Context) ([]ShelfItem, []string,
 		end := min(start+cloudShelfBatchSize, len(bookIDs))
 		chunk := bookIDs[start:end]
 
-		multi, merr := w.fetchCloudMultiDetail(ctx, cookieHeader, gen, chunk)
+		multi, multiProg, merr := w.fetchCloudMultiDetail(ctx, cookieHeader, gen, chunk)
 		if merr != nil {
 			if errors.Is(merr, ErrSessionExpired) || ctx.Err() != nil {
-				return nil, nil, merr
+				return nil, nil, nil, merr
 			}
 			warnings = append(warnings, fmt.Sprintf("multidetail: %v", merr))
+		}
+		if len(multiProg) > 0 {
+			shelfProgress = append(shelfProgress, multiProg...)
 		}
 		simple, serr := w.fetchCloudSimpleInfo(ctx, cookieHeader, gen, chunk)
 		if serr != nil {
 			if errors.Is(serr, ErrSessionExpired) || ctx.Err() != nil {
-				return nil, nil, serr
+				return nil, nil, nil, serr
 			}
 			warnings = append(warnings, fmt.Sprintf("simple/info: %v", serr))
 		}
@@ -292,7 +307,7 @@ func (w *webClient) fetchCloudShelf(ctx context.Context) ([]ShelfItem, []string,
 			}
 		}
 	}
-	return items, warnings, nil
+	return items, shelfProgress, warnings, nil
 }
 
 func applyCloudMetaPatch(dst *ShelfItem, p cloudMetaPatch) {
@@ -313,7 +328,7 @@ func applyCloudMetaPatch(dst *ShelfItem, p cloudMetaPatch) {
 	}
 }
 
-func (w *webClient) fetchCloudMultiDetail(ctx context.Context, cookieHeader string, gen uint64, bookIDs []string) (map[string]cloudMetaPatch, error) {
+func (w *webClient) fetchCloudMultiDetail(ctx context.Context, cookieHeader string, gen uint64, bookIDs []string) (map[string]cloudMetaPatch, []CloudProgress, error) {
 	type reqBook struct {
 		BookID string `json:"book_id"`
 		ItemID string `json:"item_id"`
@@ -328,19 +343,19 @@ func (w *webClient) fetchCloudMultiDetail(ctx context.Context, cookieHeader stri
 	}
 	payload, err := json.Marshal(reqBody)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	endpoint := w.webBaseURL + "/api/bookshelf/multidetail"
 	resp, body, err := w.doCloudJSON(ctx, http.MethodPost, endpoint, cookieHeader, payload)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		w.auth.markExpiredIfGen(gen)
-		return nil, ErrSessionExpired
+		return nil, nil, ErrSessionExpired
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	var env struct {
 		Code    flexInt `json:"code"`
@@ -359,20 +374,20 @@ func (w *webClient) fetchCloudMultiDetail(ctx context.Context, cookieHeader stri
 	if err := json.Unmarshal(body, &env); err != nil {
 		if strings.TrimSpace(resp.Header.Get("x-tt-agw-login")) == "0" {
 			w.auth.markExpiredIfGen(gen)
-			return nil, ErrSessionExpired
+			return nil, nil, ErrSessionExpired
 		}
-		return nil, fmt.Errorf("parse json: %w", err)
+		return nil, nil, fmt.Errorf("parse json: %w", err)
 	}
 	if isCloudWebAPIUnauth(resp, env.Code.Int(), env.Message) {
 		w.auth.markExpiredIfGen(gen)
-		return nil, ErrSessionExpired
+		return nil, nil, ErrSessionExpired
 	}
 	if env.Code.Int() != 0 {
 		msg := StripHTMLText(env.Message)
 		if msg != "" {
-			return nil, fmt.Errorf("code %d: %s", env.Code.Int(), msg)
+			return nil, nil, fmt.Errorf("code %d: %s", env.Code.Int(), msg)
 		}
-		return nil, fmt.Errorf("code %d", env.Code.Int())
+		return nil, nil, fmt.Errorf("code %d", env.Code.Int())
 	}
 	out := make(map[string]cloudMetaPatch, len(env.Data.DetailList))
 	for _, row := range env.Data.DetailList {
@@ -388,7 +403,15 @@ func (w *webClient) fetchCloudMultiDetail(ctx context.Context, cookieHeader stri
 			ChapterTotal: max(0, row.SerialCount.Int()),
 		}
 	}
-	return out, nil
+	var progress []CloudProgress
+	if obj, perr := decodeJSONObject(body); perr == nil {
+		for _, row := range mapSlice(mapObj(obj, "data"), "detail_list") {
+			if cp, ok := parseMultiDetailCloudProgressRow(row); ok {
+				progress = append(progress, cp)
+			}
+		}
+	}
+	return out, progress, nil
 }
 
 func (w *webClient) fetchCloudSimpleInfo(ctx context.Context, cookieHeader string, gen uint64, bookIDs []string) (map[string]cloudMetaPatch, error) {
@@ -544,13 +567,23 @@ func (w *webClient) mutateCloudShelf(ctx context.Context, op, endpoint string, p
 }
 
 func (s *Service) syncCloudShelf(ctx context.Context) (CloudShelfSyncResult, error) {
-	items, warnings, err := s.web.fetchCloudShelf(ctx)
+	items, shelfProgress, warnings, err := s.web.fetchCloudShelf(ctx)
 	if err != nil {
 		return CloudShelfSyncResult{}, err
 	}
 	added, removed, kept, err := s.store.MergeCloudShelf(items)
 	if err != nil {
 		return CloudShelfSyncResult{}, err
+	}
+	historyProgress, perr := s.web.fetchCloudProgress(ctx)
+	if perr != nil && ctx.Err() == nil {
+		warnings = append(warnings, fmt.Sprintf("read_history: %v", perr))
+	}
+	allProgress := s.hydrateCloudProgress(mergeCloudProgressSlices(shelfProgress, historyProgress))
+	if len(allProgress) > 0 {
+		if _, merr := s.store.MergeCloudProgress(allProgress); merr != nil {
+			warnings = append(warnings, fmt.Sprintf("read_history: %v", merr))
+		}
 	}
 	return CloudShelfSyncResult{
 		Added:    added,

@@ -45,12 +45,13 @@ func (l *Live) SetLoudnessMeta(meta LoudnessMeta) {
 // split sound its volume and starts or stops the meter to match.
 func (l *Live) volumeLocked() float64 {
 	l.appliedVol = l.leveler.EffectiveVolume(l.userVol, l.normEnabled)
-	l.lastEffVol.Store(math.Float64bits(l.appliedVol))
+	engVol := min(1, l.appliedVol)
+	l.lastEffVol.Store(math.Float64bits(engVol))
 	if l.split != nil && l.split.p != nil {
 		l.split.p.SetVolume(l.splitVolumeLocked())
 	}
 	l.syncMeterLocked()
-	return l.appliedVol
+	return engVol
 }
 
 // splitVolumeLocked is the volume of the split sound, which mygo/audio plays

@@ -25,6 +25,8 @@ textarea{min-height:96px;resize:vertical}
 .row{display:flex;gap:8px}
 .row>*{flex:1}
 .btn{display:block;width:100%;margin-top:12px;border:0;border-radius:10px;padding:12px;background:var(--accent);color:#fff;font-size:16px;font-weight:600}
+.btn.alt{background:#0f0f15;border:1px solid var(--line);color:var(--text)}
+.btn.live{background:#10b981}
 .btn:active{opacity:.75}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .chips button{border:1px solid var(--line);background:#0f0f15;color:var(--text);border-radius:999px;padding:5px 12px;font-size:13px}
@@ -52,6 +54,7 @@ textarea{min-height:96px;resize:vertical}
 <header><h1>MyDouyin 手机助手</h1><p id="link"><i></i><span id="linkText">正在连接电视…</span><button id="relink" hidden>重新连接</button></p></header>
 <nav id="tabs">
   <button data-t="search" class="on">搜索</button>
+  <button data-t="live">直播间</button>
   <button data-t="open">打开链接</button>
   <button data-t="remote">遥控器</button>
   <button data-t="source">片源</button>
@@ -65,6 +68,23 @@ textarea{min-height:96px;resize:vertical}
     <input id="q" placeholder="片名、UP 主、关键词" enterkeyhint="search">
     <div class="chips" id="modes"></div>
     <button class="btn" id="doSearch">在电视上搜索</button>
+  </div>
+</section>
+
+<section id="live">
+  <div class="card">
+    <h2>聚合直播 · 粘贴即看 / 关注</h2>
+    <textarea id="liveText" placeholder="粘贴虎牙 / 斗鱼 / B站 / 抖音直播链接、App 分享口令，或输入 hy:660000、斗鱼9999、bl:6、抖音12345"></textarea>
+    <div class="row">
+      <div><label>备注名称（可选）</label><input id="liveName" placeholder="自动读取主播名"></div>
+      <div><label>分组（可选）</label><input id="liveGroup" placeholder="自动识别 LOL/户外…"></div>
+    </div>
+    <button class="btn live" id="doLivePlay">在电视上立即播放</button>
+    <div class="row">
+      <button class="btn alt" id="doLiveFollow">添加到直播关注</button>
+      <button class="btn alt" id="doLiveBoth">关注并播放</button>
+    </div>
+    <p class="hint">支持 v.douyin.com、b23.tv、c.douyu.com 等短链自动解析，无广告直连播放。</p>
   </div>
 </section>
 
@@ -133,7 +153,8 @@ textarea{min-height:96px;resize:vertical}
     <label>模式</label>
     <select id="cmode">
       <option value="douyin">抖音</option><option value="tiktok">TikTok</option><option value="bili">B站</option>
-      <option value="youtube">YouTube</option><option value="renren">人人视频</option><option value="hongguo">红果短剧</option>
+      <option value="live:huya">聚合直播 · 虎牙</option><option value="live:douyu">聚合直播 · 斗鱼</option>
+      <option value="youtube">YouTube</option><option value="renren">人人视频</option><option value="hongguo">红果短剧</option><option value="fanqie">番茄小说</option><option value="ximalaya">喜马拉雅</option>
     </select>
     <label>Cookie JSON（浏览器插件导出的数组）或 Cookie 字符串</label>
     <textarea id="cjson" placeholder='[{"name":"sessionid","value":"...","domain":".douyin.com"}]'></textarea>
@@ -192,7 +213,7 @@ textarea{min-height:96px;resize:vertical}
     [].forEach.call(document.querySelectorAll('section'), function(s){ s.classList.toggle('on', s.id === b.dataset.t); });
   });
   // search
-  var modes = [['all','全部'],['tvbox','影视'],['bili','B站'],['hongguo','红果'],['renren','人人'],['youtube','YouTube'],['douyin','抖音'],['tiktok','TikTok']];
+  var modes = [['all','全部'],['tvbox','影视'],['live','聚合直播'],['bili','B站'],['hongguo','红果'],['renren','人人'],['youtube','YouTube'],['douyin','抖音'],['tiktok','TikTok'],['fanqie','番茄小说'],['ximalaya','喜马拉雅']];
   var mode = 'all';
   modes.forEach(function(m){
     var b = document.createElement('button'); b.textContent = m[1]; b.dataset.m = m[0];
@@ -209,6 +230,18 @@ textarea{min-height:96px;resize:vertical}
   }
   $('doSearch').onclick = doSearch;
   $('q').addEventListener('keydown', function(e){ if (e.key === 'Enter') doSearch(); });
+  // live quick paste / follow
+  function sendLive(action){
+    var t = $('liveText').value.trim(); if (!t) { toast('先粘贴直播间链接或房间号', true); return; }
+    post('live', {text:t, action:action, name:$('liveName').value.trim(), group:$('liveGroup').value.trim()}, function(j){
+      if (action === 'follow') return (j.added ? '已关注：' : '已在关注列表：') + (j.name || j.id);
+      if (action === 'both') return '已关注并在电视播放：' + (j.name || j.id);
+      return '电视正在播放：' + (j.name || j.id);
+    }).then(function(){ if (action !== 'play') { $('liveName').value = ''; } });
+  }
+  $('doLivePlay').onclick = function(){ sendLive('play'); };
+  $('doLiveFollow').onclick = function(){ sendLive('follow'); };
+  $('doLiveBoth').onclick = function(){ sendLive('both'); };
   // open
   $('doOpen').onclick = function(){
     var t = $('link').value.trim(); if (!t) { toast('先粘贴内容', true); return; }

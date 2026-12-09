@@ -1897,7 +1897,7 @@ func (a *app) tvMineView(c *ui.Context, t *tvApp) {
 				a.tvOpenSubDialog()
 			}
 			if a.rrPill(c, "tv-mine-prefs", "播放与高级设置", false) {
-				a.openSettings(settingsChannels)
+				a.openModeSettings(modeTVBox)
 			}
 		})
 	})
@@ -2101,10 +2101,10 @@ func (a *app) tvSubsPanel(c *ui.Context, t *tvApp) {
 				}, nil)
 				ui.Row(c.Key("tv-subs-prefs")).Gap(8).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
 					ui.Icon(c, iconSettings).Size(14, 14).TextColor(pal.faint)
-					ui.Text(c, tl("去广告、TMDB 和安卓源引擎都在「设置 → 频道与账号」")).FontSize(12).TextColor(pal.faint).Grow(1).Shrink(1).MinWidth(0)
+					ui.Text(c, tl("去广告、TMDB 和安卓源引擎都在「设置 → 各模式专属 → 影视剧集」")).FontSize(12).TextColor(pal.faint).Grow(1).Shrink(1).MinWidth(0)
 					if a.rrPill(c, "tv-subs-open-prefs", "打开设置", false) {
 						t.subDialogOpen = false
-						a.openSettings(settingsChannels)
+						a.openModeSettings(modeTVBox)
 					}
 				})
 			})

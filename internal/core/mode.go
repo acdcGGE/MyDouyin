@@ -122,25 +122,30 @@ func (base) Close()                                     {}
 
 // modeMeta is each mode's static card.
 var modeMeta = map[Mode]ModeInfo{
-	ModeTVBox:   {ID: ModeTVBox, Name: "MyTV", Label: "影视", AccentColor: "#0EA5E9"},
-	ModeBili:    {ID: ModeBili, Name: "MyBili", Label: "B站", AccentColor: "#FB7299"},
-	ModeHongguo: {ID: ModeHongguo, Name: "MyHongguo", Label: "红果短剧", AccentColor: "#FF4D4F", IsVertical: true},
-	ModeRenren:  {ID: ModeRenren, Name: "MyRenren", Label: "人人视频", AccentColor: "#00B2FF"},
-	ModeYouTube: {ID: ModeYouTube, Name: "MyYouTube", Label: "YouTube", AccentColor: "#FF0033"},
-	ModeDouyin:  {ID: ModeDouyin, Name: "MyDouyin", Label: "抖音", AccentColor: "#FE2C55", IsVertical: true},
-	ModeTikTok:  {ID: ModeTikTok, Name: "MyTikTok", Label: "TikTok", AccentColor: "#25F4EE", IsVertical: true},
+	ModeTVBox:    {ID: ModeTVBox, Name: "MyTV", Label: "影视", AccentColor: "#0EA5E9"},
+	ModeBili:     {ID: ModeBili, Name: "MyBili", Label: "B站", AccentColor: "#FB7299"},
+	ModeHongguo:  {ID: ModeHongguo, Name: "MyHongguo", Label: "红果短剧", AccentColor: "#FF4D4F", IsVertical: true},
+	ModeRenren:   {ID: ModeRenren, Name: "MyRenren", Label: "人人视频", AccentColor: "#00B2FF"},
+	ModeYouTube:  {ID: ModeYouTube, Name: "MyYouTube", Label: "YouTube", AccentColor: "#FF0033"},
+	ModeDouyin:   {ID: ModeDouyin, Name: "MyDouyin", Label: "抖音", AccentColor: "#FE2C55", IsVertical: true},
+	ModeTikTok:   {ID: ModeTikTok, Name: "MyTikTok", Label: "TikTok", AccentColor: "#25F4EE", IsVertical: true},
+	ModeLive:     {ID: ModeLive, Name: "MyLive", Label: "聚合直播", AccentColor: "#10B981"},
+	ModeFanqie:   {ID: ModeFanqie, Name: "MyFanqie", Label: "番茄小说", AccentColor: "#FA541C"},
+	ModeXimalaya: {ID: ModeXimalaya, Name: "MyXimalaya", Label: "喜马拉雅", AccentColor: "#F86442"},
 }
 
 // sessionFiles is where each mode that signs in keeps its login, relative to
 // the config dir (os.UserConfigDir()), as on the desktop. A login listing
 // builds a mode not yet entered only when its file is there.
 var sessionFiles = map[Mode]string{
-	ModeBili:    "Douyin/bilibili-session.json",
-	ModeHongguo: "Douyin/hongguo-session.json",
-	ModeRenren:  "Douyin/renren-session.json",
-	ModeYouTube: "Douyin/youtube-session.json",
-	ModeDouyin:  "Douyin/cookies.json",
-	ModeTikTok:  "TikTok/cookies.json",
+	ModeBili:     "Douyin/bilibili-session.json",
+	ModeHongguo:  "Douyin/hongguo-session.json",
+	ModeRenren:   "Douyin/renren-session.json",
+	ModeYouTube:  "Douyin/youtube-session.json",
+	ModeDouyin:   "Douyin/cookies.json",
+	ModeTikTok:   "TikTok/cookies.json",
+	ModeFanqie:   "Douyin/fanqie/fanqie-session.json",
+	ModeXimalaya: "Douyin/ximalaya-session.json",
 }
 
 // hubSource maps a mode to the hub's source; they share their ids.

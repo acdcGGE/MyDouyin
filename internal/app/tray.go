@@ -88,6 +88,8 @@ func (a *app) playToggle() func() {
 		if tp := a.tv.player; tp != nil && !tp.paused && !tp.finished {
 			toggle = a.tvTogglePlay
 		}
+	case a.mode == modeXimalaya && a.xmActivelyPlaying():
+		toggle = a.xmTogglePlay
 	}
 	return toggle
 }

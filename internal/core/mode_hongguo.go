@@ -448,12 +448,66 @@ func (h *hongguoMode) Detail(ctx context.Context, q DetailQuery) (Detail, error)
 		}
 		d.ResumePositionSec = int(e.Position.Seconds())
 	}
-	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if rec, err := h.svc.SeriesRecommend(rctx, s.ID); err == nil {
-		d.Related = h.cards(rec)
-	}
+	d.Related = h.relatedWorks(ctx, s)
 	return d, nil
+}
+
+func (h *hongguoMode) relatedWorks(ctx context.Context, s hg.Series) []MediaCard {
+	rel := hg.ResolveRelated(ctx, h.svc, s, hg.RelatedOptions{
+		Timeout: hg.DefaultRelatedTimeout,
+	})
+	var out []MediaCard
+	for _, ad := range rel.OtherAdaptations() {
+		if ad.Kind == hg.AdaptationSeason {
+			out = append(out, h.seasonAdaptationCard(ad))
+		} else {
+			out = append(out, h.versionAdaptationCard(ad))
+		}
+	}
+	for _, rec := range rel.Recommends {
+		out = append(out, h.card(rec))
+	}
+	return out
+}
+
+func (h *hongguoMode) seasonAdaptationCard(ad hg.Adaptation) MediaCard {
+	series := ad.Series
+	c := h.card(series)
+	c.Badge = adaptFirst(ad.SeasonLabel, "同系列")
+	if series.IsUpcoming() {
+		c.Badge = "待上线"
+		c.Extra["reservationOnly"] = true
+	}
+	status := series.DisplayStatus()
+	switch {
+	case status != "" && ad.SeasonLabel != "" && !strings.Contains(status, "同系列"):
+		c.Subtitle = "同系列 · " + status
+	case status != "":
+		c.Subtitle = status
+	default:
+		c.Subtitle = "同系列"
+	}
+	return c
+}
+
+func (h *hongguoMode) versionAdaptationCard(ad hg.Adaptation) MediaCard {
+	s := ad.Series
+	c := h.card(s)
+	if ad.Kind == hg.AdaptationSameNovel {
+		c.Badge = "同原著不同版"
+	} else {
+		c.Badge = "同名不同版"
+	}
+	if len(s.Actors) > 0 {
+		actors := strings.Join(s.Actors[:min(3, len(s.Actors))], " / ")
+		c.Author = actors
+		if status := s.DisplayStatus(); status != "" {
+			c.Subtitle = actors + " · " + status
+		} else {
+			c.Subtitle = "主演：" + actors
+		}
+	}
+	return c
 }
 
 func (h *hongguoMode) Comments(ctx context.Context, id, cursor string) (CommentPage, error) {

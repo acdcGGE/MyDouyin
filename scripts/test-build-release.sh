@@ -32,14 +32,19 @@ cat >"$fake_bin/go" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 out=""
+platform=""
 prev=""
 for arg in "$@"; do
   if [[ $prev == "-o" ]]; then
     out=$arg
-    break
+  elif [[ $prev == "-platform" ]]; then
+    platform=$arg
   fi
   prev=$arg
 done
+if [[ -n ${MOCK_GO_LOG:-} ]]; then
+  printf '%s\n' "$platform" >>"$MOCK_GO_LOG"
+fi
 if [[ ${MOCK_GO_FAIL:-0} == 1 ]]; then
   mkdir -p "$out/windows-amd64"
   echo partial >"$out/windows-amd64/partial.bin"
@@ -47,8 +52,10 @@ if [[ ${MOCK_GO_FAIL:-0} == 1 ]]; then
 fi
 # Verify no external FFmpeg binaries are staged for Windows builds.
 [[ ! -e resources/windows-amd64/ffmpeg.exe ]] || { echo "unexpected ffmpeg.exe in snapshot" >&2; exit 2; }
-mkdir -p "$out/windows-amd64" "$out/darwin-arm64"
-printf 'ok\n' >"$out/windows-amd64/MyDouyin.exe"
+[[ ! -e resources/windows-arm64/ffmpeg.exe ]] || { echo "unexpected arm64 ffmpeg.exe in snapshot" >&2; exit 2; }
+mkdir -p "$out/windows-amd64" "$out/windows-arm64" "$out/darwin-arm64"
+printf 'ok-amd64\n' >"$out/windows-amd64/MyDouyin.exe"
+printf 'ok-arm64\n' >"$out/windows-arm64/MyDouyin.exe"
 printf 'ok\n' >"$out/darwin-arm64/MyDouyin.app"
 EOF
 chmod +x "$fake_bin/go"
@@ -78,9 +85,12 @@ fi
 count_after_fail=$(ls -d "$repo"/build.noindex/release-* | wc -l | tr -d ' ')
 [[ $count_after_fail == "2" ]] || { echo "expected 2 releases after failed build, got $count_after_fail" >&2; exit 1; }
 
-# 3. Successful build creates new release, prunes down to default KEEP_RELEASES=1, leaves no src/.
-PATH="$fake_bin:$PATH" MYDOUYIN_REPO="$repo" \
+# 3. Successful build creates new release, includes windows/arm64 by default, prunes down to default KEEP_RELEASES=1, leaves no src/.
+go_log="$tmp/go-platforms.log"
+PATH="$fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_GO_LOG="$go_log" \
   "$build_script" >/dev/null
+grep -q "windows/arm64" "$go_log" || { echo "default platforms must include windows/arm64, got: $(cat "$go_log")" >&2; exit 1; }
+grep -q "windows/amd64" "$go_log" || { echo "default platforms must include windows/amd64, got: $(cat "$go_log")" >&2; exit 1; }
 releases=("$repo"/build.noindex/release-*)
 [[ ${#releases[@]} == 1 ]] || { echo "expected 1 release after build, got ${#releases[@]}" >&2; exit 1; }
 [[ -f "${releases[0]}/SOURCE_COMMIT" ]] || { echo "missing SOURCE_COMMIT" >&2; exit 1; }
@@ -121,7 +131,7 @@ cat >"$fake_bin/gh" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 [[ $2 == "view" ]] && exit 0
-printf 'GH %s %s\n' "$1" "$2" >>"$MOCK_PUB_LOG"
+printf 'GH %s\n' "$*" >>"$MOCK_PUB_LOG"
 EOF
 chmod +x "$fake_bin/wrangler" "$fake_bin/gh"
 
@@ -148,5 +158,68 @@ gh = [l for l in lines if l.startswith("GH ")]
 assert len(imm) == 4 and len(mut) == 2 and len(gh) == 1, lines
 assert max(imm) <= min(mut), f"immutable {max(imm)} finished after mutable {min(mut)}"
 PY
+
+# 6. Dual Windows arches (windows-amd64 + windows-arm64) with distinct bare MyDouyin.exe
+#    and identical install.ps1 publish cleanly without basename collision.
+win_rel="$tmp/release-win-dual-0.2.99"
+mkdir -p "$win_rel/windows-amd64" "$win_rel/windows-arm64"
+printf 'pe-amd64-bytes\n' >"$win_rel/windows-amd64/MyDouyin.exe"
+printf 'pe-arm64-bytes-different\n' >"$win_rel/windows-arm64/MyDouyin.exe"
+printf 'installer-ps1-v1\n' >"$win_rel/windows-amd64/install.ps1"
+printf 'installer-ps1-v1\n' >"$win_rel/windows-arm64/install.ps1"
+printf 'setup-amd64\n' >"$win_rel/windows-amd64/mydouyin-setup-0.2.99-amd64.exe"
+printf 'setup-arm64\n' >"$win_rel/windows-arm64/mydouyin-setup-0.2.99-arm64.exe"
+printf 'tar-amd64\n' >"$win_rel/windows-amd64/mydouyin-0.2.99-windows-amd64.tar.gz"
+printf 'tar-arm64\n' >"$win_rel/windows-arm64/mydouyin-0.2.99-windows-arm64.tar.gz"
+printf '{"version":"0.2.99"}\n' >"$win_rel/windows-amd64/update-windows-amd64.json"
+printf '{"version":"0.2.99"}\n' >"$win_rel/windows-arm64/update-windows-arm64.json"
+
+: >"$pub_log"
+PATH="$fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
+  "$publish_script" --no-site --jobs 4 "$win_rel" >/dev/null
+python3 - "$pub_log" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+imm = [l for l in lines if "immutable" in l]
+mut = [l for l in lines if "no-cache" in l]
+gh = [l for l in lines if l.startswith("GH ")]
+
+imm_keys = {l.split()[4] for l in imm}
+mut_keys = {l.split()[4] for l in mut}
+assert imm_keys == {
+    "almago-releases/mydouyin/mydouyin-setup-0.2.99-amd64.exe",
+    "almago-releases/mydouyin/mydouyin-setup-0.2.99-arm64.exe",
+    "almago-releases/mydouyin/mydouyin-0.2.99-windows-amd64.tar.gz",
+    "almago-releases/mydouyin/mydouyin-0.2.99-windows-arm64.tar.gz",
+}, imm_keys
+assert len(mut) == 3, mut
+assert mut_keys == {
+    "almago-releases/mydouyin/install.ps1",
+    "almago-releases/mydouyin/update-windows-amd64.json",
+    "almago-releases/mydouyin/update-windows-arm64.json",
+}, mut_keys
+assert len(gh) == 1, gh
+gh_line = gh[0]
+assert "windows-amd64/MyDouyin.exe" in gh_line, gh_line
+assert "windows-arm64/MyDouyin.exe" not in gh_line, gh_line
+for want in (
+    "mydouyin-setup-0.2.99-amd64.exe",
+    "mydouyin-setup-0.2.99-arm64.exe",
+    "mydouyin-0.2.99-windows-amd64.tar.gz",
+    "mydouyin-0.2.99-windows-arm64.tar.gz",
+    "update-windows-amd64.json",
+    "update-windows-arm64.json",
+    "install.ps1",
+):
+    assert want in gh_line, f"missing {want} in {gh_line}"
+PY
+
+# 7. Differing shared install.ps1 across Windows arches must still fail loudly.
+printf 'installer-ps1-different\n' >"$win_rel/windows-arm64/install.ps1"
+if PATH="$fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
+    "$publish_script" --no-site --jobs 4 "$win_rel" >/dev/null 2>&1; then
+  echo "expected mismatched install.ps1 to fail" >&2
+  exit 1
+fi
 
 echo "PASS: test-build-release.sh"

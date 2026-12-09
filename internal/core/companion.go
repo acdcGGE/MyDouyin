@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -14,15 +16,18 @@ import (
 	"time"
 
 	"douyin/internal/companion"
+	"douyin/internal/fq"
 	"douyin/internal/hub"
+	"douyin/internal/live"
 )
 
 // companionState is the TV's side of the desktop companion: the client, its
 // event stream, and the offloader the modes reach the desktop through.
 type companionState struct {
-	c      *Core
-	client *companion.Client
-	cancel context.CancelFunc
+	c         *Core
+	client    *companion.Client
+	cancel    context.CancelFunc
+	probeHost func(context.Context, string, time.Duration) (companion.Peer, error)
 
 	mu       sync.Mutex
 	caps     []string
@@ -47,7 +52,11 @@ func newCompanionState(c *Core) *companionState {
 	if name == "" {
 		name = "MyDouyin TV"
 	}
-	s := &companionState{c: c, client: companion.NewClient(filepath.Join(c.env.dataDir, "companion.json"), id, name)}
+	s := &companionState{
+		c:         c,
+		client:    companion.NewClient(filepath.Join(c.env.dataDir, "companion.json"), id, name),
+		probeHost: companion.ProbeHost,
+	}
 	c.env.setOffload(offloadClient{s.client})
 	c.env.built = s.built
 	c.env.paired = func() bool { _, ok := s.client.Paired(); return ok }
@@ -200,10 +209,30 @@ func (c *Core) compPair(r *http.Request) (any, error) {
 		return nil, err
 	}
 	body.Code = strings.TrimSpace(body.Code)
-	if body.Host == "" || body.Port == 0 || len(body.Code) != 6 {
-		return nil, errBadRequest("需要电脑的地址、端口和 6 位配对码")
+	host, port, err := parseCompanionAddr(body.Host, body.Port)
+	if err != nil {
+		return nil, errBadRequest(err.Error())
 	}
-	peer, err := c.comp.client.Pair(r.Context(), body.Host, body.Port, body.Code)
+	if len(body.Code) != 6 {
+		return nil, errBadRequest("需要电脑的地址和 6 位配对码")
+	}
+	if port == 0 {
+		probe := c.comp.probeHost
+		if probe == nil {
+			probe = companion.ProbeHost
+		}
+		probed, err := probe(r.Context(), host, 2*time.Second)
+		if err != nil || probed.Port <= 0 {
+			return nil, &Error{
+				Status:  http.StatusBadGateway,
+				Code:    "pair_failed",
+				Message: "连不上这台电脑，请填写电脑上显示的完整 IP:端口，并确认防火墙已放行",
+				Action:  ActionRetry,
+			}
+		}
+		port = probed.Port
+	}
+	peer, err := c.comp.client.Pair(r.Context(), host, port, body.Code)
 	if err != nil {
 		return nil, &Error{Status: http.StatusForbidden, Code: "pair_failed", Message: err.Error(), Action: ActionRetry}
 	}
@@ -217,6 +246,46 @@ func (c *Core) compPair(r *http.Request) (any, error) {
 		}
 	}()
 	return map[string]any{"paired": true, "peerId": peer.ID, "peerName": peer.Name}, nil
+}
+
+// parseCompanionAddr parses a desktop host with an optional inline ":port".
+// A resulting port of 0 means the caller should probe DiscoveryPort via UDP.
+func parseCompanionAddr(rawHost string, rawPort int) (string, int, error) {
+	if rawPort < 0 || rawPort > 65535 {
+		return "", 0, errors.New("端口应为 1-65535 之间的数字")
+	}
+	s := strings.NewReplacer("：", ":", "。", ".").Replace(strings.TrimSpace(rawHost))
+	for _, prefix := range []string{"http://", "https://"} {
+		if len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix) {
+			s = s[len(prefix):]
+			break
+		}
+	}
+	s = strings.TrimRight(s, "/")
+	if s == "" {
+		return "", 0, errors.New("需要电脑的地址和 6 位配对码")
+	}
+	host, port := s, rawPort
+	if strings.Contains(s, ":") {
+		if h, pStr, err := net.SplitHostPort(s); err == nil {
+			p, err := strconv.Atoi(pStr)
+			if err != nil || p <= 0 || p > 65535 {
+				return "", 0, errors.New("端口应为 1-65535 之间的数字")
+			}
+			host, port = h, p
+		} else if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") && net.ParseIP(s[1:len(s)-1]) != nil {
+			host = s[1 : len(s)-1]
+		} else if net.ParseIP(s) != nil {
+			host = s
+		} else {
+			return "", 0, errors.New("电脑地址格式不对，请填写 IP 或 IP:端口")
+		}
+	}
+	host = strings.TrimSpace(host)
+	if host == "" || strings.ContainsAny(host, " \t\r\n/?#") {
+		return "", 0, errors.New("电脑地址格式不对，请填写 IP 或 IP:端口")
+	}
+	return host, port, nil
 }
 
 func (c *Core) compUnpair(*http.Request) (any, error) {
@@ -299,6 +368,20 @@ func (c *Core) importFiles(files []companion.File) (int, error) {
 			n++
 			continue
 		}
+		if rel == "Douyin/live-follows.json" {
+			if err := c.importLiveFollows(filepath.Join(root, filepath.FromSlash(rel)), f.Data); err != nil {
+				return n, err
+			}
+			n++
+			continue
+		}
+		if rel == "Douyin/fanqie/fanqie-shelf.json" {
+			if err := c.importFanqieShelf(filepath.Join(root, filepath.FromSlash(rel)), f.Data); err != nil {
+				return n, err
+			}
+			n++
+			continue
+		}
 		if err := writeFileAtomic(filepath.Join(root, filepath.FromSlash(rel)), f.Data); err != nil {
 			return n, err
 		}
@@ -347,4 +430,39 @@ func (c *Core) importDesktopSettings(raw []byte) error {
 	b, _ := json.Marshal(patch)
 	_, err := c.applySettings(b)
 	return err
+}
+
+// importFanqieShelf merges desktop Fanqie shelf and reading progress into the
+// TV's fanqie-shelf.json without discarding newer TV-local reading progress.
+func (c *Core) importFanqieShelf(shelfPath string, raw []byte) error {
+	st, err := fq.NewStore(filepath.Dir(shelfPath), nil)
+	if err != nil {
+		return err
+	}
+	_, _, err = st.ImportJSON(raw)
+	return err
+}
+
+// importLiveFollows merges desktop live subscriptions additively into the TV's
+// live-follows.json so TV-local follows, remarks and custom groups are kept.
+func (c *Core) importLiveFollows(followsPath string, raw []byte) error {
+	if l := c.modes[ModeLive]; l != nil {
+		if a := l.loaded(); a != nil {
+			if lm, ok := a.(*liveMode); ok && lm.hub != nil && lm.hub.Follows() != nil {
+				_, err := lm.hub.Follows().ImportBackup(raw)
+				return err
+			}
+		}
+	}
+	st, err := live.NewFollowStore(followsPath)
+	if err != nil {
+		return err
+	}
+	if _, err := st.ImportBackup(raw); err != nil {
+		return err
+	}
+	if _, statErr := os.Stat(followsPath); errors.Is(statErr, os.ErrNotExist) {
+		return st.Save()
+	}
+	return nil
 }

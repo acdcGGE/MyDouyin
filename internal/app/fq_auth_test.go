@@ -793,9 +793,9 @@ func TestFQAuthSettingsKeepLocalStripsSidecar(t *testing.T) {
 func TestFQAuthEscapeAndSettingsExtra(t *testing.T) {
 	a, tt := newFQTestApp(t, nil)
 
-	// Opening Settings → Channels while in Douyin mode renders fqSettingsExtra
+	// Opening Settings → 各模式专属 → 阅读听书 while in Douyin mode renders fqSettingsExtra
 	// without lazily initializing a.fq (zero Keychain touch on cold startup).
-	a.openSettings(settingsChannels)
+	a.openModeSettings(modeFanqie)
 	tt.Frame()
 	if a.fq != nil {
 		t.Fatal("rendering fqSettingsExtra in Douyin mode must not initialize a.fq")
@@ -870,9 +870,9 @@ func TestFQAuthEscapeAndSettingsExtra(t *testing.T) {
 	]`)); err != nil {
 		t.Fatal(err)
 	}
-	a.openSettings(settingsChannels)
+	a.openModeSettings(modeFanqie)
 	tt.Frame()
-	// Scroll to bottom of settingsChannels to render the extra rows.
+	// Scroll to bottom of Fanqie mode settings to render the extra rows.
 	tvClickScrolled(t, a, tt, "管理书源")
 	tt.Frame()
 	if !a.fqModalOpen() || !a.fq.authUI.sourcesOpen || a.fq.authUI.sourcesTab != fqSourcesTabCustom {

@@ -57,7 +57,7 @@ class ContractJsonTest {
         assertEquals(Mode.TVBOX, mode.id)
         assertEquals("#0EA5E9", mode.accentColor)
         val modes = fixture("modesResponse", ModesResponse.serializer()).modes
-        assertEquals(Mode.TVBOX, modes.single().id)
+        assertEquals(listOf(Mode.TVBOX, Mode.LIVE), modes.map { it.id })
 
         val card = fixture("mediaCard", MediaCard.serializer())
         assertEquals(Mode.BILI, card.source)
@@ -161,6 +161,15 @@ class ContractJsonTest {
         assertTrue(biliAuth.signedIn)
         assertEquals("user1", biliAuth.account)
 
+        val chapter = fixture("readChapter", ReadChapter.serializer())
+        assertEquals(listOf("落雪了。", "天黑了。"), chapter.paragraphs)
+        assertEquals(1 to 3, chapter.index to chapter.total)
+        assertEquals("7200000000000000103", chapter.nextId)
+        assertEquals(1, chapter.paragraph)
+        assertFalse(chapter.locked)
+        val sent = CoreJson.parseToJsonElement(CoreJson.encodeToString(ReadProgress.serializer(), fixture("readProgress", ReadProgress.serializer())))
+        assertEquals(fixtures["readProgress"], sent)
+
         val proxy = fixture("proxyUpdate", ProxyUpdate.serializer())
         assertEquals("http://127.0.0.1:7890", proxy.proxyUrl)
 
@@ -196,11 +205,14 @@ class ContractJsonTest {
     fun everyEventTypeParses() {
         val frames = mapOf(
             """{"type":"remote.open","payload":{"source":"youtube","id":"abc"}}""" to CoreEvent.RemoteOpen(Mode.YOUTUBE, "abc"),
+            """{"type":"remote.open","payload":{"source":"live","id":"huya:660000"}}""" to CoreEvent.RemoteOpen(Mode.LIVE, "huya:660000"),
+            """{"type":"remote.open","payload":{"source":"ximalaya","id":"12580785:98765432"}}""" to CoreEvent.RemoteOpen(Mode.XIMALAYA, "12580785:98765432"),
             """{"type":"remote.source_added","payload":{"kind":"sub","name":"饭太硬"}}""" to CoreEvent.SourceAdded("sub", "饭太硬"),
             """{"type":"remote.proxy_updated","payload":{"proxyUrl":"http://10.0.0.2:7890"}}""" to CoreEvent.ProxyUpdated("http://10.0.0.2:7890"),
             """{"type":"remote.key","payload":{"key":"play_pause"}}""" to CoreEvent.RemoteKeyPressed("play_pause"),
             """{"type":"companion.status","payload":{"paired":true,"online":true,"peerName":"书房"}}""" to CoreEvent.CompanionChanged(true, true, "书房"),
             """{"type":"auth.updated","payload":{"mode":"bili","signedIn":true,"account":"u"}}""" to CoreEvent.AuthUpdated(Mode.BILI, true, "u"),
+            """{"type":"auth.updated","payload":{"mode":"ximalaya","signedIn":true,"account":"客厅听友"}}""" to CoreEvent.AuthUpdated(Mode.XIMALAYA, true, "客厅听友"),
             """{"type":"toast","payload":{"message":"已添加","level":"warn"}}""" to CoreEvent.Toast("已添加", ToastLevel.WARN),
             """{"type":"future.thing","payload":{}}""" to CoreEvent.Unknown("future.thing"),
         )
@@ -250,6 +262,9 @@ class ContractJsonTest {
         assertEquals(listOf("剧透"), s.danmakuBlock)
         assertEquals(Mode.TVBOX, s.defaultMode)
         assertEquals("1080P", s.preferredQuality)
+        assertEquals(listOf(Mode.TIKTOK), s.hiddenModes)
+        assertTrue(s.newModesDisabled)
+        assertEquals(Mode.entries, s.knownModes)
         val back = CoreJson.parseToJsonElement(CoreJson.encodeToString(TvSettings.serializer(), s)) as JsonObject
         assertEquals(core.keys, back.keys)
         core.forEach { (k, v) ->
@@ -257,6 +272,13 @@ class ContractJsonTest {
             val b = (back[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()
             if (a != null && b != null) assertEquals(k, a, b, 1e-6) else assertEquals(k, v, back[k])
         }
+
+        // Legacy JSON without #414 visibility fields still decodes cleanly to defaults.
+        val legacy = CoreJson.decodeFromString(TvSettings.serializer(), """{"theme":"dark","defaultMode":"bili"}""")
+        assertEquals(Mode.BILI, legacy.defaultMode)
+        assertTrue(legacy.hiddenModes.isEmpty())
+        assertFalse(legacy.newModesDisabled)
+        assertTrue(legacy.knownModes.isEmpty())
     }
 
     /** The core decodes `card.watchedAt` as Go `*time.Time`: an empty string would fail the whole report. */
@@ -302,5 +324,51 @@ class ContractJsonTest {
         assertFalse(card.isLive)
         val detail = CoreJson.decodeFromString(Detail.serializer(), """{"card":{"source":"renren","id":"r1","title":"t"},"routes":[]}""")
         assertEquals("r1", detail.card!!.id)
+    }
+
+    @Test
+    fun ximalayaModeModelsAndAudioStreamsRoundTrip() {
+        assertEquals(Mode.XIMALAYA, Mode.fromId("ximalaya"))
+        assertEquals("ximalaya", Mode.XIMALAYA.id)
+        assertEquals("MyXimalaya", Mode.XIMALAYA.fallbackName)
+        assertEquals("喜马拉雅", Mode.XIMALAYA.fallbackLabel)
+        assertFalse(Mode.XIMALAYA.vertical)
+
+        val info = CoreJson.decodeFromString(
+            ModeInfo.serializer(),
+            """{"id":"ximalaya","name":"MyXimalaya","label":"喜马拉雅","accentColor":"#F86442","ready":true,"signedIn":true}""",
+        )
+        assertEquals(Mode.XIMALAYA, info.id)
+        assertTrue(info.signedIn)
+
+        val detail = CoreJson.decodeFromString(
+            Detail.serializer(),
+            """{"card":{"source":"ximalaya","id":"12580785","title":"三体（全集）","author":"729声工场","aspect":"3:4","badge":"VIP","totalEpisodes":240},"routes":[{"id":"r1","name":"第 1-200 集","episodes":[{"index":0,"id":"9001","title":"第一集 科学边界","durationSec":1200}]},{"id":"r2","name":"第 201-240 集","episodes":[{"index":200,"id":"9201","title":"第二百零一集","durationSec":1180}]}],"resumeRouteId":"r1","resumeEpisodeIndex":0,"resumePositionSec":420,"canCollect":true,"collected":true}""",
+        )
+        val detailCard = requireNotNull(detail.card)
+        assertEquals(Mode.XIMALAYA, detailCard.source)
+        assertEquals(Aspect.PORTRAIT, detailCard.aspect)
+        assertEquals("729声工场", detailCard.author)
+        assertEquals(2, detail.routes.size)
+        assertTrue(detail.canCollect && detail.collected)
+
+        val req = PlayRequest(source = Mode.XIMALAYA, id = "12580785", routeId = "r1", episodeIndex = 1, episodeId = "9002")
+        val reqJson = CoreJson.parseToJsonElement(CoreJson.encodeToString(PlayRequest.serializer(), req)).jsonObject
+        assertEquals("ximalaya", reqJson["source"]!!.jsonPrimitive.content)
+
+        val m4aSession = CoreJson.decodeFromString(
+            PlaySession.serializer(),
+            """{"sessionId":"xm-1","source":"ximalaya","id":"12580785","title":"三体（全集）","subtitle":"第二集 台球","author":"729声工场","streamUrl":"http://127.0.0.1:43211/stream/s1.m4a","streamType":"progressive","durationSec":1350,"currentEpisodeIndex":1,"actions":{"canCollect":true,"collected":true}}""",
+        )
+        assertEquals(Mode.XIMALAYA, m4aSession.source)
+        assertEquals(StreamType.PROGRESSIVE, m4aSession.streamKind)
+        assertEquals(StreamType.PROGRESSIVE, m4aSession.copy(streamType = "m4a").streamKind)
+        assertEquals(StreamType.PROGRESSIVE, m4aSession.copy(streamType = "", streamUrl = "http://127.0.0.1:43211/stream/s1.mp3?token=1").streamKind)
+
+        val qr = CoreJson.decodeFromString(
+            QrStart.serializer(),
+            """{"sessionId":"qr-tv-1","qrUrl":"data:image/png;base64,iVBORw0KGgo=","expiresInSec":120,"pollIntervalSec":2,"hint":"打开喜马拉雅 App 扫码登录"}""",
+        )
+        assertTrue(qr.qrUrl.startsWith("data:image/png;base64,"))
     }
 }

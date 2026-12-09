@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"log"
 	"net/url"
 	"strings"
 	"time"
@@ -32,8 +33,11 @@ func (a *app) ensureTikTokClient() *tiktok.Client {
 	}
 	c, err := tiktok.New()
 	if err != nil {
+		log.Printf("tiktok: init: %v", err)
 		a.toast = "TikTok 初始化失败：" + err.Error()
-		return nil
+		if c == nil {
+			return nil
+		}
 	}
 	a.ttWeb.a = a
 	c.SetWeb(&a.ttWeb)
@@ -181,7 +185,7 @@ func (a *app) buildTikTokMine(me dy.User) map[string]*page {
 }
 
 // startTikTokLogin automatically restores a saved TikTok session from either
-// TikTok/cookies.json or the shared WebView cookie store, then loads the account.
+// persisted TikTok cookies or the shared WebView cookie store, then loads the account.
 func (a *app) startTikTokLogin() {
 	tt := a.tt
 	if tt == nil {
@@ -202,7 +206,13 @@ func (a *app) startTikTokLogin() {
 		if err != nil || !tiktok.LoggedIn(cs) {
 			return
 		}
-		_ = tt.SaveCookies(cs)
+		if err := tt.SaveCookies(cs); err != nil {
+			log.Printf("tiktok: save restored cookies: %v", err)
+			a.post(func() {
+				a.toast = "保存 Cookie 失败：" + err.Error()
+			})
+			return
+		}
 		a.post(func() {
 			if a.isTikTok() {
 				a.signedIn = true

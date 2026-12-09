@@ -2409,7 +2409,8 @@ func TestMinimizedHGMovesOnAsEpisodeEnds(t *testing.T) {
 	fp := (*opened)[len(*opened)-1].player
 	mu.Unlock()
 	fp.mu.Lock()
-	fp.pos = 90*time.Second - 100*time.Millisecond
+	fp.pos = 90 * time.Second
+	fp.err = io.EOF
 	fp.mu.Unlock()
 	// What the minimized window does in place of its frames, then what it
 	// posted, building no frame.

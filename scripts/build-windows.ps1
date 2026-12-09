@@ -1,11 +1,25 @@
 #Requires -Version 7.0
 param(
     [string]$OutDir,
+    [ValidateSet('auto', 'amd64', 'arm64', 'all')]
+    [string]$Arch = 'auto',
     [switch]$SkipInstaller,
     [ValidateRange(1, 20)]
     [int]$KeepReleases = 1
 )
 $ErrorActionPreference = 'Stop'
+$selectedArches = switch ($Arch) {
+    'auto' {
+        if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [Runtime.InteropServices.Architecture]::Arm64) {
+            @('arm64')
+        } else {
+            @('amd64')
+        }
+    }
+    'all' { @('amd64', 'arm64') }
+    default { @($Arch) }
+}
+$platformArg = ($selectedArches | ForEach-Object { "windows/$_" }) -join ','
 $repo = Split-Path $PSScriptRoot
 $revision = git -C $repo rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Run from a Git checkout.' }
@@ -29,7 +43,7 @@ try {
     $env:ALL_PROXY = 'socks5://127.0.0.1:10808'
     Push-Location $source
     try {
-        $buildArgs = @('tool','mygo','build','-platform','windows/amd64','-o',$OutDir)
+        $buildArgs = @('tool','mygo','build','-platform',$platformArg,'-o',$OutDir)
         if ($SkipInstaller) { $buildArgs += '-skip-installer' }
         & go @buildArgs
         if ($LASTEXITCODE -ne 0) { throw 'Windows build failed.' }
@@ -45,8 +59,10 @@ try {
             Remove-Item $old.FullName -Recurse -Force
         }
     }
+    $artifactDirs = ($selectedArches | ForEach-Object { "$OutDir/windows-$_" }) -join ', '
     Write-Host "Source commit: $revision"
-    Write-Host "Artifacts: $OutDir/windows-amd64"
+    Write-Host "Platforms: $platformArg"
+    Write-Host "Artifacts: $artifactDirs"
 } finally {
     $env:HTTP_PROXY, $env:HTTPS_PROXY, $env:ALL_PROXY = $oldProxy
     Remove-Item $work -Recurse -Force

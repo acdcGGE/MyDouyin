@@ -341,7 +341,7 @@ func (a *app) ytLoginDialog(c *ui.Context) {
 				}
 				if ui.Button(c.Key("yt-auth-proxy"), tl("代理设置")).Clicked() {
 					open = false
-					a.openSettings(settingsGeneral)
+					a.openSettings(settingsNetwork)
 				}
 				if ui.Button(c.Key("yt-auth-cancel"), tl("取消")).Clicked() {
 					open = false
@@ -386,7 +386,7 @@ func (a *app) ytAccountDialog(c *ui.Context) {
 			ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 				if ui.Button(c.Key("yt-acc-proxy"), tl("海外代理设置")).Clicked() {
 					y.accountOpen = false
-					a.openSettings(settingsGeneral)
+					a.openSettings(settingsNetwork)
 				}
 				if ui.Button(c.Key("yt-acc-logout"), tl(onOff(y.logoutBusy, "退出中…", "退出登录"))).Disabled(y.logoutBusy).Clicked() {
 					a.ytLogout()

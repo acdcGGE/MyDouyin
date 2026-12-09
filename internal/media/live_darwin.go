@@ -22,12 +22,13 @@ import (
 // PreferH264 prefers H.264 HLS live variants compatible with system decoders.
 const PreferH264 = true
 
-// A live FLV's first playlist (flv_fmp4.go) starts at the newest keyframe
-// and holds 2 s: AVPlayer plays what it is given at once, then waits on
-// its next reload, which stalled it 0.4 to 0.5 s in 3 of 6 rooms at 1.2 s
-// and none at 2 s.
+// A live FLV's first playlist (flv_fmp4.go) starts at the newest keyframe of
+// the CDN's GOP cache that already has 2 s after it and holds 2 s: AVPlayer
+// plays what it is given at once, then waits on its next reload, which stalled
+// it 0.4 to 0.5 s in 3 of 6 rooms at 1.2 s and none at 2 s. Reusing the CDN's
+// GOP cache avoids waiting 2 s in real time before the first frame (#419).
 const (
-	fragStartBack = 0    // ms
+	fragStartBack = 2000 // ms
 	fragStartHold = 2000 // ms
 )
 
@@ -85,19 +86,21 @@ const maxRateUnready = 2
 type Live struct {
 	player, item, out objc.ID
 	release           func()
+	route             *proxyRoute
 	subtitleInput     subtitleLocation
 
-	mu       sync.Mutex // Close against a Next on the player's goroutine
-	closed   bool
-	last     float64 // the host time of the last picture handed out
-	vod      bool
-	tuned    bool // the buffer suits the length and size, known once the item is ready
-	paused   bool
-	speed    float32
-	capped   bool // playing at maxRateUnready until the item is ready and shown
-	layered  bool // an AVPlayerLayer shows the video
-	seekDone *atomic.Bool
-	frame    *image.RGBA
+	mu        sync.Mutex // Close against a Next on the player's goroutine
+	closed    bool
+	last      float64 // the host time of the last picture handed out
+	vod       bool
+	tuned     bool // the buffer suits the length and size, known once the item is ready
+	paused    bool
+	speed     float32
+	capped    bool // playing at maxRateUnready until the item is ready and shown
+	layered   bool // an AVPlayerLayer shows the video
+	audioOnly bool
+	seekDone  *atomic.Bool
+	frame     *image.RGBA
 
 	// Loudness levelling (loudness_darwin.go): the tap on a progressive
 	// stream's audio, or the leveler on the player's volume until it runs.
@@ -194,8 +197,9 @@ func openStreamOptions(ctx context.Context, url string, opts StreamOptions, vod,
 		return nil, err
 	}
 	var l *Live
-	if r := localProxy.routeOf(proxyURL); opts.FastRates && vod && r != nil && r.dash != nil && r.dash.mode == dashModeSplitFMP4 {
-		if l, err = openDASH(proxyURL, r.dash, pixels); err != nil {
+	route := localProxy.routeOf(proxyURL)
+	if opts.FastRates && vod && route != nil && route.dash != nil && route.dash.mode == dashModeSplitFMP4 {
+		if l, err = openDASH(proxyURL, route.dash, pixels); err != nil {
 			VideoDiagf("DASH composition: %v; playing it as HLS", err)
 		}
 	}
@@ -207,10 +211,23 @@ func openStreamOptions(ctx context.Context, url string, opts StreamOptions, vod,
 		return nil, err
 	}
 	l.release = release
+	l.route = route
 	// A DASH composition keeps the levelling it had as HLS: no tap.
 	l.setLoudness(opts, urlExt(proxyURL, "") == ".m3u8")
 	probe.attach(l)
 	return l, nil
+}
+
+// BytesProgress returns total upstream bytes received on this stream's
+// loopback proxy route and the timestamp of the last received chunk (#408).
+func (l *Live) BytesProgress() (int64, time.Time) {
+	if l == nil {
+		return 0, time.Time{}
+	}
+	l.mu.Lock()
+	r := l.route
+	l.mu.Unlock()
+	return r.progress()
 }
 
 // openDASH plays the DASH stream the proxy serves at proxyURL from its two
@@ -336,7 +353,7 @@ func (l *Live) Play() {
 // raise once both hold.
 func (l *Live) setRateLocked() {
 	rate := l.speed
-	l.capped = rate > maxRateUnready && (objc.Send[int](l.item, sel("status")) != 1 || l.out == 0 && !l.layered)
+	l.capped = rate > maxRateUnready && (objc.Send[int](l.item, sel("status")) != 1 || !l.audioOnly && l.out == 0 && !l.layered)
 	if l.capped {
 		rate = maxRateUnready
 	}
@@ -577,7 +594,7 @@ func (l *Live) poll(deadline *time.Time) (ui.VideoFrame, error, bool) {
 			l.setRateLocked()
 		}
 	}
-	if l.capped && status == 1 && (l.out != 0 || l.layered) && !l.paused && l.seekDone == nil {
+	if l.capped && status == 1 && (l.audioOnly || l.out != 0 || l.layered) && !l.paused && l.seekDone == nil {
 		l.setRateLocked()
 	}
 	at := objc.Send[cmTime](l.player, sel("currentTime"))

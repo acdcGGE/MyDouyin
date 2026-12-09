@@ -75,13 +75,13 @@ func TestHGHandoffOpensTheEpisodeInMpv(t *testing.T) {
 	mu.Unlock()
 	builtIn.setPos(65 * time.Second)
 
-	// 设置 → 通用 holds the unified 外部播放器 and its collapsible 4K 超分 / 插帧 presets (#201):
+	// 设置 → 播放与弹幕 holds the unified 外部播放器 and its collapsible 4K 超分 / 插帧 presets (#201):
 	// the first preset (RTX 超分 on Windows, Anime4K elsewhere) fills 启动参数,
 	// which the settings keep.
-	a.openSettings(settingsGeneral)
+	a.openSettings(settingsWatch)
 	tt.Frame()
 	if !tt.HasText("外部播放器") {
-		t.Fatalf("设置 → 通用 has no 外部播放器: %q", tt.Texts())
+		t.Fatalf("设置 → 播放与弹幕 has no 外部播放器: %q", tt.Texts())
 	}
 	if err := tt.Click("外部播放器高级选项（4K 超分 / 插帧）"); err != nil {
 		t.Fatalf("expand external player advanced: %v; %q", err, tt.Texts())
@@ -525,7 +525,7 @@ func TestExtPlayerClearDropsTheProgramPickedByHand(t *testing.T) {
 	a.loadSettings(filepath.Join(t.TempDir(), "settings.json"))
 	a.ext.id, a.ext.path = tvbox.CustomPlayerID, bin // as 选择程序 leaves them
 	tt := newTester(a)
-	a.openSettings(settingsGeneral)
+	a.openSettings(settingsWatch)
 	tt.Frame()
 	shot(t, tt, "ext-custom.png")
 	if !tt.HasText("mpvnet（自选）") || a.saved.ExtPlayerPath != bin {

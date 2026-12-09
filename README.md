@@ -1,36 +1,40 @@
 <div align="center">
 
 <p>
-  <img src="docs/douyin-icon.png" width="80" height="80" alt="MyDouyin 抖音原生桌面客户端图标">
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="docs/hongguo-icon.png" width="80" height="80" alt="MyHongguo 红果短剧桌面模式图标">
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="docs/tiktok-icon.png" width="80" height="80" alt="MyTikTok 桌面模式图标">
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="docs/bilibili-icon.png" width="80" height="80" alt="MyBili 哔哩哔哩桌面模式图标">
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="docs/youtube-icon.png" width="80" height="80" alt="MyYouTube 桌面模式图标">
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="docs/renren-icon.png" width="80" height="80" alt="MyRenren 人人视频桌面模式图标">
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="docs/tvbox-icon.png" width="80" height="80" alt="MyTV 影视（TVBox）桌面模式图标">
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="docs/fanqie-icon.png" width="80" height="80" alt="MyFanqie 番茄小说桌面模式图标">
+  <img src="docs/douyin-icon.png" width="68" height="68" alt="MyDouyin 抖音原生桌面客户端图标">
+  &nbsp;&nbsp;
+  <img src="docs/hongguo-icon.png" width="68" height="68" alt="MyHongguo 红果短剧桌面模式图标">
+  &nbsp;&nbsp;
+  <img src="docs/tiktok-icon.png" width="68" height="68" alt="MyTikTok 桌面模式图标">
+  &nbsp;&nbsp;
+  <img src="docs/bilibili-icon.png" width="68" height="68" alt="MyBili 哔哩哔哩桌面模式图标">
+  &nbsp;&nbsp;
+  <img src="docs/youtube-icon.png" width="68" height="68" alt="MyYouTube 桌面模式图标">
+  &nbsp;&nbsp;
+  <img src="docs/renren-icon.png" width="68" height="68" alt="MyRenren 人人视频桌面模式图标">
+  &nbsp;&nbsp;
+  <img src="docs/tvbox-icon.png" width="68" height="68" alt="MyTV 影视（TVBox）桌面模式图标">
+  &nbsp;&nbsp;
+  <img src="docs/fanqie-icon.png" width="68" height="68" alt="MyFanqie 番茄小说桌面模式图标">
+  &nbsp;&nbsp;
+  <img src="docs/live-icon.png" width="68" height="68" alt="MyLive 四平台聚合直播桌面模式图标">
+  &nbsp;&nbsp;
+  <img src="docs/ximalaya-icon.png" width="68" height="68" alt="MyXimalaya 喜马拉雅有声书与播客桌面模式图标">
 </p>
 
-# MyDouyin · MyHongguo · MyTikTok · MyBili · MyYouTube · MyRenren · MyTV · MyFanqie
+# MyDouyin · MyHongguo · MyTikTok · MyBili · MyYouTube · MyRenren · MyTV · MyFanqie · MyLive · MyXimalaya
 
-**开源原生八合一视频与小说桌面客户端（macOS / Windows）**
+**开源原生十合一视频、直播、小说与有声书桌面客户端（macOS / Windows）**
 
-**MyDouyin** 是基于 Go 与 [MyGo](https://github.com/egoist/mygo) 构建的轻量原生桌面软件，在一个窗口内集成 **抖音（MyDouyin）**、**红果短剧（MyHongguo）**、**TikTok（MyTikTok）**、**哔哩哔哩（MyBili）**、**YouTube（MyYouTube）**、**人人视频（MyRenren）**、**TVBox 影视（MyTV）** 与 **番茄小说（MyFanqie）** 八种模式，原生支持 **macOS 13 Ventura 及以上（Apple Silicon / Intel）** 与 **Windows 10/11（x64）**。无需 Electron、无需安卓模拟器、无需额外安装 FFmpeg、Node/Deno 或 yt-dlp，打开即可通过系统硬件解码观看六大视频平台内容以及你自己添加的 TVBox 订阅、OpenList / WebDAV 网盘与直播源，并免登录直读番茄小说免费章节（支持听书朗读、分栏阅读与自定义声明式书源）。国内平台直连，海外平台走代理，互不干扰。
+**MyDouyin** 是基于 Go 与 [MyGo](https://github.com/egoist/mygo) 构建的轻量原生桌面软件，在一个窗口内集成 **抖音（MyDouyin）**、**红果短剧（MyHongguo）**、**TikTok（MyTikTok）**、**哔哩哔哩（MyBili）**、**YouTube（MyYouTube）**、**人人视频（MyRenren）**、**TVBox 影视（MyTV）**、**番茄小说（MyFanqie）**、**聚合直播（MyLive）** 与 **喜马拉雅（MyXimalaya）** 十种模式，原生支持 **macOS 13 Ventura 及以上（Apple Silicon / Intel）** 与 **Windows 10/11（x64 / ARM64）**。无需 Electron、无需安卓模拟器、无需额外安装 FFmpeg、Node/Deno 或 yt-dlp，打开即可通过系统硬件解码观看主流视频平台内容、四平台多屏同播直播（虎牙 / 斗鱼 / B站 / 抖音）以及你自己添加的 TVBox 订阅与 OpenList / WebDAV 网盘，并免登录直读番茄小说免费章节（支持听书朗读与自定义书源）、收听喜马拉雅有声书与播客（支持跨模式后台续播）。国内平台直连，海外平台走代理，互不干扰。
 
 **简体中文** · [English](README.en.md)
 
-[![最新版本](https://img.shields.io/github/v/release/margbug01/MyDouyin?style=flat-square&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=fe2c55)](https://github.com/margbug01/MyDouyin/releases/latest) ![macOS 13+ Apple Silicon | Intel](https://img.shields.io/badge/macOS%2013%2B-Apple%20Silicon%20%7C%20Intel-111111?style=flat-square&logo=apple&logoColor=white) ![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?style=flat-square) ![Go + MyGo](https://img.shields.io/badge/Go-MyGo%20Native-00add8?style=flat-square&logo=go&logoColor=white) [![Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-2563eb?style=flat-square)](LICENSE)
+[![最新版本](https://img.shields.io/github/v/release/margbug01/MyDouyin?style=flat-square&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=fe2c55)](https://github.com/margbug01/MyDouyin/releases/latest) ![macOS 13+ Apple Silicon | Intel](https://img.shields.io/badge/macOS%2013%2B-Apple%20Silicon%20%7C%20Intel-111111?style=flat-square&logo=apple&logoColor=white) ![Windows 10/11 x64 | ARM64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64%20%7C%20ARM64-0078d4?style=flat-square) ![Go + MyGo](https://img.shields.io/badge/Go-MyGo%20Native-00add8?style=flat-square&logo=go&logoColor=white) [![Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-2563eb?style=flat-square)](LICENSE)
 
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/mydouyin)
 
-**[下载最新版](https://github.com/margbug01/MyDouyin/releases/latest)** · [产品定义](#mydouyin-八模式桌面客户端是什么) · [对比传统方案](#为什么用-mydouyin-替代网页版electron-客户端或安卓模拟器) · [抖音](#抖音模式mydouyin引力场原生播放直播与评论) · [红果短剧](#红果短剧模式myhongguo电脑端免登录看免费短剧与漫剧) · [TikTok](#tiktok-模式mytiktokfor-you多语言字幕翻译直播与海外代理) · [哔哩哔哩](#哔哩哔哩模式mybili视频番剧分段弹幕直播与扫码登录) · [YouTube](#youtube-模式myyoutube纯-go-sabr-播放中英双语字幕与一键授权) · [人人视频](#人人视频模式myrenren美剧韩剧电影弹幕与原生续播) · [TVBox 影视](#影视模式mytvtvbox-订阅网盘直播与投屏) · [番茄小说](#番茄小说模式myfanqie免登录读免费章节听书分栏与自定义书源) · [性能实测](#实测性能与资源占用数据) · [安装指南](#如何在-macos-与-windows-上安装与更新) · [路线图](ROADMAP.md) · [常见问题](#常见问题faq)
+**[下载最新版](https://github.com/margbug01/MyDouyin/releases/latest)** · [产品定义](#mydouyin-十模式桌面客户端是什么) · [对比传统方案](#为什么用-mydouyin-替代网页版electron-客户端或安卓模拟器) · [抖音](#抖音模式mydouyin引力场原生播放直播与评论) · [红果短剧](#红果短剧模式myhongguo电脑端免登录看免费短剧与漫剧) · [TikTok](#tiktok-模式mytiktokfor-you多语言字幕翻译直播与海外代理) · [哔哩哔哩](#哔哩哔哩模式mybili视频番剧分段弹幕直播与扫码登录) · [YouTube](#youtube-模式myyoutube纯-go-sabr-播放中英双语字幕与一键授权) · [人人视频](#人人视频模式myrenren美剧韩剧电影弹幕与原生续播) · [TVBox 影视](#影视模式mytvtvbox-订阅网盘直播与投屏) · [番茄小说](#番茄小说模式myfanqie免登录读免费章节听书分栏与自定义书源) · [聚合直播](#聚合直播模式mylive四平台多屏同播实时弹幕与小窗轮切) · [喜马拉雅](#喜马拉雅模式myximalaya有声书播客后台常驻续播与收听时长解锁) · [性能实测](#实测性能与资源占用数据) · [安装指南](#如何在-macos-与-windows-上安装与更新) · [路线图](ROADMAP.md) · [常见问题](#常见问题faq)
 
 <br>
 
@@ -39,49 +43,49 @@
 </div>
 
 > [!IMPORTANT]
-> MyDouyin 是个人开源项目，与抖音（Douyin）、红果短剧（Hongguo）、番茄小说（Fanqie Novel）、TikTok、字节跳动、哔哩哔哩（bilibili）、YouTube / Google 及人人视频没有任何官方关联。应用所有数据仅在本地运行和存储，不收集任何遥测或统计信息。请仅使用个人账号合理浏览，并遵守对应平台的服务条款。
+> MyDouyin 是个人开源项目，与抖音（Douyin）、红果短剧（Hongguo）、番茄小说（Fanqie Novel）、TikTok、字节跳动、哔哩哔哩（bilibili）、YouTube / Google、人人视频、虎牙直播、斗鱼直播及喜马拉雅（Ximalaya）没有任何官方关联。应用所有数据仅在本地运行和存储，不收集任何遥测或统计信息。请仅使用个人账号合理浏览，并遵守对应平台的服务条款。
 >
 > MyTV 模式不内置、不提供、也不推荐任何片源。影片、网盘与直播内容全部来自你自己添加的订阅和服务器，请自行确认其合法性。
 >
 > MyFanqie 模式仅直读免费章节，付费章节、付费故事与付费出版物保持锁定，不绕过任何付费鉴权。自定义书源与可选外部 HTTP Sidecar 均由用户自行提供，请自行确认其合法性。
 
-## MyDouyin 八模式桌面客户端是什么
+## MyDouyin 十模式桌面客户端是什么
 
-**MyDouyin** 是一款运行在 macOS 13 Ventura 及以上（Apple Silicon / Intel）与 Windows 10/11（x64）上的开源原生桌面客户端，把 **抖音**、**红果短剧**、**TikTok**、**哔哩哔哩**、**YouTube**、**人人视频**、**TVBox 影视** 与 **番茄小说** 收拢进同一个轻量化窗口。界面由 Go 与原生图形框架 [MyGo](https://github.com/egoist/mygo) 直接绘制，视频统一走系统原生硬件解码管线，小说提供原生排版阅读与听书朗读，不常驻 Chromium / Electron，也不需要安卓模拟器或外部脚本工具链。
+**MyDouyin** 是一款运行在 macOS 13 Ventura 及以上（Apple Silicon / Intel）与 Windows 10/11（x64 / ARM64）上的开源原生桌面客户端，把 **抖音**、**红果短剧**、**TikTok**、**哔哩哔哩**、**YouTube**、**人人视频**、**TVBox 影视**、**番茄小说**、**聚合直播（虎牙 / 斗鱼 / B站 / 抖音）** 与 **喜马拉雅** 收拢进同一个轻量化窗口。界面由 Go 与原生图形框架 [MyGo](https://github.com/egoist/mygo) 直接绘制，视频统一走系统原生硬件解码管线，小说提供原生排版阅读与听书朗读，有声书与播客支持跨模式常驻音频播放，不常驻 Chromium / Electron，也不需要安卓模拟器或外部脚本工具链。
 
 | 属性 | 说明 |
 | --- | --- |
-| **八模式一体** | `MyDouyin`（`⌘1`）、`MyHongguo`（`⌘2`）、`MyTikTok`（`⌘3`）、`MyBili`（`⌘4`）、`MyYouTube`（`⌘5`）、`MyRenren`（`⌘6`）、`MyTV`（`⌘7`）、`MyFanqie`（`⌘8`），单窗秒切且状态互不干扰 |
-| **支持系统** | macOS 13 及以上（Apple Silicon / arm64 与 Intel / x86_64）、Windows 10 / 11（x64）；MyFanqie 仅提供桌面端（不含 Android TV 版） |
-| **视频解码与流媒体** | 7 种视频模式：macOS 原生 AVFoundation（零写盘硬解）；Windows 原生 Media Foundation + D3D11 GPU 纹理（无需 FFmpeg）；内置红果流式 CENC 解密、B 站 DASH→HLS 本地桥接、YouTube 纯 Go SABR 自适应流解析（无需 Node/Deno/yt-dlp）、人人视频阿里云 CDN 优先自动容灾，以及 MyTV 的 MKV / TS 纯 Go 转封装与 m3u8 插播广告过滤 |
-| **字幕与弹幕** | TikTok WebVTT 多语言字幕自动译中、YouTube 中英双语字幕与章节跳转、B 站长视频分段弹幕与 AI 字幕、抖音/红果实时弹幕，人人视频全部/精选弹幕列表与时间点跳转，以及 MyTV 网盘同名 SRT / ASS 字幕与在线字幕搜索 |
-| **小说阅读与听书** | MyFanqie 免登录直读番茄免费章节（付费内容保持锁定），提供 5 种纸张主题、滚动/翻页双模式、分栏伴读、红果短剧联动、WOFF/TTF 回退字体、离线缓存与 TXT 导出、声明式 JSON 自定义书源，以及系统离线语音 / OpenAI 兼容 `/v1/audio/speech` 听书朗读 |
-| **网络代理隔离** | 海外网络代理由 TikTok、YouTube 与 MyTV 共用（TikTok 与 YouTube 留空时自动跟随系统代理，也可手动填 `http://` / `socks5://`）；MyTV 的视频流先直连、连不上才走代理，局域网与 Tailscale 地址始终直连；抖音、红果短剧、B 站、人人视频与番茄小说保持直连，不受海外代理设置影响 |
-| **账号与隐私** | 红果与 MyTV 无需账号；番茄小说免登录可直读免费章节（可选网页账号登录，凭证存于系统钥匙串）；抖音、B 站、YouTube 与人人视频支持免登录看公开内容，各端登录会话分别存本机且互相独立；支持跨平台全局观看与阅读历史，以及签名增量热更新（Delta Update） |
+| **十模式一体** | `MyDouyin`（`⌘1`）、`MyHongguo`（`⌘2`）、`MyTikTok`（`⌘3`）、`MyBili`（`⌘4`）、`MyYouTube`（`⌘5`）、`MyRenren`（`⌘6`）、`MyTV`（`⌘7`）、`MyFanqie`（`⌘8`）、`MyLive`（`⌘9`）、`MyXimalaya`（`⌘⇧0`），单窗秒切且状态互不干扰 |
+| **支持系统** | macOS 13 及以上（Apple Silicon / arm64 与 Intel / x86_64）、Windows 10 / 11（x64 与 ARM64）；Android TV 版同步涵盖视频、聚合直播、番茄小说与喜马拉雅 |
+| **视频解码与多屏直播** | 8 种视频/直播模式：macOS 原生 AVFoundation（零写盘硬解）；Windows 原生 Media Foundation + D3D11 GPU 纹理（无需 FFmpeg）；内置红果流式 CENC 解密、B 站 DASH→HLS 本地桥接、YouTube 纯 Go SABR 自适应流解析（无需 Node/Deno/yt-dlp）、人人视频阿里云 CDN 优先自动容灾、MyTV 的 MKV / TS 纯 Go 转封装与 m3u8 插播广告过滤，以及 MyLive 虎牙/斗鱼/B站/抖音四平台 `1x1 / 1x2 / 2x1 / 1+2 / 2x2` 多屏硬解同看 |
+| **字幕与弹幕** | TikTok WebVTT 多语言字幕自动译中、YouTube 中英双语字幕与章节跳转、B 站长视频分段弹幕与 AI 字幕、抖音/红果实时弹幕，人人视频全部/精选弹幕列表与时间点跳转、MyTV 网盘同名 SRT / ASS 与 MKV 内嵌字幕，以及 MyLive 四平台 WebSocket 实时直播弹幕与互动面板 |
+| **小说阅读与有声播客** | MyFanqie 免登录直读番茄免费章节（付费内容保持锁定），提供 5 种纸张主题、滚动/翻页/自动阅读、分栏伴读、离线缓存与 TXT 导出、声明式自定义书源及 TTS 听书；MyXimalaya 提供喜马拉雅推荐/分类/榜单/订阅、0.75x–3.0x 倍速、文稿抽屉、定时关闭、切去读小说时后台常驻续播，以及已登录账号的极速版免费收听时长兑换与诚实计量 |
+| **网络代理隔离** | 海外网络代理由 TikTok、YouTube 与 MyTV 共用（TikTok 与 YouTube 留空时自动跟随系统代理，也可手动填 `http://` / `socks5://`）；MyTV 的视频流先直连、连不上才走代理，局域网与 Tailscale 地址始终直连；抖音、红果短剧、B 站、人人视频、番茄小说、聚合直播与喜马拉雅保持直连，不受海外代理设置影响 |
+| **账号与隐私** | 红果与 MyTV 无需账号；番茄小说、聚合直播与喜马拉雅免登录可直接浏览与收看/收听公开内容（可选登录凭证均存于本机或系统钥匙串）；抖音、B 站、YouTube 与人人视频支持免登录看公开内容，各端登录会话分别存本机且互相独立；支持跨平台全局观看/阅读/收听历史，以及签名增量热更新（Delta Update） |
 
 ## 为什么用 MyDouyin 替代网页版、Electron 客户端或安卓模拟器
 
-在桌面端同时追国内外多个视频平台或读网文，常见痛点是浏览器多标签内存持续飙升、套壳客户端后台进程臃肿、红果短剧与番茄小说缺少完整原生电脑版被迫装安卓模拟器，以及国内外平台来回切代理互相打架。MyDouyin 用一套统一原生客户端把这些场景一次打通。
+在桌面端同时追国内外多个视频平台、多开直播间、读网文或听有声书，常见痛点是浏览器多标签内存持续飙升、套壳客户端后台进程臃肿、红果短剧与番茄小说缺少完整原生电脑版被迫装安卓模拟器，以及国内外平台来回切代理互相打架。MyDouyin 用一套统一原生客户端把这些场景一次打通。
 
-| 对比维度 | MyDouyin 八模式原生桌面端 | 浏览器网页版 | Electron 客户端 / 安卓模拟器 |
+| 对比维度 | MyDouyin 十模式原生桌面端 | 浏览器网页版 | Electron 客户端 / 安卓模拟器 |
 | --- | --- | --- | --- |
-| **多平台覆盖** | 单窗口集成抖音、红果短剧、TikTok、B 站、YouTube、人人视频、TVBox 订阅与番茄小说（含自定义书源），快捷键一键切换，支持全来源搜索、全局历史与分栏边看边读 | 需常开多组标签页；红果短剧缺少完整桌面网页端；TVBox 订阅没有网页版 | 通常只覆盖单一平台，看红果、TVBox 或刷 App 端小说常需开整套安卓虚拟机 |
+| **多平台覆盖** | 单窗口集成抖音、红果短剧、TikTok、B 站、YouTube、人人视频、TVBox 订阅、番茄小说、四平台聚合直播与喜马拉雅，快捷键一键切换，支持全来源搜索、全局历史、多屏同看直播与边读小说边听有声书 | 需常开多组标签页；红果短剧缺少完整桌面网页端；TVBox 订阅与跨平台四宫格直播没有原生网页版 | 通常只覆盖单一平台，看红果、TVBox 或刷 App 端小说与有声书常需开整套安卓虚拟机 |
 | **打开首屏体验** | 抖音与红果默认进入「引力场」画布，配合本地快照秒开；未进入的模式懒加载零请求 | 打开即自动播放推荐流，后台多标签持续消耗资源 | 启动慢，后台常驻多个高内存进程 |
 | **视频解码与依赖** | macOS 走 AVFoundation 零写盘硬解，Windows 走 Media Foundation；无需 FFmpeg / yt-dlp / Node | 浏览器持续写入媒体缓存，多开标签内存上涨 | 虚拟化或 Chromium 包装开销高，风扇与硬盘写入明显 |
-| **国内外网络隔离** | TikTok、YouTube 与 MyTV 共用海外代理（自动识别系统代理或手动配置），MyTV 视频流先直连再回退代理，抖音、红果、B 站、人人视频与番茄小说默认直连 | 依赖浏览器全局代理或第三方分流插件 | 往往全局走同一代理，国内与海外平台容易互相影响 |
+| **国内外网络隔离** | TikTok、YouTube 与 MyTV 共用海外代理（自动识别系统代理或手动配置），MyTV 视频流先直连再回退代理，国内七种模式默认直连 | 依赖浏览器全局代理或第三方分流插件 | 往往全局走同一代理，国内与海外平台容易互相影响 |
 | **内存占用** | macOS 1080p 原生解码约 **65 MB**；抖音/YouTube 按需轻量签名页闲置后自动销毁 | 长时间看视频易涨至数百 MB 至数 GB | 常驻内存普遍在 500 MB 至 2 GB 以上 |
 | **桌面更新体验** | 应用内签名增量更新，顶部胶囊一键重启升级 | 无独立桌面更新 | 多需重新下载完整安装包 |
 
-## 如何在八种模式之间一键切换
+## 如何在十种模式之间一键切换
 
-点击窗口左上角的品牌切换胶囊，或按下 `⌘1` 至 `⌘8`（Windows 为 `Ctrl+1` 至 `Ctrl+8`），即可在 **MyDouyin**、**MyHongguo**、**MyTikTok**、**MyBili**、**MyYouTube**、**MyRenren**、**MyTV** 与 **MyFanqie** 之间自由切换。
+点击窗口左上角的品牌切换胶囊，或按下 `⌘1` 至 `⌘9` 与 `⌘⇧0`（Windows 为 `Ctrl+1` 至 `Ctrl+9` 与 `Ctrl+Shift+0`），即可在 **MyDouyin**、**MyHongguo**、**MyTikTok**、**MyBili**、**MyYouTube**、**MyRenren**、**MyTV**、**MyFanqie**、**MyLive** 与 **MyXimalaya** 之间自由切换。
 
-- 八种模式共用「极净瓷白」浅色主题与「纯黑黑洞」深色主题，各自保留独立品牌图标、强调色与顶栏标题，macOS 与 Windows 顶栏品牌位置统一对齐。
-- 跨平台**历史**（`hub.json`，可在各视频模式左侧悬浮栏顶部打开）统一汇总八种模式的本地观看与阅读记录，支持一键切回对应模式续播或续读；任意模式搜索下拉均共享「最近搜索」（支持单条删除或清空）与「在所有来源中搜索」。
-- 顶栏右上角提供全局**窗口置顶**图钉按钮（八种模式通用），开启后以当前模式强调色高亮；置顶仅在当前会话生效，网页全屏下也可按 `⌘⇧T`（macOS） / `Ctrl+Shift+T`（Windows/Linux）随时切换。
+- 十种模式共用「极净瓷白」浅色主题与「纯黑黑洞」深色主题，各自保留统一冷银瓷白家族图标、专属强调色与顶栏标题，macOS 与 Windows 顶栏品牌位置统一对齐。
+- 跨平台**历史**（`hub.json`，可在左侧悬浮栏顶部打开）统一汇总十种模式的本地观看、阅读与收听记录，支持一键切回对应模式续播或续读；任意模式搜索下拉均共享「最近搜索」（支持单条删除或清空）与「在所有来源中搜索」。
+- 顶栏右上角提供全局**窗口置顶**图钉按钮（十种模式通用），开启后以当前模式强调色高亮；置顶仅在当前会话生效，网页全屏下也可按 `⌘⇧T`（macOS） / `Ctrl+Shift+T`（Windows/Linux）随时切换。
 - 网页全屏时支持缩窄窗口：当窗口收窄到不足以并排显示侧栏时，评论、选集与相关推荐自动转为右侧浮层不挤压画面；抖音、红果与 B 站均提供「贴合视频 / 去黑边」按钮一键贴合视频比例。
-- 切换模式时自动保存观看或阅读进度，释放退出模式的视频播放器或停止 MyFanqie 听书朗读，避免后台音频残留或双播放器占内存；各模式的账号会话与页面栈各自独立保留。
-- 红果、TikTok、B 站、YouTube、人人视频、MyTV 与番茄小说服务均采用懒初始化策略，仅在首次切入对应模式时才初始化，日常只用单一模式不会触发其他平台的网络请求（也不会在冷启动时被动访问系统钥匙串）。
+- 切换模式时自动保存观看、阅读或收听进度：视频模式切换会释放退出模式的播放器；**MyXimalaya** 支持跨模式常驻音频栏（切到 **MyFanqie** 看小说或浏览其他模式未播视频页时，有声书继续在窗口底部迷你播控条后台播放，一旦其他模式开始播放有声视频或 TTS 听书则自动礼貌暂停）。
+- 各平台服务均采用懒初始化策略，仅在首次切入对应模式时才初始化，日常只用单一模式不会触发其他平台的网络请求（也不会在冷启动时被动访问系统钥匙串）。
 
 ## 抖音模式（MyDouyin）：引力场、原生播放、直播与评论
 
@@ -206,7 +210,7 @@ MyTV 自己不带影片。第一次进入时，在「片源管理」里添加订
 
 ## 番茄小说模式（MyFanqie）：免登录读免费章节、听书、分栏与自定义书源
 
-MyFanqie 是品牌切换菜单中的第八个模式（`⌘8` / `Ctrl+8` 进入），面向 **macOS 13+（Apple Silicon / Intel）** 与 **Windows 10/11（x64）** 桌面端（不含 Android TV 版）。左侧悬浮导航轨提供 **书架、书城、榜单、历史** 四个入口，阅读记录与搜索同时接入全局跨模式历史与全来源搜索。
+MyFanqie 是品牌切换菜单中的第八个模式（`⌘8` / `Ctrl+8` 进入），面向 **macOS 13+（Apple Silicon / Intel）** 与 **Windows 10/11（x64 / ARM64）** 桌面端；Android TV 版提供推荐、书架、最近在读、排行与全屏阅读器（遥控器左右键翻页，翻到章末自动进下一章，记住读到哪一段）。左侧悬浮导航轨提供 **书架、书城、榜单、历史** 四个入口，阅读记录与搜索同时接入全局跨模式历史与全来源搜索。
 
 MyFanqie 仅直读免费章节；付费章节、付费故事与付费出版物保持锁定，不绕过任何付费鉴权。自定义书源与可选外部 HTTP Sidecar 均由用户自行配置。
 
@@ -219,6 +223,28 @@ MyFanqie 仅直读免费章节；付费章节、付费故事与付费出版物�
 | **账号、备份与 WebDAV 同步** | 可选番茄网页账号登录（凭证仅存于系统钥匙串），用于回退读取、查看本人已购 / SVIP 内容，以及**仅限内置 `fanqie` 书源**的云端书架同步（本地自定义书源书籍保持严格隔离、不上传云端）。支持书架与书签的 JSON 导出 / 导入（合并恢复），以及随「设置 → WebDAV 备份」同步可选的书架 / 书签与自定义书源备份文件。 |
 | **外部 Sidecar 与自定义书源** | 支持对接用户自备的外部 HTTP Sidecar（Bearer Token 存于系统钥匙串）；支持无 JS 的声明式 JSON / 正则自定义书源，可通过本地文件、粘贴文本或带 SSRF 防护的 URL 导入（不执行脚本，明确拒绝 / 不支持 Legado 含 JS 书源）。 |
 | **离线缓存、TXT 导出与快捷键** | 内置有上限的本地 LRU 磁盘缓存（默认 `100 MiB`，可调或设为 `0` 关闭）；支持可选的限速整本章节缓存（「缓存全部」，自动跳过已缓存与锁定章节）与 UTF-8 TXT 导出（「导出 TXT」，仅导出本地已缓存的可读章节）；阅读器快捷键可在「设置 → 快捷键」中独立自定义。 |
+
+## 聚合直播模式（MyLive）：四平台多屏同播、实时弹幕与小窗轮切
+
+MyLive 是品牌切换菜单中的第九个模式（`⌘9` / `Ctrl+9` 进入），将 **虎牙直播**、**斗鱼直播**、**哔哩哔哩直播** 与 **抖音直播** 聚合进同一个原生硬件解码工作台，无需打开四个网页标签页即可单屏专注或四宫格同看赛事与主播。
+
+| 功能模块 | 具体能力 |
+| --- | --- |
+| **五种多宫格布局与互换** | 顶栏一键切换 `1x1`（单屏专注）、`1x2`（左右双屏）、`2x1`（上下双屏）、`1+2`（主副三屏）与 `2x2`（四宫格同看）布局；双击任一画面快速放大或进网页全屏，支持任一副格「与 #1 主画面互换」而不重新缓冲，以及直接拖入右侧分屏副栏。 |
+| **四平台聚合搜索与关注分组** | 左侧栏统一管理虎牙、斗鱼、B 站与抖音主播订阅，后台每 90 秒轮询开播状态并置顶在线直播间；支持自定义分组（如赛事、主机、户外），以及四平台并发搜索或直接输入房间号/直播间链接开播。 |
+| **单格独立播控、300% 音量与弹幕** | 每个画面配有独立悬浮渐变底栏（静止 2.5 秒自动隐藏），支持线路/画质切换、适应/铺满、单格弹幕开关与字号透明度调节、单格独立静音与 `0%–300%` 音量增益（滚轮直调，`100%` 一键复位），以及右侧实时 WebSocket 弹幕互动抽屉。 |
+| **小窗轮切与四端账号登录** | 支持独立悬浮小窗播放（滚轮或 `↑`/`↓` 直接在当前在播的多个直播格之间轮切）；公开直播免登录即可观看，需要最高原画或发弹幕时支持虎牙原生扫码、斗鱼扫码/Cookie 与复用 B 站/抖音本机会话。 |
+
+## 喜马拉雅模式（MyXimalaya）：有声书、播客、后台常驻续播与收听时长解锁
+
+MyXimalaya 是品牌切换菜单中的第十个模式（`⌘⇧0` / `Ctrl+Shift+0` 进入），用纯 Go 客户端与原生音频管线在桌面端与 Android TV 端收听喜马拉雅有声小说、相声评书、历史人文、儿童故事与播客节目，左侧悬浮导航轨提供跨平台**历史**以及 **推荐、分类、榜单、订阅** 四个入口。
+
+| 功能模块 | 具体能力 |
+| --- | --- |
+| **推荐、分类、榜单与跨源搜索** | 覆盖个性化/精选推荐、全部分类多维筛选（综合 / 最新 / 最热排序）、热门有声榜单，以及专辑与声音双标签搜索；搜索历史与收听记录同步接入顶部「在所有来源中搜索」与跨平台全局历史（`hub.json`）。 |
+| **专辑详情、文稿与选集播放** | 展示专辑评分、播放量、主播信息、简介与每页 200 集的分页选集列表（支持正序/倒序切换与续播定位），单集支持展开查看声音文稿（Manuscript）抽屉。 |
+| **常驻底栏、倍速与跨模式后台续播** | 底部常驻 76 px 音频播控栏（并接入系统媒体中心 `NowPlaying`），支持 `0.75x–3.0x` 七档不变调倍速、定时关闭（15 / 30 / 60 分钟或播完本集）、音量与响度均衡；切去 **MyFanqie** 看小说或浏览其他模式未播视频页时，**自动在窗口底部保留迷你音频条继续后台播放**，直至其他模式启动有声视频或 TTS 时自动暂停让路。 |
+| **扫码登录、云订阅与免费时长兑换** | 免费公开专辑免登录即可收听并保存在本机订阅与历史；应用内支持喜马拉雅 App 扫码或 Cookie 登录（凭证安全持久化），登录后同步云端订阅专辑，并支持以极速版免费福利收听时长兑换 VIP / 付费章节播放授权（桌面端与 TV 端均按真实收听时长诚实计量核销，绝不伪造零扣费）。 |
 
 ## 实测性能与资源占用数据
 
@@ -244,9 +270,15 @@ xattr -dr com.apple.quarantine /Applications/MyDouyin.app
 
 4. 后续有新版本发布时，应用自动检查 Cloudflare R2 更新源，窗口右上角出现更新胶囊后点击即可查看更新日志、下载签名增量包并自动重启完成升级。
 
-### Windows 10 / 11（x64）安装步骤
+### Windows 10 / 11（x64 / ARM64）安装步骤
 
-1. 直接下载安装程序 `mydouyin-setup-<版本>-amd64.exe` 或免安装压缩包 `mydouyin-<版本>-windows-amd64.tar.gz`（Cloudflare 加速源 `https://dl.imclawd.tech/mydouyin/`，或前往 [GitHub Releases](https://github.com/margbug01/MyDouyin/releases/latest)）。
+1. 直接下载对应架构的安装程序或免安装压缩包（Cloudflare 加速源 `https://dl.imclawd.tech/mydouyin/`，或前往 [GitHub Releases](https://github.com/margbug01/MyDouyin/releases/latest)）：
+   - **x64（Intel / AMD 处理器）**：`mydouyin-setup-<版本>-amd64.exe` 或 `mydouyin-<版本>-windows-amd64.tar.gz`
+   - **ARM64（骁龙等 ARM 处理器）**：`mydouyin-setup-<版本>-arm64.exe` 或 `mydouyin-<版本>-windows-arm64.tar.gz`
+   - 也可以在 PowerShell 中一行安装（脚本会自动识别 x64 / ARM64 架构）：
+     ```powershell
+     irm https://dl.imclawd.tech/mydouyin/install.ps1 | iex
+     ```
 2. 直接运行即可播放各模式视频并显示 HEIC 封面，**无需安装 FFmpeg、yt-dlp 或微软商店 HEIF 扩展**。红果短剧只提供 HEVC(H.265) 视频，没装 HEVC 解码器的电脑在播放时点「一键安装」即可装上微软官方免费的 HEVC 视频扩展。若使用 Windows N / KN 精简版，请先在「设置 › 应用 › 可选功能」中安装 Media Feature Pack。
 3. 首次运行若触发 Windows SmartScreen 拦截，点击「更多信息 › 仍要运行」；如需校验文件完整性，可比对附带的 `SHA256SUMS`。
 
@@ -261,9 +293,9 @@ curl -fsSL https://dl.imclawd.tech/mydouyin/install.sh | sh
 2. 需要系统装好 GTK3、WebKitGTK 4.1 和 GStreamer 插件（各发行版的安装命令见下文「Linux（社区实验性适配）从源码编译与运行」）。视频走 GStreamer，有 VA-API / NVDEC 硬解时自动启用；只支持 H.264 硬解的老显卡可以用 `MYDOUYIN_PREFER_H264=1` 启动。
 3. 目前只在 CachyOS + Wayland + AMD 780M 上实测过，其他发行版遇到问题欢迎提 issue。
 
-### Android TV（实验性，仅含视频模式）安装步骤
+### Android TV（实验性）安装步骤
 
-> Android TV 版仅包含 7 种视频模式，不含桌面端的 MyFanqie 番茄小说阅读器。
+> Android TV 版包含 8 种视频模式与番茄小说阅读器，读书的进度存在电视本机，不和电脑同步。
 
 1. 从 Cloudflare 加速源或 [GitHub Releases](https://github.com/margbug01/MyDouyin/releases/latest) 下载 APK：不确定就装 `mydouyin-tv-<版本>-universal.apk`（体积大一些，ARM 的电视和盒子都能装）；确定电视跑的是 64 位系统可以装更小的 `arm64-v8a`，32 位系统装 `armeabi-v7a`（不少电视芯片是 64 位、系统却是 32 位，装错会提示无法安装）。x86 的盒子暂不支持。
    - **Android 5.1（API 22）的老电视**装 `mydouyin-tv-api22-<版本>-<架构>.apk`（同样分 `arm64-v8a`、`armeabi-v7a`、`universal`）。它是独立的应用（包名 `dev.margbug.mydouyin.tv.legacy`），可以和正式版同时装。系统自带的 WebView 太老，网页登录和 YouTube 可能用不了，请用扫码或「桌面伴侣」登录。
@@ -288,6 +320,9 @@ curl -fsSL https://dl.imclawd.tech/mydouyin/install.sh | sh
 | 切换到人人视频模式（MyRenren） | `⌘6`（macOS） / `Ctrl+6`（Windows） |
 | 切换到影视模式（MyTV） | `⌘7`（macOS） / `Ctrl+7`（Windows） |
 | 切换到番茄小说模式（MyFanqie） | `⌘8`（macOS） / `Ctrl+8`（Windows） |
+| 切换到聚合直播模式（MyLive） | `⌘9`（macOS） / `Ctrl+9`（Windows） |
+| 切换到喜马拉雅模式（MyXimalaya） | `⌘⇧0`（macOS） / `Ctrl+Shift+0`（Windows） |
+| 按顺序循环切换模式 | `M` |
 | MyFanqie 阅读器快捷键（翻章、翻页、目录、书签、听书、查找） | 可在「设置 → 快捷键」自定义 |
 | 切换窗口置顶（支持网页全屏） | `⌘⇧T`（macOS） / `Ctrl+Shift+T`（Windows/Linux） |
 | 播放 / 暂停当前视频或短剧 | `Space`（空格） |
@@ -311,9 +346,9 @@ go run .
 go test ./...
 ```
 
-- **macOS 构建跨平台发布包（默认同时输出 `darwin/arm64`、`darwin/amd64` 与 `windows/amd64`）**：运行 `./scripts/build-release.sh`。脚本从干净 Git 快照构建，`build.noindex/release-*` 默认仅保留最新 1 份，上传后可执行 `./scripts/build-release.sh --prune-only --keep 0` 释放磁盘空间。
+- **macOS 构建跨平台发布包（默认同时输出 `darwin/arm64`、`darwin/amd64`、`windows/amd64`、`windows/arm64` 与 `linux/amd64`）**：运行 `./scripts/build-release.sh`。脚本从干净 Git 快照构建，`build.noindex/release-*` 默认仅保留最新 1 份，上传后可执行 `./scripts/build-release.sh --prune-only --keep 0` 释放磁盘空间。
 - **一键双发到 Cloudflare R2 更新源与 GitHub Releases**：运行 `./scripts/publish-release.sh`（复用本机 `wrangler` 与 `gh`，自动先传大文件再传 `no-cache` 清单；如需只发 R2 可加 `--r2-only`）。
-- **Windows 本地构建（PowerShell 7）**：运行 `./scripts/build-windows.ps1`，默认同样自动清理旧产物并仅保留最新 1 份。
+- **Windows 本地构建（PowerShell 7）**：运行 `./scripts/build-windows.ps1`（默认按本机架构自动选择 `amd64` 或 `arm64`，也可传 `-Arch amd64`、`-Arch arm64` 或 `-Arch all`），同样自动清理旧产物并仅保留最新 1 份。
 
 ### Linux（社区实验性适配）从源码编译与运行
 
@@ -349,7 +384,7 @@ MYDOUYIN_PREFER_H264=1 ./mydouyin-linux
 
 ### 红果短剧有电脑版吗？如何在 Mac 和 Windows 上不用安卓模拟器看红果短剧？
 
-MyDouyin 内置了完整的 **MyHongguo 红果短剧模式**，原生运行在 macOS（Apple Silicon / Intel）和 Windows 10/11（x64）上，不需要安装安卓模拟器或手机投屏。打开软件后点击左上角品牌胶囊或按 `⌘2` / `Ctrl+2` 即可进入红果短剧模式，支持双星引力场、发现、榜单、分类、上新、搜索、剧集详情、弹幕、评论与断点续播。
+MyDouyin 内置了完整的 **MyHongguo 红果短剧模式**，原生运行在 macOS（Apple Silicon / Intel）和 Windows 10/11（x64 / ARM64）上，不需要安装安卓模拟器或手机投屏。打开软件后点击左上角品牌胶囊或按 `⌘2` / `Ctrl+2` 即可进入红果短剧模式，支持双星引力场、发现、榜单、分类、上新、搜索、剧集详情、弹幕、评论与断点续播。
 
 ### 如何让所有视频默认以 2 倍速播放？
 
@@ -424,9 +459,9 @@ MyTV 不自带任何片源。进入 MyTV 后打开「片源管理」，添加 TV
 
 MyDouyin 尚未进行 Apple 官方公证，macOS Gatekeeper 会默认拦截首次运行。将应用拖入 `/Applications` 后，前往「系统设置 › 隐私与安全性」点击「仍要打开」，或在终端运行 `xattr -dr com.apple.quarantine /Applications/MyDouyin.app` 即可启动。
 
-### 八种模式的登录凭证、追剧与阅读记录和个人设置保存在哪里？
+### 十种模式的登录凭证、追剧与阅读/收听记录和个人设置保存在哪里？
 
-所有个人数据只保存在本机标准应用配置目录中（macOS 位于 `~/Library/Application Support/Douyin`、`~/Library/Application Support/TikTok` 与 `~/Library/Application Support/mydouyin`，Windows 位于 `%APPDATA%` 对应目录）。其中 B 站登录会话存于 `bilibili-session.json`，YouTube OAuth 会话存于 `youtube-session.json`，人人视频会话存于 `renren-session.json`（`0600` 权限），跨平台历史存于 `hub.json`。MyTV 的片源、收藏与观看记录存于 `Douyin/tvbox/` 目录下的 `tvbox-state.json`、`tvbox-favorites.json` 与 `tvbox-history.json`，安卓源引擎默认装在 `Douyin/tvbox/engine`。MyFanqie 的本地书架、阅读进度与书签存于 `Douyin/fanqie/fanqie-shelf.json`，自定义书源存于 `Douyin/fanqie/fanqie-sources.json`（`0600` 权限），章节 / 目录 / 字体缓存与听书音频缓存分别位于 `Douyin/fanqie/cache/`（默认 100 MiB）与 `Douyin/fanqie/tts-cache/`（默认 200 MiB）；可选网页账号凭证、Sidecar Token 与 OpenAI 兼容 TTS API Key 均存于系统钥匙串，不写入 `settings.json`。覆盖安装或应用内热更新均会保留登录态、偏好设置与追剧 / 阅读进度。
+所有个人数据只保存在本机标准应用配置目录中（macOS 位于 `~/Library/Application Support/Douyin`、`~/Library/Application Support/TikTok` 与 `~/Library/Application Support/mydouyin`，Windows 位于 `%APPDATA%` 对应目录）。其中 B 站登录会话存于 `bilibili-session.json`，YouTube OAuth 会话存于 `youtube-session.json`，人人视频会话存于 `renren-session.json`（`0600` 权限），聚合直播订阅与虎牙/斗鱼会话存于 `live-follows.json`、`huya-cookies.json` 与 `douyu-cookies.json`，喜马拉雅本地订阅、收听历史与会话存于 `Douyin/ximalaya/`，跨平台历史存于 `hub.json`。MyTV 的片源、收藏与观看记录存于 `Douyin/tvbox/` 目录下的 `tvbox-state.json`、`tvbox-favorites.json` 与 `tvbox-history.json`，安卓源引擎默认装在 `Douyin/tvbox/engine`。MyFanqie 的本地书架、阅读进度与书签存于 `Douyin/fanqie/fanqie-shelf.json`，自定义书源存于 `Douyin/fanqie/fanqie-sources.json`（`0600` 权限），章节 / 目录 / 字体缓存与听书音频缓存分别位于 `Douyin/fanqie/cache/`（默认 100 MiB）与 `Douyin/fanqie/tts-cache/`（默认 200 MiB）；可选网页账号凭证、Sidecar Token 与 OpenAI 兼容 TTS API Key 均存于系统钥匙串，不写入 `settings.json`。覆盖安装或应用内热更新均会保留登录态、偏好设置与观看 / 阅读 / 收听进度。
 
 ## 反馈问题与贡献代码
 

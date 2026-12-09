@@ -125,6 +125,7 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 	for _, m := range modes {
 		c.modes[m] = &lazyMode{mode: m}
 	}
+	registerEnvCore(c.env, c)
 	if err := c.listen(); err != nil {
 		c.Stop()
 		return nil, err
@@ -292,6 +293,7 @@ func (c *Core) Stop() {
 	c.profileMu.Lock()
 	c.resetModes()
 	c.profileMu.Unlock()
+	unregisterEnvCore(c.env)
 	if c.env.hub != nil {
 		_ = c.env.hub.Flush()
 	}
@@ -341,6 +343,13 @@ func (c *Core) signInMode(m Mode) adapter {
 	if a := c.modes[m].loaded(); a != nil {
 		return a
 	}
+	if m == ModeLive {
+		if !hasLiveCookieFiles(c.env.profileDir) {
+			return nil
+		}
+		a, _ := c.modeLocked(m)
+		return a
+	}
 	f, ok := sessionFiles[m]
 	if !ok {
 		return nil
@@ -350,6 +359,30 @@ func (c *Core) signInMode(m Mode) adapter {
 	}
 	a, _ := c.modeLocked(m)
 	return a
+}
+
+var envCores sync.Map // *env -> *Core
+
+func registerEnvCore(e *env, c *Core) {
+	if e != nil && c != nil {
+		envCores.Store(e, c)
+	}
+}
+
+func unregisterEnvCore(e *env) {
+	if e != nil {
+		envCores.Delete(e)
+	}
+}
+
+// peerMode returns another mode's adapter on the same Core so ModeLive shares
+// Bilibili's and Douyin's configured clients without duplicating sessions.
+func (e *env) peerMode(m Mode) (adapter, error) {
+	v, ok := envCores.Load(e)
+	if !ok {
+		return nil, errors.New("core not registered")
+	}
+	return v.(*Core).modeLocked(m)
 }
 
 // addSession keeps s and releases the sessions it pushes out.

@@ -8,21 +8,26 @@ import (
 // Wire JSON types shared with tv/android (Models.kt), verified by
 // internal/core/contract_test.go and ContractJsonTest.kt.
 
-// Mode is one of the seven modes, by the id the contract gives it.
 type Mode string
 
 const (
-	ModeTVBox   Mode = "tvbox"
-	ModeBili    Mode = "bili"
-	ModeHongguo Mode = "hongguo"
-	ModeRenren  Mode = "renren"
-	ModeYouTube Mode = "youtube"
-	ModeDouyin  Mode = "douyin"
-	ModeTikTok  Mode = "tiktok"
+	ModeTVBox    Mode = "tvbox"
+	ModeBili     Mode = "bili"
+	ModeHongguo  Mode = "hongguo"
+	ModeRenren   Mode = "renren"
+	ModeYouTube  Mode = "youtube"
+	ModeDouyin   Mode = "douyin"
+	ModeTikTok   Mode = "tiktok"
+	ModeLive     Mode = "live"
+	ModeFanqie   Mode = "fanqie"
+	ModeXimalaya Mode = "ximalaya"
 )
 
+// AllModes is every mode, in the order the TV shows them.
+var AllModes = []Mode{ModeTVBox, ModeBili, ModeHongguo, ModeRenren, ModeYouTube, ModeDouyin, ModeTikTok, ModeLive, ModeFanqie, ModeXimalaya}
+
 // modes is every mode, in the order the TV shows them.
-var modes = []Mode{ModeTVBox, ModeBili, ModeHongguo, ModeRenren, ModeYouTube, ModeDouyin, ModeTikTok}
+var modes = AllModes
 
 func parseMode(s string) (Mode, bool) {
 	for _, m := range modes {

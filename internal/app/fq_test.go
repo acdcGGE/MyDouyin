@@ -94,8 +94,8 @@ func TestFanqieModeRegistrationAndShortcut(t *testing.T) {
 	if modeFanqie.String() != "fanqie" || modeTitle(modeFanqie) != "MyFanqie" || modeLogo(modeFanqie) != fanqieLogo {
 		t.Fatalf("mode identity mismatch: str=%q title=%q logo=%v", modeFanqie.String(), modeTitle(modeFanqie), modeLogo(modeFanqie))
 	}
-	if modeCount <= int(modeFanqie) {
-		t.Fatalf("modeCount = %d, want past modeFanqie (%d)", modeCount, int(modeFanqie))
+	if int(modeFanqie) >= modeCount {
+		t.Fatalf("modeFanqie = %d out of modeCount = %d", int(modeFanqie), modeCount)
 	}
 	if paletteFor(true, modeFanqie).accent != fanqieAccent || paletteFor(false, modeFanqie).accent != fanqieAccent {
 		t.Fatal("paletteFor(modeFanqie) did not apply fanqieAccent")
@@ -103,8 +103,8 @@ func TestFanqieModeRegistrationAndShortcut(t *testing.T) {
 	if lightPal.accent != origLight || darkPal.accent != origDark {
 		t.Fatal("paletteFor mutated lightPal/darkPal")
 	}
-	if what, ok := reservedKey(keyCombo{ui.Cmd, ui.Key8}); !ok || what != "窗口快捷键" {
-		t.Fatalf("Cmd+8 reserved = (%q, %v), want window shortcut", what, ok)
+	if what, ok := reservedKey(keyCombo{ui.Cmd, ui.Key6}); !ok || what != "窗口快捷键" {
+		t.Fatalf("Cmd+6 reserved = (%q, %v), want window shortcut", what, ok)
 	}
 
 	initCalls := 0
@@ -122,10 +122,10 @@ func TestFanqieModeRegistrationAndShortcut(t *testing.T) {
 		t.Fatalf("expected lazy fq init in Douyin mode, got fq=%v calls=%d", a.fq, initCalls)
 	}
 
-	tt.Key(ui.Cmd, ui.Key8)
+	tt.Key(ui.Cmd, ui.Key6)
 	tt.Frame()
 	if a.mode != modeFanqie || initCalls != 1 || a.fq == nil {
-		t.Fatalf("Cmd+8 failed: mode=%v calls=%d fq=%v", a.mode, initCalls, a.fq)
+		t.Fatalf("Cmd+6 failed: mode=%v calls=%d fq=%v", a.mode, initCalls, a.fq)
 	}
 	if a.showsPlayer() {
 		t.Fatal("expected showsPlayer() == false in modeFanqie")
@@ -142,7 +142,7 @@ func TestFanqieModeRegistrationAndShortcut(t *testing.T) {
 	// Switch away and back: reuses existing fqApp without re-initializing.
 	tt.Key(ui.Cmd, ui.Key1)
 	tt.Frame()
-	tt.Key(ui.Cmd, ui.Key8)
+	tt.Key(ui.Cmd, ui.Key6)
 	tt.Frame()
 	if a.mode != modeFanqie || initCalls != 1 {
 		t.Fatalf("re-entering modeFanqie re-initialized: mode=%v calls=%d", a.mode, initCalls)
@@ -278,8 +278,8 @@ func TestFanqieSettingsDialogOpensChannelsTab(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.settingsOpen || a.settingsPage != settingsChannels {
-		t.Fatalf("expected settings to open on settingsChannels, got open=%v page=%v", a.settingsOpen, a.settingsPage)
+	if !a.settingsOpen || a.settingsPage != settingsModes || a.settingsModeGroup != modeGroupRead {
+		t.Fatalf("expected settings to open on settingsModes/modeGroupRead, got open=%v page=%v group=%v", a.settingsOpen, a.settingsPage, a.settingsModeGroup)
 	}
 	// Scroll to reveal the 番茄小说 settings card.
 	tvClickScrolled(t, a, tt, "记录阅读历史开关")

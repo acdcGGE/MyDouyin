@@ -8,13 +8,19 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/companion"
 	"douyin/internal/dy"
+	"douyin/internal/fq"
 	"douyin/internal/hub"
+	"douyin/internal/tiktok"
 	"douyin/internal/yt"
 )
 
@@ -22,12 +28,14 @@ import (
 // companion): its config and sign-ins, the watch history, its YouTube
 // signer, its Douyin and TikTok pages, and its TVBox engine. Off by default.
 type companionSvc struct {
-	on      bool // the setting
-	srv     *companion.Server
-	err     string
-	code    string
-	codeExp time.Time
-	fw      companionFirewall
+	on         bool // the setting
+	srv        *companion.Server
+	err        string
+	code       string
+	codeExp    time.Time
+	fw         companionFirewall
+	lanAddrs   []string
+	lanAddrsAt time.Time
 }
 
 // companionFirewall is whether Windows Firewall lets TVs reach the
@@ -58,7 +66,7 @@ func (a *app) setCompanion(on, byUser bool) {
 		dir = filepath.Dir(a.settingsFile)
 	}
 	name, _ := os.Hostname()
-	srv := companion.NewServer(companion.ServerConfig{StateDir: dir, Name: name}, a.companionHandlers())
+	srv := companion.NewServer(companion.ServerConfig{StateDir: dir, Name: name, Port: companionPortOverride()}, a.companionHandlers())
 	if err := srv.Start(); err != nil {
 		a.comp.err = "客厅伴侣服务没能启动：" + err.Error()
 		return
@@ -126,6 +134,9 @@ func (a *app) companionHandlers() companion.Handlers {
 var companionFiles = map[string][]string{
 	companion.PartConfig: {
 		"Douyin/settings.json",
+		"Douyin/live-follows.json",
+		"Douyin/ximalaya-subs.json",
+		"Douyin/fanqie/fanqie-shelf.json",
 		"Douyin/tvbox/tvbox-state.json",
 		"Douyin/tvbox/tvbox-favorites.json",
 		"Douyin/tvbox/tvbox-history.json",
@@ -137,9 +148,28 @@ var companionFiles = map[string][]string{
 		"Douyin/renren-session.json",
 		"Douyin/hongguo-session.json",
 		"Douyin/hongguo-device.json",
+		"Douyin/ximalaya-session.json",
+		"Douyin/huya-cookies.json",
+		"Douyin/douyu-cookies.json",
 		"Douyin/cookies.json",
-		"TikTok/cookies.json",
 	},
+}
+
+const (
+	companionFanqieSessionPath = "Douyin/fanqie/fanqie-session.json"
+	companionTikTokCookiesPath = "TikTok/cookies.json"
+)
+
+// companionFanqieSessionFn reads the desktop's persisted Fanqie web session
+// JSON for companion export. Swapped in tests so unit tests never trigger OS
+// keychain prompts.
+var companionFanqieSessionFn = readDesktopFanqieSession
+
+func readDesktopFanqieSession() (string, error) {
+	if testing.Testing() {
+		return "", fq.ErrSecretNotFound
+	}
+	return newFQKeychainSecretStore(mygo.Secrets).Get(fq.AuthSecretKey)
 }
 
 func companionExport(_ context.Context, parts []string) (companion.Export, error) {
@@ -155,6 +185,20 @@ func companionExport(_ context.Context, parts []string) (companion.Export, error
 				continue // not signed in there, or never set up
 			}
 			out.Files = append(out.Files, companion.File{Path: rel, Data: b})
+		}
+		if part == companion.PartSessions {
+			if companionFanqieSessionFn != nil {
+				if raw, err := companionFanqieSessionFn(); err == nil && strings.TrimSpace(raw) != "" {
+					if encoded, err := fq.EncodeFileSecret(fq.AuthSecretKey, raw); err == nil {
+						out.Files = append(out.Files, companion.File{Path: companionFanqieSessionPath, Data: encoded})
+					}
+				}
+			}
+			if raw, err := tiktok.ExportPersistedCookiesJSON(); err == nil && len(raw) > 0 {
+				out.Files = append(out.Files, companion.File{Path: companionTikTokCookiesPath, Data: raw})
+			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("companion: export tiktok cookies: %v", err)
+			}
 		}
 	}
 	return out, nil
@@ -313,7 +357,7 @@ func (a *app) companionRows(c *ui.Context, row func(label, note string, control 
 	})
 	devs := srv.Devices()
 	label := fmt.Sprintf("已配对 %d 台电视，在线 %d 台", len(devs), srv.Online())
-	row(label, fmt.Sprintf("端口 %d", srv.Port()), nil)
+	row(label, a.companionAddrNote(srv.Port()), nil)
 	for _, d := range devs {
 		row(d.Name, "配对于 "+d.PairedAt.Format("2006-01-02 15:04"), func() {
 			if ui.Button(c.Key("companion-forget:"+d.ID), tl("解除配对")).Clicked() {
@@ -325,4 +369,43 @@ func (a *app) companionRows(c *ui.Context, row func(label, note string, control 
 			}
 		})
 	}
+}
+
+func (a *app) companionAddrNote(port int) string {
+	if a.comp.lanAddrsAt.IsZero() || time.Since(a.comp.lanAddrsAt) >= 5*time.Second {
+		a.comp.lanAddrs = companion.LocalLANAddrs()
+		a.comp.lanAddrsAt = time.Now()
+	}
+	return companionAddressNote(a.comp.lanAddrs, port)
+}
+
+func companionPortOverride() int {
+	raw := strings.TrimSpace(os.Getenv("MYDOUYIN_COMPANION_PORT"))
+	if raw == "" {
+		return 0
+	}
+	p, err := strconv.Atoi(raw)
+	if err != nil || p < 1 || p > 65535 {
+		return 0
+	}
+	return p
+}
+
+func companionAddressNote(addrs []string, port int) string {
+	const maxShown = 3
+	shown := make([]string, 0, maxShown)
+	for _, ip := range addrs {
+		ip = strings.TrimSpace(ip)
+		if ip == "" {
+			continue
+		}
+		shown = append(shown, fmt.Sprintf("%s:%d", ip, port))
+		if len(shown) >= maxShown {
+			break
+		}
+	}
+	if len(shown) == 0 {
+		return fmt.Sprintf("端口 %d", port)
+	}
+	return tl("地址") + " " + strings.Join(shown, " / ")
 }

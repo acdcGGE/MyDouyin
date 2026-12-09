@@ -436,7 +436,7 @@ func (a *app) fqShelfCard(c *ui.Context, f *fqApp, it fq.ShelfItem) ui.Element {
 		}
 
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ctaLabel := onOff(it.LastItemID != "", "继续阅读", "开始阅读")
+			ctaLabel := onOff(it.LastItemID != "" || it.LastOrder > 0, "继续阅读", "开始阅读")
 			resume := ui.ButtonBase(c.Key("resume")).Row().Height(26).PaddingX(10).Radius(7).Grow(1).Center().
 				FocusRing(false).Label(tl(ctaLabel))
 			resume.Background(onOff(resume.Hovered(), pal.accent.Alpha(0.20), pal.accent.Alpha(0.11)))
@@ -533,7 +533,7 @@ func (a *app) fqMallCategoryView(c *ui.Context, f *fqApp, inset float32) {
 				})
 			}
 			if len(cat.categories) > 0 {
-				ui.ScrollHorizontal(c.Key("fq-cat-main:"+cat.activeTab)).FillWidth().Height(32).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.ScrollHorizontal(c.Key("fq-cat-main:" + cat.activeTab)).FillWidth().Height(32).Gap(6).AlignItems(ui.Center).Children(func() {
 					for _, opt := range cat.categories {
 						if fqFilterChip(c, "fq-cm:"+opt.Value, opt.Name, cat.catID == opt.Value, true).Clicked() {
 							a.fqSelectMallCategory(opt.Value)
@@ -1031,7 +1031,7 @@ func (a *app) fqDetailHero(c *ui.Context, f *fqApp, d *fqDetailState, sum fq.Boo
 				// Action buttons
 				ui.Row(c).Gap(10).Margin(4, 0, 0, 0).AlignItems(ui.Center).Wrap().Children(func() {
 					readLabel := "开始阅读"
-					if shelfItem.LastItemID != "" {
+					if shelfItem.LastItemID != "" || shelfItem.LastOrder > 0 {
 						if shelfItem.LastOrder > 0 {
 							readLabel = fmt.Sprintf("继续阅读（第 %d 章）", shelfItem.LastOrder)
 						} else {

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +20,7 @@ import (
 	"douyin/internal/hg"
 	"douyin/internal/tiktok"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -67,6 +71,13 @@ func TestMyTikTokModeIsolatesState(t *testing.T) {
 	if a.mode != modeHongguo || a.isTikTok() || !a.signedIn || a.me.Name != "DouyinUser" {
 		t.Fatalf("Douyin state not live in MyHongguo: mode=%v signedIn=%v me=%+v", a.mode, a.signedIn, a.me)
 	}
+	// Cmd+1 returns to the Short Video group's remembered mode (MyTikTok),
+	// pressing Cmd+1 again flips to MyDouyin, and once more returns to MyTikTok.
+	tt.Key(ui.Cmd, ui.Key1)
+	tt.Frame()
+	if a.mode != modeTikTok || a.cur() != a.ttFeed || a.signedIn {
+		t.Fatalf("Cmd+1 did not return to remembered TikTok: mode=%v cur=%v signedIn=%v", a.mode, a.cur(), a.signedIn)
+	}
 	tt.Key(ui.Cmd, ui.Key1)
 	tt.Frame()
 	if a.mode != modeDouyin || a.cur() != home || !a.signedIn || a.me.Name != "DouyinUser" {
@@ -75,10 +86,10 @@ func TestMyTikTokModeIsolatesState(t *testing.T) {
 	if opts := a.videoOptions(dy.Video{ID: "1"}); opts.Client != nil || a.liveOptions().Client != nil {
 		t.Fatal("Douyin's streams must not take TikTok's proxy")
 	}
-	tt.Key(ui.Cmd, ui.Key3)
+	tt.Key(ui.Cmd, ui.Key1)
 	tt.Frame()
 	if a.mode != modeTikTok || a.cur() != a.ttFeed || a.signedIn {
-		t.Fatalf("Cmd+3 did not bring TikTok's state back: mode=%v cur=%v signedIn=%v", a.mode, a.cur(), a.signedIn)
+		t.Fatalf("second Cmd+1 did not flip TikTok's state back: mode=%v cur=%v signedIn=%v", a.mode, a.cur(), a.signedIn)
 	}
 }
 
@@ -589,5 +600,181 @@ func TestTikTokWritesAndGoneAPI(t *testing.T) {
 	a.toggleLater(s.v)
 	if len(douyin) != 0 || len(a.watched) != 0 {
 		t.Fatalf("written to Douyin from MyTikTok: %v, queued %d", douyin, len(a.watched))
+	}
+}
+
+type appTestCookieProtector struct {
+	key        byte
+	protectErr error
+}
+
+func (p appTestCookieProtector) Protect(plain []byte) ([]byte, error) {
+	if p.protectErr != nil {
+		return nil, p.protectErr
+	}
+	out := append([]byte("APPSEAL:"), make([]byte, len(plain))...)
+	for i, b := range plain {
+		out[len("APPSEAL:")+i] = b ^ p.key
+	}
+	return out, nil
+}
+
+func (p appTestCookieProtector) Unprotect(sealed []byte) ([]byte, error) {
+	if !bytes.HasPrefix(sealed, []byte("APPSEAL:")) {
+		return nil, errors.New("bad seal")
+	}
+	body := sealed[len("APPSEAL:"):]
+	out := make([]byte, len(body))
+	for i, b := range body {
+		out[i] = b ^ p.key
+	}
+	return out, nil
+}
+
+func TestTikTokSaveFailureSurfacesErrorWithoutPlaintextFallback(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("APPDATA", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	root, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restoreProt := tiktok.SetDefaultCookieProtectorForTest(appTestCookieProtector{
+		key:        0x42,
+		protectErr: errors.New("dpapi blocked"),
+	})
+	defer restoreProt()
+
+	// Hook WebView cookie store with an in-memory jar.
+	var mu sync.Mutex
+	webJar := []mygo.Cookie{{Name: "sessionid", Value: "wv_sess_fail", Domain: ".tiktok.com", Path: "/"}}
+	var webSetCalls int
+	oldRead, oldSet, oldDel := ttReadWebCookiesFn, ttSetWebCookieFn, ttDeleteWebCookieFn
+	ttReadWebCookiesFn = func() ([]mygo.Cookie, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]mygo.Cookie(nil), webJar...), nil
+	}
+	ttSetWebCookieFn = func(ck mygo.Cookie) error {
+		mu.Lock()
+		defer mu.Unlock()
+		webSetCalls++
+		webJar = append(webJar, ck)
+		return nil
+	}
+	ttDeleteWebCookieFn = func(ck mygo.Cookie) error { return nil }
+	t.Cleanup(func() {
+		ttReadWebCookiesFn, ttSetWebCookieFn, ttDeleteWebCookieFn = oldRead, oldSet, oldDel
+	})
+
+	// 1. startTikTokLogin harvesting WebView cookies surfaces a toast on save failure.
+	c, err := tiktok.New()
+	if err != nil {
+		t.Fatalf("tiktok.New: %v", err)
+	}
+	feed := &page{title: "For You", done: true}
+	a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 8)})
+	a.tt, a.mode = c, modeTikTok
+	a.startTikTokLogin()
+	drain(t, a, func() bool { return a.toast != "" })
+	if !strings.Contains(a.toast, "保存 Cookie 失败：") || a.signedIn || c.HasSession() {
+		t.Fatalf("unexpected state after failed restore: toast=%q signedIn=%v hasSession=%v", a.toast, a.signedIn, c.HasSession())
+	}
+
+	// 2. importTikTokCookies surfaces error & toast without polluting WebView store or writing plaintext.
+	a.toast = ""
+	a.importTikTokCookies("Cookie: sessionid=import_fail_sess; ttwid=tw1")
+	drain(t, a, func() bool { return !a.ttWeb.importing })
+	if a.ttWeb.importErr == "" || !strings.Contains(a.toast, "保存 Cookie 失败：") || a.signedIn {
+		t.Fatalf("unexpected state after failed import: importErr=%q toast=%q signedIn=%v", a.ttWeb.importErr, a.toast, a.signedIn)
+	}
+	if webSetCalls != 0 {
+		t.Fatalf("expected 0 WebView cookie writes when SaveCookies fails, got %d", webSetCalls)
+	}
+	for _, name := range []string{"cookies.json", "cookies.json.tmp", "cookies.dpapi", "cookies.dpapi.tmp"} {
+		if _, err := os.Stat(filepath.Join(root, "TikTok", name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected leftover %s after save failure: err=%v", name, err)
+		}
+	}
+}
+
+func TestTikTokLogoutClearsWebCookiesAndPreventsResurrection(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("APPDATA", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	root, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restoreProt := tiktok.SetDefaultCookieProtectorForTest(appTestCookieProtector{key: 0x63})
+	defer restoreProt()
+
+	var mu sync.Mutex
+	webJar := []mygo.Cookie{
+		{Name: "sessionid", Value: "logout_wv_sess", Domain: ".tiktok.com", Path: "/"},
+		{Name: "tt_chain_token", Value: "logout_chain", Domain: "www.tiktok.com", Path: "/"},
+	}
+	oldRead, oldDel := ttReadWebCookiesFn, ttDeleteWebCookieFn
+	ttReadWebCookiesFn = func() ([]mygo.Cookie, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]mygo.Cookie(nil), webJar...), nil
+	}
+	ttDeleteWebCookieFn = func(target mygo.Cookie) error {
+		mu.Lock()
+		defer mu.Unlock()
+		webJar = slices.DeleteFunc(webJar, func(ck mygo.Cookie) bool {
+			return ck.Name == target.Name && ck.Domain == target.Domain
+		})
+		return nil
+	}
+	t.Cleanup(func() {
+		ttReadWebCookiesFn, ttDeleteWebCookieFn = oldRead, oldDel
+	})
+
+	c, err := tiktok.New()
+	if err != nil {
+		t.Fatalf("tiktok.New: %v", err)
+	}
+	if err := c.SaveCookies([]dy.Cookie{{Name: "sessionid", Value: "logout_wv_sess", Domain: ".tiktok.com", Path: "/"}}); err != nil {
+		t.Fatalf("SaveCookies: %v", err)
+	}
+
+	// Logout clears both persisted protected file and WebView cookies.
+	if err := c.Logout(); err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+	if err := clearTikTokWebCookiesSync(); err != nil {
+		t.Fatalf("clearTikTokWebCookiesSync: %v", err)
+	}
+	mu.Lock()
+	remaining := len(webJar)
+	mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("WebView still holds %d TikTok cookies after logout", remaining)
+	}
+	if _, err := os.Stat(filepath.Join(root, "TikTok", "cookies.dpapi")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cookies.dpapi still present after logout: err=%v", err)
+	}
+
+	// Simulate app restart: startTikTokLogin must NOT resurrect the logged-out session.
+	c2, err := tiktok.New()
+	if err != nil {
+		t.Fatalf("restart tiktok.New: %v", err)
+	}
+	feed := &page{title: "For You", done: true}
+	a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 8)})
+	a.tt, a.mode = c2, modeTikTok
+	a.startTikTokLogin()
+	time.Sleep(50 * time.Millisecond)
+	for len(a.posted) > 0 {
+		(<-a.posted)()
+	}
+	if a.signedIn || c2.HasSession() {
+		t.Fatalf("logged-out TikTok session resurrected on restart: signedIn=%v hasSession=%v", a.signedIn, c2.HasSession())
 	}
 }

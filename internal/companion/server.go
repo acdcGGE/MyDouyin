@@ -49,7 +49,7 @@ type Handlers struct {
 type ServerConfig struct {
 	StateDir string // companion.json goes here
 	Name     string // shown on the TV
-	Port     int    // 0 picks one
+	Port     int    // 0 uses the saved port or DefaultPort, falling back to an ephemeral port
 }
 
 // CodeTTL is how long a pairing code is good for.
@@ -68,6 +68,7 @@ type Device struct {
 
 type serverState struct {
 	PeerID  string            `json:"peerId"`
+	Port    int               `json:"port,omitempty"`
 	Devices map[string]Device `json:"devices"`
 }
 
@@ -133,15 +134,44 @@ func (s *Server) saveLocked() error {
 
 // Start listens on the LAN and answers discovery.
 func (s *Server) Start() error {
-	ln, err := net.Listen("tcp", ":"+strconv.Itoa(s.cfg.Port))
+	ln, persist, err := s.listen()
 	if err != nil {
 		return err
 	}
 	s.ln = ln
+	if persist {
+		port := ln.Addr().(*net.TCPAddr).Port
+		s.mu.Lock()
+		if s.state.Port != port {
+			s.state.Port = port
+			_ = s.saveLocked()
+		}
+		s.mu.Unlock()
+	}
 	s.srv = &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
 	go s.srv.Serve(ln)
 	s.resp = startResponder(s.peer)
 	return nil
+}
+
+func (s *Server) listen() (ln net.Listener, persist bool, err error) {
+	if s.cfg.Port > 0 {
+		ln, err = net.Listen("tcp", ":"+strconv.Itoa(s.cfg.Port))
+		return ln, err == nil, err
+	}
+	s.mu.Lock()
+	preferred := s.state.Port
+	s.mu.Unlock()
+	if preferred <= 0 || preferred > 65535 {
+		preferred = DefaultPort
+	}
+	if ln, err = net.Listen("tcp", ":"+strconv.Itoa(preferred)); err == nil {
+		return ln, true, nil
+	}
+	// Fall back to an ephemeral port if the preferred port is occupied (e.g.
+	// another instance or OS reservation) without overwriting the saved port.
+	ln, err = net.Listen("tcp", ":0")
+	return ln, false, err
 }
 
 // Port is the port the server listens on.

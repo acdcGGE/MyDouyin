@@ -38,7 +38,10 @@ enum class Mode(
     @SerialName("renren") RENREN("MyRenren", "人人视频", 0xFF0A84FF, false, R.drawable.mode_renren),
     @SerialName("youtube") YOUTUBE("MyYouTube", "YouTube", 0xFFFF0033, false, R.drawable.mode_youtube),
     @SerialName("douyin") DOUYIN("MyDouyin", "抖音", 0xFFFE2C55, true, R.drawable.mode_douyin),
-    @SerialName("tiktok") TIKTOK("MyTikTok", "TikTok", 0xFF25F4EE, true, R.drawable.mode_tiktok);
+    @SerialName("tiktok") TIKTOK("MyTikTok", "TikTok", 0xFF25F4EE, true, R.drawable.mode_tiktok),
+    @SerialName("live") LIVE("MyLive", "聚合直播", 0xFF10B981, false, R.drawable.mode_live),
+    @SerialName("fanqie") FANQIE("MyFanqie", "番茄小说", 0xFFFA541C, false, R.drawable.mode_fanqie),
+    @SerialName("ximalaya") XIMALAYA("MyXimalaya", "喜马拉雅", 0xFFF86442, false, R.drawable.mode_ximalaya);
 
     /** The id used in URL paths, identical to the serial name. */
     val id: String get() = name.lowercase()
@@ -280,7 +283,7 @@ data class PlaySession(
         get() = when (streamType.lowercase()) {
             "hls", "m3u8" -> StreamType.HLS
             "dash", "mpd" -> StreamType.DASH
-            "mp4", "progressive", "flv", "mkv", "ts" -> StreamType.PROGRESSIVE
+            "mp4", "progressive", "flv", "mkv", "ts", "m4a", "mp3", "aac" -> StreamType.PROGRESSIVE
             else -> {
                 val path = streamUrl.substringBefore('?').lowercase()
                 when {
@@ -432,6 +435,26 @@ data class LiveGroup(val name: String, val channels: List<LiveChannel> = emptyLi
 @Serializable
 data class LiveGroups(val groups: List<LiveGroup> = emptyList())
 
+/** GET /api/v1/fanqie/chapter: one chapter as paragraphs; [paragraph] is where to resume in it. */
+@Serializable
+data class ReadChapter(
+    val bookId: String,
+    val bookTitle: String = "",
+    val itemId: String,
+    val title: String = "",
+    val index: Int = 0,
+    val total: Int = 0,
+    val prevId: String = "",
+    val nextId: String = "",
+    val paragraphs: List<String> = emptyList(),
+    val paragraph: Int = 0,
+    val locked: Boolean = false,
+    val notice: String = "",
+)
+
+@Serializable
+data class ReadProgress(val bookId: String, val itemId: String, val paragraph: Int)
+
 @Serializable
 data class AuthModeStatus(val signedIn: Boolean = false, val account: String = "", val needsLogin: Boolean = false)
 
@@ -486,6 +509,12 @@ data class TvSettings(
     val defaultMode: Mode = Mode.TVBOX,
     /** The definition Douyin and TikTok videos play in unless picked in the player; "" is 智能. */
     val preferredQuality: String = "",
+    /** Platforms hidden by the user; always leaves at least one platform visible. */
+    val hiddenModes: List<Mode> = emptyList(),
+    /** When true, future platforms not yet in [knownModes] default to hidden. */
+    val newModesDisabled: Boolean = false,
+    /** Platforms this installation has already seen, paired with [newModesDisabled]. */
+    val knownModes: List<Mode> = emptyList(),
 )
 
 @Serializable

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -261,6 +262,169 @@ func TestMP4SplitLargeFileHoldsAWindow(t *testing.T) {
 	from := vodHeadCacheSize + 100
 	if got := readMP4ProxyRange(t, base+mp4SplitAudio, from, from+99); !bytes.Equal(got, data[from:from+100]) {
 		t.Fatal("wrong bytes after seeking back to a dropped block")
+	}
+}
+
+// A mid-block CDN drop resumes from the last published byte instead of
+// truncating the 206 response and permanently failing mp4Split (#393).
+func TestMP4SplitRetriesMidBlockDrop(t *testing.T) {
+	data, _ := mp4SplitFixture("mp4a", false, mp4SplitBlock+vodHeadCacheSize)
+	blockStart := vodHeadCacheSize
+	blockEnd := blockStart + mp4SplitBlock - 1
+	cutLen := mp4SplitBlock/2 + 123
+
+	var rangeHits atomic.Int32
+	var secondFrom atomic.Int64
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rng := r.Header.Get("Range")
+		if rng == "bytes=0-" {
+			http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+			return
+		}
+		var from, to int
+		if _, err := fmt.Sscanf(rng, "bytes=%d-%d", &from, &to); err != nil {
+			http.Error(w, "bad range", http.StatusBadRequest)
+			return
+		}
+		hit := rangeHits.Add(1)
+		if hit == 1 {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				http.Error(w, "no hijack", http.StatusInternalServerError)
+				return
+			}
+			conn, rw, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			fmt.Fprintf(rw, "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes %d-%d/%d\r\nContent-Length: %d\r\n\r\n",
+				from, to, len(data), to-from+1)
+			_, _ = rw.Write(data[from : from+cutLen])
+			_ = rw.Flush()
+			_ = conn.Close()
+			return
+		}
+		secondFrom.Store(int64(from))
+		http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+	}))
+	t.Cleanup(cdn.Close)
+
+	proxyURL, route := openMP4SplitTestRoute(t, cdn)
+	route.dropHeadRest()
+	route.mp4.active.Store(true)
+	base := strings.TrimSuffix(proxyURL, "stream.mp4")
+
+	got := readMP4ProxyRange(t, base+mp4SplitVideo, blockStart, blockEnd)
+	if !bytes.Equal(got, data[blockStart:blockEnd+1]) {
+		t.Fatalf("got %d bytes that differ from expected block", len(got))
+	}
+	if route.mp4.failed.Load() {
+		t.Fatal("mp4Split marked failed despite successful mid-block resume")
+	}
+	if hits := rangeHits.Load(); hits != 2 {
+		t.Fatalf("upstream range requests = %d, want 2", hits)
+	}
+	wantResume := int64(blockStart + cutLen)
+	if gotFrom := secondFrom.Load(); gotFrom != wantResume {
+		t.Fatalf("retry requested bytes from %d, want %d", gotFrom, wantResume)
+	}
+}
+
+// Disabling mp4Split before native fallback makes stream.mp4 bypass split
+// blocks even when mp4Split.failed is still false (#393).
+func TestMP4SplitDisableRoutesStreamMP4Directly(t *testing.T) {
+	data, _ := mp4SplitFixture("mp4a", false, mp4SplitBlock+vodHeadCacheSize)
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+	}))
+	t.Cleanup(cdn.Close)
+
+	proxyURL, route := openMP4SplitTestRoute(t, cdn)
+	route.dropHeadRest()
+	route.mp4.active.Store(true)
+	route.mp4.disable()
+
+	if route.mp4.active.Load() {
+		t.Fatal("mp4Split remained active after disable")
+	}
+	if route.mp4.playCtx.Err() == nil {
+		t.Fatal("mp4Split playCtx remained live after disable")
+	}
+	got := get(t, proxyURL)
+	if !bytes.Equal(got, data) {
+		t.Fatal("stream.mp4 did not return unmodified source after mp4Split.disable")
+	}
+	route.mp4.mu.Lock()
+	blocks := len(route.mp4.blocks)
+	route.mp4.mu.Unlock()
+	if blocks != 0 {
+		t.Fatalf("stream.mp4 allocated %d mp4Split blocks after disable, want 0", blocks)
+	}
+}
+
+// #408: a 2 MiB mp4Split block downloaded at 50-150 KB/s takes longer than
+// mp4SplitRangeTimeout in total wall-clock time; active byte progress must
+// reset the inactivity timer so the block succeeds without failing mp4Split.
+func TestMP4SplitSlowStreamSurvivesPastIdleTimeout(t *testing.T) {
+	oldTimeout := mp4SplitRangeTimeout
+	mp4SplitRangeTimeout = 140 * time.Millisecond
+	t.Cleanup(func() { mp4SplitRangeTimeout = oldTimeout })
+
+	data, _ := mp4SplitFixture("mp4a", false, vodHeadCacheSize+256<<10)
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, end, partial, ok := parseSingleByteRange(r.Header.Get("Range"), int64(len(data)))
+		if !ok {
+			http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+		if partial {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+			w.WriteHeader(http.StatusPartialContent)
+		}
+		fl, _ := w.(http.Flusher)
+		// Send the initial head quickly, then trickle the tail slower than mp4SplitRangeTimeout total.
+		pos := start
+		if pos < vodHeadCacheSize {
+			hi := min(int64(vodHeadCacheSize), end+1)
+			_, _ = w.Write(data[pos:hi])
+			if fl != nil {
+				fl.Flush()
+			}
+			pos = hi
+		}
+		const chunk = 32 << 10
+		for pos <= end {
+			hi := min(pos+chunk, end+1)
+			if _, err := w.Write(data[pos:hi]); err != nil {
+				return
+			}
+			if fl != nil {
+				fl.Flush()
+			}
+			pos = hi
+			time.Sleep(40 * time.Millisecond) // ~8 chunks ≈ 320 ms > 140 ms idle
+		}
+	}))
+	defer cdn.Close()
+
+	proxyURL, route := openMP4SplitTestRoute(t, cdn)
+	route.mp4.active.Store(true)
+	base := proxyURL[:strings.LastIndexByte(proxyURL, '/')+1]
+	blockStart := len(route.mp4.head)
+	blockEnd := len(data) - 1
+
+	got := readMP4ProxyRange(t, base+mp4SplitVideo, blockStart, blockEnd)
+	if !bytes.Equal(got, data[blockStart:blockEnd+1]) {
+		t.Fatalf("slow mp4Split block mismatch: got %d bytes, want %d", len(got), blockEnd-blockStart+1)
+	}
+	if route.mp4.failed.Load() {
+		t.Fatal("mp4Split marked failed despite continuous slow progress")
+	}
+	if total, lastAt := route.progress(); total < int64(len(data)) || lastAt.IsZero() {
+		t.Fatalf("route progress = (%d, %v), want >= %d", total, lastAt, len(data))
 	}
 }
 

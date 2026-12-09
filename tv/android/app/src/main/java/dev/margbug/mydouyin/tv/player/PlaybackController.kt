@@ -25,6 +25,7 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreJson
 import dev.margbug.mydouyin.tv.core.DanmakuItem
@@ -70,6 +71,12 @@ class PlaybackController(
         private set
     var buffering by mutableStateOf(false)
         private set
+    /** True between starting a video/episode switch and [open] receiving the resolved session (#265). */
+    var switching by mutableStateOf(false)
+        private set
+    /** True once the active session has rendered its first video frame, or playback has advanced past it (#265). */
+    var renderedFirstFrame by mutableStateOf(false)
+        private set
     var error: String? by mutableStateOf(null)
         private set
     /** The rate the user picked; it lasts until the player closes. */
@@ -89,55 +96,121 @@ class PlaybackController(
     val danmaku = DanmakuScheduler()
     private var resumeAtMs = 0L
     private var resumePlaying = true
+    private var firstFrameAnchorMs = 0L
     private var progressJob: Job? = null
+    private var firstFrameJob: Job? = null
     private var liveSocket: WebSocket? = null
     private val loadedSegments = HashSet<Int>()
     private var endedFired = false
 
     private val listener = object : Player.Listener {
-        override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+        override fun onIsPlayingChanged(playing: Boolean) {
+            if (!switching) isPlaying = playing
+        }
         override fun onPlaybackStateChanged(state: Int) {
+            if (switching) return
             buffering = state == Player.STATE_BUFFERING
             if (state == Player.STATE_ENDED) fireEnded()
         }
-        override fun onPlayerError(e: PlaybackException) { error = "播放失败：${e.errorCodeName}" }
+        override fun onRenderedFirstFrame() {
+            onFirstFrameRendered()
+        }
+        override fun onPlayerError(e: PlaybackException) {
+            if (!switching) error = "播放失败：${e.errorCodeName}"
+        }
         override fun onVideoSizeChanged(size: VideoSize) {
-            if (size.width > 0 && size.height > 0) videoAspect = size.width * size.pixelWidthHeightRatio / size.height
+            if (!switching && size.width > 0 && size.height > 0) {
+                videoAspect = size.width * size.pixelWidthHeightRatio / size.height
+            }
         }
     }
 
     /** The card the user opened; its author id and badge go into progress reports. */
     private var origin: MediaCard? = null
 
+    /** Stops the current stream at once while the next video or episode is being resolved (#265). */
+    fun prepareSwitch(targetCard: MediaCard? = null) {
+        if (!switching) reportProgress()
+        progressJob?.cancel()
+        firstFrameJob?.cancel()
+        firstFrameJob = null
+        closeLive()
+        danmaku.clear()
+        loadedSegments.clear()
+        switching = true
+        renderedFirstFrame = false
+        buffering = true
+        error = null
+        endedFired = false
+        targetCard?.let { videoAspect = expectedAspectFor(it) }
+        player?.let { p ->
+            p.playWhenReady = false
+            p.stop()
+            p.clearMediaItems()
+        }
+        isPlaying = false
+    }
+
+    /** Ends a pending switch when resolving the next stream fails, keeping the error visible on stage. */
+    fun failSwitch(message: String) {
+        if (!switching) return
+        switching = false
+        buffering = false
+        error = message
+    }
+
     /** Starts [session]. [startAtSec] overrides the session's resume point (handoff, route/quality switch). */
     fun open(session: PlaySession, request: PlayRequest, startAtSec: Int? = null, origin: MediaCard? = null) {
-        reportProgress()
+        if (!switching) reportProgress()
+        applyOpenedState(session, request, startAtSec, origin)
+        val p = player ?: build()
+        prepare(p, session)
+        loadOverlays(session)
+        startProgressLoop()
+        if (!renderedFirstFrame) startFirstFrameFallback(session.sessionId)
+    }
+
+    internal fun applyOpenedState(session: PlaySession, request: PlayRequest, startAtSec: Int? = null, origin: MediaCard? = null) {
+        val previous = this.session
+        val keepRendered = !switching &&
+            renderedFirstFrame &&
+            previous != null &&
+            previous.source == session.source &&
+            previous.id == session.id &&
+            previous.currentEpisodeIndex == session.currentEpisodeIndex
         this.session = session
         this.request = request
         if (origin != null && origin.source == session.source && origin.id == session.id) this.origin = origin
         else if (this.origin?.id != session.id) this.origin = null
+        switching = false
+        renderedFirstFrame = keepRendered
         error = null
         endedFired = false
         videoAspect = session.aspectRatio.takeIf { it > 0f } ?: (16f / 9f)
         var start = if (session.isLive) 0 else (startAtSec ?: session.resumePositionSec)
         if (!session.isLive && settings().skipIntroOutro && session.skipIntroSec > 0 && start < session.skipIntroSec) start = session.skipIntroSec
         resumeAtMs = start * 1000L
+        firstFrameAnchorMs = resumeAtMs
         resumePlaying = true
-        val p = player ?: build()
-        prepare(p, session)
-        loadOverlays(session)
-        startProgressLoop()
     }
 
     fun close() {
-        reportProgress()
+        if (!switching) reportProgress()
         progressJob?.cancel()
+        firstFrameJob?.cancel()
+        firstFrameJob = null
         closeLive()
         player?.release()
         player = null
         session = null
         request = null
         origin = null
+        switching = false
+        renderedFirstFrame = false
+        firstFrameAnchorMs = 0L
+        isPlaying = false
+        buffering = false
+        error = null
         cues = null
         danmaku.clear()
         speed = 1f
@@ -149,20 +222,44 @@ class PlaybackController(
         val p = player ?: return
         resumeAtMs = p.currentPosition
         resumePlaying = p.playWhenReady
-        reportProgress()
+        if (!switching) reportProgress()
         progressJob?.cancel()
+        firstFrameJob?.cancel()
+        firstFrameJob = null
         closeLive()
         p.release()
         player = null
+        renderedFirstFrame = false
     }
 
     /** Activity onStart: rebuild the player if a session was open. */
     fun resume() {
         val s = session ?: return
         if (player != null) return
+        renderedFirstFrame = false
+        firstFrameAnchorMs = resumeAtMs
         prepare(build(), s)
         if (s.danmaku.mode == DanmakuMode.LIVE) openLiveDanmaku(s)
         startProgressLoop()
+        startFirstFrameFallback(s.sessionId)
+    }
+
+    internal fun onFirstFrameRendered() {
+        if (switching || session == null) return
+        renderedFirstFrame = true
+        firstFrameJob?.cancel()
+        firstFrameJob = null
+    }
+
+    internal fun checkFirstFrameFallback(isPlayingNow: Boolean, playbackState: Int, currentPositionMs: Long): Boolean {
+        if (renderedFirstFrame || switching || session == null) return renderedFirstFrame
+        if (!isPlayingNow || playbackState != Player.STATE_READY) return false
+        if (currentPositionMs < firstFrameAnchorMs) firstFrameAnchorMs = currentPositionMs
+        if (currentPositionMs - firstFrameAnchorMs >= FIRST_FRAME_FALLBACK_ADVANCE_MS) {
+            onFirstFrameRendered()
+            return true
+        }
+        return false
     }
 
     /** Reflects a like/collect/follow result in the open session. */
@@ -229,7 +326,7 @@ class PlaybackController(
     }
 
     private fun prepare(p: ExoPlayer, s: PlaySession) {
-        p.setMediaSource(mediaSource(s), resumeAtMs)
+        if (s.isLive) p.setMediaSource(mediaSource(s)) else p.setMediaSource(mediaSource(s), resumeAtMs)
         p.setPlaybackSpeed(rate)
         p.playWhenReady = resumePlaying
         p.prepare()
@@ -316,6 +413,18 @@ class PlaybackController(
         liveSocket = null
     }
 
+    private fun startFirstFrameFallback(sessionId: String) {
+        firstFrameJob?.cancel()
+        firstFrameJob = scope.launch {
+            while (isActive && !renderedFirstFrame && session?.sessionId == sessionId) {
+                delay(FIRST_FRAME_POLL_MS)
+                val p = player ?: continue
+                if (session?.sessionId != sessionId) break
+                if (checkFirstFrameFallback(p.isPlaying, p.playbackState, p.currentPosition)) break
+            }
+        }
+    }
+
     private fun startProgressLoop() {
         progressJob?.cancel()
         progressJob = scope.launch {
@@ -381,9 +490,15 @@ class PlaybackController(
     companion object {
         const val SEGMENT_MS = 360_000L
         const val BOOST_SPEED = 2f
+        const val FIRST_FRAME_POLL_MS = 100L
+        const val FIRST_FRAME_FALLBACK_ADVANCE_MS = 150L
 
         /** The rates the speed pickers offer. */
         val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+
+        /** Best-guess stage aspect while a card is resolving, before the stream reports its dimensions. */
+        internal fun expectedAspectFor(card: MediaCard): Float =
+            if (card.isVertical && card.aspect == Aspect.LANDSCAPE) Aspect.VERTICAL.ratio else card.aspect.ratio
 
         /** A live frame is one danmaku object or a `{items:[...]}` batch. */
         fun parseLiveFrame(text: String): List<DanmakuItem> =

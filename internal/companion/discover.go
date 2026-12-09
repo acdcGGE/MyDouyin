@@ -2,8 +2,12 @@ package companion
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,10 +18,17 @@ import (
 
 var mdnsGroup = &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
 
-const serviceDomain = ServiceType + ".local."
+const (
+	serviceDomain        = ServiceType + ".local."
+	unicastFallbackDelay = 350 * time.Millisecond
+	maxUnicastSubnets    = 2
+)
+
+// ErrProbeTimeout is returned when a direct UDP discovery probe gets no reply.
+var ErrProbeTimeout = errors.New("probe timed out")
 
 // responder answers discovery for a desktop: mDNS PTR queries for the
-// service, and broadcast probes on DiscoveryPort.
+// service, and broadcast or unicast probes on DiscoveryPort.
 type responder struct {
 	peer  func() Peer // the desktop as found, with the address facing the asker set by the responder
 	conns []net.PacketConn
@@ -26,10 +37,22 @@ type responder struct {
 
 func startResponder(peer func() Peer) *responder {
 	r := &responder{peer: peer}
-	if c, err := net.ListenMulticastUDP("udp4", nil, mdnsGroup); err == nil {
-		r.conns = append(r.conns, c)
-		r.wg.Add(1)
-		go r.serveMDNS(c)
+	mdnsBound := 0
+	for _, ifc := range multicastInterfaces() {
+		ifc := ifc
+		if c, err := net.ListenMulticastUDP("udp4", &ifc, mdnsGroup); err == nil {
+			r.conns = append(r.conns, c)
+			r.wg.Add(1)
+			go r.serveMDNS(c)
+			mdnsBound++
+		}
+	}
+	if mdnsBound == 0 {
+		if c, err := net.ListenMulticastUDP("udp4", nil, mdnsGroup); err == nil {
+			r.conns = append(r.conns, c)
+			r.wg.Add(1)
+			go r.serveMDNS(c)
+		}
 	}
 	if c, err := net.ListenPacket("udp4", ":"+strconv.Itoa(DiscoveryPort)); err == nil {
 		r.conns = append(r.conns, c)
@@ -37,6 +60,36 @@ func startResponder(peer func() Peer) *responder {
 		go r.serveProbe(c)
 	}
 	return r
+}
+
+func multicastInterfaces() []net.Interface {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []net.Interface
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagMulticast == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			n, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip := n.IP.To4()
+			if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+				continue
+			}
+			out = append(out, ifc)
+			break
+		}
+	}
+	return out
 }
 
 func (r *responder) close() {
@@ -171,43 +224,90 @@ func parseMDNS(b []byte, from *net.UDPAddr) (Peer, bool) {
 }
 
 // Discover looks for desktops for wait: an mDNS query and a broadcast
-// probe, both answered to this socket.
+// probe, falling back to a private /24 unicast sweep when multicast and
+// broadcast get no reply (such as 5 GHz Wi-Fi routers isolating L2 broadcasts).
 func Discover(ctx context.Context, wait time.Duration) ([]Peer, error) {
+	return discoverWith(ctx, wait, DiscoveryPort, broadcastAddrs(), lanUnicastTargets, true)
+}
+
+func discoverWith(ctx context.Context, wait time.Duration, probePort int, bcasts []net.IP, unicastTargets func() []net.IP, sendMDNS bool) ([]Peer, error) {
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{})
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
+	stopRead := context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Now()) })
+	defer stopRead()
+
 	q := dnsmessage.Message{Questions: []dnsmessage.Question{{
 		Name: dnsmessage.MustNewName(serviceDomain), Type: dnsmessage.TypePTR, Class: dnsmessage.ClassINET,
 	}}}
 	query, _ := q.Pack()
 	send := func() {
-		_, _ = c.WriteToUDP(query, mdnsGroup)
-		for _, b := range broadcastAddrs() {
-			_, _ = c.WriteToUDP([]byte(probeMessage), &net.UDPAddr{IP: b, Port: DiscoveryPort})
+		if sendMDNS {
+			_, _ = c.WriteToUDP(query, mdnsGroup)
+		}
+		for _, b := range bcasts {
+			_, _ = c.WriteToUDP([]byte(probeMessage), &net.UDPAddr{IP: b, Port: probePort})
 		}
 	}
 	send()
-	deadline := time.Now().Add(wait)
+
+	start := time.Now()
+	deadline := start.Add(wait)
 	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
 		deadline = dl
 	}
+	fallbackDelay := unicastFallbackDelay
+	if half := wait / 3; half > 0 && half < fallbackDelay {
+		fallbackDelay = half
+	}
+	fallbackAt := start.Add(fallbackDelay)
+
 	found := map[string]Peer{}
 	buf := make([]byte, 9000)
 	resent := false
+	unicastSent := false
+	var cachedTargets []net.IP
+	sendUnicast := func() {
+		if unicastTargets == nil {
+			return
+		}
+		if cachedTargets == nil {
+			cachedTargets = unicastTargets()
+		}
+		for _, ip := range cachedTargets {
+			if ctx.Err() != nil {
+				return
+			}
+			_, _ = c.WriteToUDP([]byte(probeMessage), &net.UDPAddr{IP: ip, Port: probePort})
+		}
+	}
+
 	for time.Now().Before(deadline) && ctx.Err() == nil {
-		_ = c.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		now := time.Now()
+		if len(found) == 0 && !unicastSent && !now.Before(fallbackAt) {
+			unicastSent = true
+			sendUnicast()
+		}
+		step := now.Add(100 * time.Millisecond)
+		if step.After(deadline) {
+			step = deadline
+		}
+		_ = c.SetReadDeadline(step)
 		n, from, err := c.ReadFromUDP(buf)
 		if err != nil {
 			if !resent && time.Until(deadline) < wait/2 {
 				send() // one more round for a lost packet
+				if len(found) == 0 && unicastSent {
+					sendUnicast()
+				}
 				resent = true
 			}
 			continue
 		}
 		var p Peer
-		if json.Unmarshal(buf[:n], &p) == nil && p.ID != "" {
+		if json.Unmarshal(buf[:n], &p) == nil && p.ID != "" && p.Port > 0 {
 			if p.Host == "" {
 				p.Host = from.IP.String()
 			}
@@ -223,6 +323,252 @@ func Discover(ctx context.Context, wait time.Duration) ([]Peer, error) {
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// ProbeHost sends a unicast UDP discovery probe to host:DiscoveryPort and
+// returns the desktop Peer advertising its live HTTP port.
+func ProbeHost(ctx context.Context, host string, wait time.Duration) (Peer, error) {
+	return probeHostPort(ctx, host, DiscoveryPort, wait)
+}
+
+func probeHostPort(ctx context.Context, host string, port int, wait time.Duration) (Peer, error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return Peer{}, errors.New("empty host")
+	}
+	if wait <= 0 {
+		wait = 2 * time.Second
+	}
+	ip4 := net.ParseIP(host).To4()
+	if ip4 == nil {
+		ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+		if err != nil {
+			return Peer{}, fmt.Errorf("resolve %s: %w", host, err)
+		}
+		for _, ip := range ips {
+			if v4 := ip.To4(); v4 != nil {
+				ip4 = v4
+				break
+			}
+		}
+		if ip4 == nil {
+			return Peer{}, fmt.Errorf("no IPv4 address for %s", host)
+		}
+	}
+
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	if err != nil {
+		return Peer{}, err
+	}
+	defer c.Close()
+	stopRead := context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Now()) })
+	defer stopRead()
+
+	target := &net.UDPAddr{IP: ip4, Port: port}
+	deadline := time.Now().Add(wait)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
+		deadline = dl
+	}
+	_, _ = c.WriteToUDP([]byte(probeMessage), target)
+	lastSent := time.Now()
+	buf := make([]byte, 2048)
+
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		now := time.Now()
+		if now.Sub(lastSent) >= 400*time.Millisecond {
+			_, _ = c.WriteToUDP([]byte(probeMessage), target)
+			lastSent = now
+		}
+		step := now.Add(200 * time.Millisecond)
+		if step.After(deadline) {
+			step = deadline
+		}
+		_ = c.SetReadDeadline(step)
+		n, from, err := c.ReadFromUDP(buf)
+		if err != nil {
+			continue
+		}
+		if from == nil || (!from.IP.Equal(ip4) && !(ip4.IsLoopback() && from.IP.IsLoopback())) {
+			continue
+		}
+		var p Peer
+		if json.Unmarshal(buf[:n], &p) != nil || p.Port <= 0 {
+			continue
+		}
+		if p.Host == "" {
+			p.Host = ip4.String()
+		}
+		return p, nil
+	}
+	if ctx.Err() != nil {
+		return Peer{}, ctx.Err()
+	}
+	return Peer{}, ErrProbeTimeout
+}
+
+// LocalLANAddrs returns this machine's non-loopback, non-link-local private
+// IPv4 addresses sorted with common home LAN ranges (192.168.x.x) first.
+func LocalLANAddrs() []string {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var ips []net.IP
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 || ifc.Flags&net.FlagPointToPoint != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			n, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			if ip4 := n.IP.To4(); isLANIPv4(ip4) {
+				ips = append(ips, ip4)
+			}
+		}
+	}
+	return rankLANIPs(ips)
+}
+
+func isLANIPv4(ip net.IP) bool {
+	ip4 := ip.To4()
+	return ip4 != nil && !ip4.IsLoopback() && !ip4.IsLinkLocalUnicast() && ip4.IsPrivate()
+}
+
+func lanIPPriority(ip4 net.IP) int {
+	switch {
+	case ip4[0] == 192 && ip4[1] == 168:
+		return 0
+	case ip4[0] == 10:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func rankLANIPs(ips []net.IP) []string {
+	seen := map[string]struct{}{}
+	unique := make([]net.IP, 0, len(ips))
+	for _, ip := range ips {
+		ip4 := ip.To4()
+		if !isLANIPv4(ip4) {
+			continue
+		}
+		s := ip4.String()
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		unique = append(unique, ip4)
+	}
+	sort.Slice(unique, func(i, j int) bool {
+		pi, pj := lanIPPriority(unique[i]), lanIPPriority(unique[j])
+		if pi != pj {
+			return pi < pj
+		}
+		return unique[i].String() < unique[j].String()
+	})
+	out := make([]string, len(unique))
+	for i, ip := range unique {
+		out[i] = ip.String()
+	}
+	return out
+}
+
+func lanUnicastTargets() []net.IP {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var nets []*net.IPNet
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 || ifc.Flags&net.FlagPointToPoint != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok {
+				nets = append(nets, n)
+			}
+		}
+	}
+	return subnetUnicastTargets(nets, maxUnicastSubnets)
+}
+
+func subnetUnicastTargets(nets []*net.IPNet, maxSubnets int) []net.IP {
+	if maxSubnets <= 0 {
+		return nil
+	}
+	type cand struct {
+		ip4   net.IP
+		mask  net.IPMask
+		base  uint32
+		bcast uint32
+	}
+	var cands []cand
+	for _, n := range nets {
+		if n == nil {
+			continue
+		}
+		ip4 := n.IP.To4()
+		if !isLANIPv4(ip4) {
+			continue
+		}
+		ones, bits := n.Mask.Size()
+		if bits != 32 || ones < 24 || ones >= 32 {
+			continue
+		}
+		mask := n.Mask
+		if len(mask) == 16 {
+			mask = mask[12:]
+		}
+		m32 := binary.BigEndian.Uint32(mask)
+		ip32 := binary.BigEndian.Uint32(ip4)
+		base := ip32 & m32
+		bcast := base | ^m32
+		cands = append(cands, cand{ip4: ip4, mask: mask, base: base, bcast: bcast})
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		pi, pj := lanIPPriority(cands[i].ip4), lanIPPriority(cands[j].ip4)
+		if pi != pj {
+			return pi < pj
+		}
+		return cands[i].base < cands[j].base
+	})
+
+	type subnetKey struct{ base, bcast uint32 }
+	seenSubnet := map[subnetKey]struct{}{}
+	var out []net.IP
+	subnets := 0
+	for _, c := range cands {
+		key := subnetKey{base: c.base, bcast: c.bcast}
+		if _, dup := seenSubnet[key]; dup {
+			continue
+		}
+		seenSubnet[key] = struct{}{}
+		self := binary.BigEndian.Uint32(c.ip4)
+		for cur := c.base + 1; cur < c.bcast; cur++ {
+			if cur == self {
+				continue
+			}
+			ip := make(net.IP, 4)
+			binary.BigEndian.PutUint32(ip, cur)
+			out = append(out, ip)
+		}
+		subnets++
+		if subnets >= maxSubnets {
+			break
+		}
+	}
+	return out
 }
 
 // broadcastAddrs is the limited broadcast and each IPv4 interface's

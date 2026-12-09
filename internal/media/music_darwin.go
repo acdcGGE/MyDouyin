@@ -4,58 +4,71 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"sync"
 	"time"
 
 	"github.com/ebitengine/purego/objc"
 )
 
-// Music plays a 图文 post's music: sound alone, looped over its part. On
-// macOS AVPlayer plays it, as it plays a video's sound, with no picture
-// output and no layer; the loudness tap and the volume are Live's.
 type Music struct {
 	l          *Live
 	start, end time.Duration // the part looped; end 0 for to the end
+	loop       bool
 	stop       chan struct{}
 	done       chan struct{}
 	closeOnce  sync.Once
 
-	mu  sync.Mutex
-	err error
+	mu    sync.Mutex
+	ended bool
+	err   error
 }
 
-// musicReadyWait bounds how long OpenMusic waits for AVPlayer to read the
-// music's head, under ctx.
 const musicReadyWait = 15 * time.Second
 
 // OpenMusic opens the music at url paused at start, once AVPlayer can play
 // it, as long as ctx lets it wait. It loops over [start, end), end 0 or
 // before start meaning to its end. Play starts it.
 func OpenMusic(ctx context.Context, url string, opts StreamOptions, start, end time.Duration) (*Music, error) {
+	return openMusic(ctx, url, opts, start, end, true)
+}
+
+func OpenAudio(ctx context.Context, url string, opts StreamOptions) (*Music, error) {
+	return openMusic(ctx, url, opts, 0, 0, false)
+}
+
+func openMusic(ctx context.Context, url string, opts StreamOptions, start, end time.Duration, loop bool) (*Music, error) {
 	l, err := openStreamOptions(ctx, url, opts, true, false)
 	if err != nil {
 		return nil, err
 	}
+	l.mu.Lock()
+	l.audioOnly = true
+	l.mu.Unlock()
 	l.Pause()
-	if end <= start {
+	if !loop {
+		start, end = 0, 0
+	} else if end <= start {
 		end = 0
 	}
-	m := &Music{l: l, start: max(0, start), end: end, stop: make(chan struct{}), done: make(chan struct{})}
+	m := &Music{l: l, start: max(0, start), end: end, loop: loop, stop: make(chan struct{}), done: make(chan struct{})}
 	wait, cancel := context.WithTimeout(ctx, musicReadyWait)
 	defer cancel()
 	if err := l.waitAudio(wait); err != nil {
 		l.Close()
 		return nil, err
 	}
-	if dur := l.Duration(); dur > 0 {
-		if m.start >= dur {
-			m.start, m.end = 0, 0
-		} else if m.end >= dur {
-			m.end = 0
+	if loop {
+		if dur := l.Duration(); dur > 0 {
+			if m.start >= dur {
+				m.start, m.end = 0, 0
+			} else if m.end >= dur {
+				m.end = 0
+			}
 		}
-	}
-	if m.start > 0 {
-		l.Seek(m.start)
+		if m.start > 0 {
+			l.Seek(m.start)
+		}
 	}
 	go m.run()
 	return m, nil
@@ -108,6 +121,12 @@ func (m *Music) run() {
 			return
 		case <-t.C:
 		}
+		m.mu.Lock()
+		ended := m.ended
+		m.mu.Unlock()
+		if ended {
+			continue
+		}
 		deadline := time.Now().Add(time.Minute)
 		_, err, _ := m.l.poll(&deadline)
 		switch {
@@ -117,13 +136,20 @@ func (m *Music) run() {
 				return
 			default:
 			}
+			if !m.loop {
+				m.l.Pause()
+				m.mu.Lock()
+				m.ended = true
+				m.mu.Unlock()
+				continue
+			}
 			m.l.Seek(m.start)
 		case err != nil:
 			m.mu.Lock()
 			m.err = err
 			m.mu.Unlock()
 			return
-		case m.end > 0 && m.Playing() && !m.l.Seeking() && m.l.Position() >= m.end:
+		case m.loop && m.end > 0 && m.Playing() && !m.l.Seeking() && m.l.Position() >= m.end:
 			m.l.Seek(m.start)
 		}
 	}
@@ -136,6 +162,26 @@ func (m *Music) SetVolume(v float64)     { m.l.SetVolume(v) }
 func (m *Music) SetLoudnessNorm(on bool) { m.l.SetLoudnessNorm(on) }
 func (m *Music) Position() time.Duration { return m.l.Position() }
 func (m *Music) Duration() time.Duration { return m.l.Duration() }
+
+func (m *Music) Seek(at time.Duration) {
+	m.l.Seek(max(0, at))
+	m.mu.Lock()
+	m.ended = false
+	m.mu.Unlock()
+}
+
+func (m *Music) SetSpeed(rate float64) {
+	if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return
+	}
+	m.l.SetSpeed(rate)
+}
+
+func (m *Music) Ended() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ended
+}
 
 // Playing reports whether the music plays, not paused or closed.
 func (m *Music) Playing() bool {

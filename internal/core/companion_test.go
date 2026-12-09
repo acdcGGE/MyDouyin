@@ -239,3 +239,82 @@ func TestImportFilesTVBoxPendingProgress(t *testing.T) {
 		t.Errorf("history after pending progress and import = %s, %v", b, err)
 	}
 }
+
+func TestCompPairHostPortAndAutoProbe(t *testing.T) {
+	srv := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir(), Name: "书房电脑"}, companion.Handlers{})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	t.Run("inline host:port splits port", func(t *testing.T) {
+		c := startCore(t, Config{DeviceID: "tv-inline", DeviceName: "TV"})
+		code, _ := srv.NewCode()
+		var out struct {
+			Paired   bool   `json:"paired"`
+			PeerName string `json:"peerName"`
+		}
+		st := call(t, c, "POST", "/api/v1/companion/pair", map[string]any{
+			"host": fmt.Sprintf("127.0.0.1:%d", srv.Port()),
+			"port": 0,
+			"code": code,
+		}, &out)
+		if st != http.StatusOK || !out.Paired || out.PeerName != "书房电脑" {
+			t.Fatalf("pair with host:port = %d %+v", st, out)
+		}
+	})
+
+	t.Run("port=0 probes host for live port", func(t *testing.T) {
+		c := startCore(t, Config{DeviceID: "tv-probe", DeviceName: "TV"})
+		probedHost := ""
+		c.comp.probeHost = func(_ context.Context, host string, _ time.Duration) (companion.Peer, error) {
+			probedHost = host
+			return companion.Peer{ID: "p1", Name: "书房电脑", Host: host, Port: srv.Port()}, nil
+		}
+		code, _ := srv.NewCode()
+		var out struct {
+			Paired bool `json:"paired"`
+		}
+		st := call(t, c, "POST", "/api/v1/companion/pair", map[string]any{
+			"host": "127.0.0.1",
+			"port": 0,
+			"code": code,
+		}, &out)
+		if st != http.StatusOK || !out.Paired || probedHost != "127.0.0.1" {
+			t.Fatalf("pair with port=0 = %d %+v probed=%q", st, out, probedHost)
+		}
+	})
+
+	t.Run("port=0 probe failure returns guidance", func(t *testing.T) {
+		c := startCore(t, Config{DeviceID: "tv-probe-fail", DeviceName: "TV"})
+		c.comp.probeHost = func(_ context.Context, _ string, _ time.Duration) (companion.Peer, error) {
+			return companion.Peer{}, companion.ErrProbeTimeout
+		}
+		var out struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		st := call(t, c, "POST", "/api/v1/companion/pair", map[string]any{
+			"host": "192.168.31.88",
+			"port": 0,
+			"code": "123456",
+		}, &out)
+		if st != http.StatusBadGateway || out.Error.Code != "pair_failed" || !strings.Contains(out.Error.Message, "IP:端口") {
+			t.Fatalf("probe fail = %d %+v", st, out)
+		}
+	})
+
+	t.Run("invalid port returns 400", func(t *testing.T) {
+		c := startCore(t, Config{DeviceID: "tv-bad-port", DeviceName: "TV"})
+		st := call(t, c, "POST", "/api/v1/companion/pair", map[string]any{
+			"host": "192.168.31.88:99999",
+			"port": 0,
+			"code": "123456",
+		}, nil)
+		if st != http.StatusBadRequest {
+			t.Fatalf("bad port status = %d, want 400", st)
+		}
+	})
+}

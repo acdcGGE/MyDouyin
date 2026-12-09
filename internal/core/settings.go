@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 )
 
@@ -31,6 +32,14 @@ type Settings struct {
 	// TikTok video plays in unless picked in the player; empty is 智能.
 	// TVBox lines, 人人视频 and live rooms have qualities of their own.
 	PreferredQuality string `json:"preferredQuality"`
+	// HiddenModes lists platforms the user chose to hide; at least one mode in
+	// AllModes always remains visible.
+	HiddenModes []Mode `json:"hiddenModes,omitempty"`
+	// NewModesDisabled hides newly added modes (not yet in KnownModes) by
+	// default when upgrading to a version that adds new platforms.
+	NewModesDisabled bool `json:"newModesDisabled,omitempty"`
+	// KnownModes tracks which modes this installation has already seen.
+	KnownModes []Mode `json:"knownModes,omitempty"`
 }
 
 var defaultSettings = Settings{
@@ -54,15 +63,79 @@ func openSettings(path string) *settingsStore {
 	if st.s.TikTokRegion == "" { // saved empty before it had a default
 		st.s.TikTokRegion = defaultSettings.TikTokRegion
 	}
+	reconcileModes(&st.s, AllModes)
 	return st
+}
+
+// reconcileModes normalizes HiddenModes, reconciles newly introduced modes
+// against KnownModes / NewModesDisabled, and guarantees DefaultMode is visible.
+func reconcileModes(s *Settings, all []Mode) {
+	if len(all) == 0 {
+		return
+	}
+	s.HiddenModes = dedupKnownModes(s.HiddenModes, all)
+	if len(s.HiddenModes) >= len(all) {
+		// Corrupted or hand-edited file hid everything: keep the first mode visible.
+		s.HiddenModes = slices.DeleteFunc(s.HiddenModes, func(m Mode) bool { return m == all[0] })
+	}
+	known := dedupKnownModes(s.KnownModes, all)
+	if len(known) == 0 {
+		// Fresh install or upgrade from pre-#414: mark all current modes as seen
+		// without hiding any existing platform.
+		s.KnownModes = append([]Mode(nil), all...)
+	} else {
+		for _, m := range all {
+			if slices.Contains(known, m) {
+				continue
+			}
+			known = append(known, m)
+			if s.NewModesDisabled && !slices.Contains(s.HiddenModes, m) && len(s.HiddenModes)+1 < len(all) {
+				s.HiddenModes = append(s.HiddenModes, m)
+			}
+		}
+		s.KnownModes = known
+	}
+	if s.DefaultMode == "" || !slices.Contains(all, s.DefaultMode) || slices.Contains(s.HiddenModes, s.DefaultMode) {
+		s.DefaultMode = firstVisibleMode(all, s.HiddenModes)
+	}
+}
+
+func dedupKnownModes(list, all []Mode) []Mode {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]Mode, 0, len(list))
+	for _, m := range list {
+		if slices.Contains(all, m) && !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func firstVisibleMode(all, hidden []Mode) Mode {
+	for _, m := range all {
+		if !slices.Contains(hidden, m) {
+			return m
+		}
+	}
+	return all[0]
+}
+
+func cloneSettings(s Settings) Settings {
+	s.DanmakuBlock = append([]string(nil), s.DanmakuBlock...)
+	s.HiddenModes = append([]Mode(nil), s.HiddenModes...)
+	s.KnownModes = append([]Mode(nil), s.KnownModes...)
+	return s
 }
 
 func (st *settingsStore) Get() Settings {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	s := st.s
-	s.DanmakuBlock = append([]string(nil), s.DanmakuBlock...)
-	return s
+	return cloneSettings(st.s)
 }
 
 // Patch applies the fields patch names over the current settings, saves,
@@ -70,8 +143,8 @@ func (st *settingsStore) Get() Settings {
 func (st *settingsStore) Patch(patch []byte) (old, cur Settings, err error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	old = st.s
-	next := st.s
+	old = cloneSettings(st.s)
+	next := cloneSettings(st.s)
 	if err := json.Unmarshal(patch, &next); err != nil {
 		return old, old, errBadRequest("设置格式不对：" + err.Error())
 	}
@@ -83,11 +156,37 @@ func (st *settingsStore) Patch(patch []byte) (old, cur Settings, err error) {
 	if _, ok := qualityRank[next.PreferredQuality]; next.PreferredQuality != "" && !ok {
 		return old, old, errBadRequest("未知分辨率：" + next.PreferredQuality)
 	}
+	if len(next.HiddenModes) > 0 {
+		dedup := make([]Mode, 0, len(next.HiddenModes))
+		for _, m := range next.HiddenModes {
+			valid, ok := parseMode(string(m))
+			if !ok {
+				return old, old, errBadRequest("未知模式：" + string(m))
+			}
+			if !slices.Contains(dedup, valid) {
+				dedup = append(dedup, valid)
+			}
+		}
+		if len(dedup) >= len(AllModes) {
+			return old, old, errBadRequest("至少保留一个启用的平台")
+		}
+		next.HiddenModes = dedup
+	} else {
+		next.HiddenModes = nil
+	}
+	known := dedupKnownModes(next.KnownModes, AllModes)
+	if len(known) == 0 {
+		known = append([]Mode(nil), AllModes...)
+	}
+	next.KnownModes = known
+	if next.DefaultMode == "" || slices.Contains(next.HiddenModes, next.DefaultMode) {
+		next.DefaultMode = firstVisibleMode(AllModes, next.HiddenModes)
+	}
 	if err := st.write(next); err != nil {
 		return old, old, err
 	}
 	st.s = next
-	return old, next, nil
+	return old, cloneSettings(next), nil
 }
 
 func (st *settingsStore) write(s Settings) error {

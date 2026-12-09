@@ -60,6 +60,8 @@ type dyDownloads struct {
 	gap      time.Duration // between a batch's steps, batchGap when 0
 	fails    int           // a batch's posts failed in a row
 	note     string        // how the last batch ended
+
+	pickingDir bool // 更改目录's folder picker is open (#366)
 }
 
 // A batch is 我的喜欢 or 我的收藏 downloaded whole (下载全部): one step
@@ -463,6 +465,12 @@ func (a *app) downloadsDialog(c *ui.Context) {
 			}
 			if iconButton(c.Key("dy-downloads-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 				d.open = false
+			}
+		})
+		ui.Row(c.Key("dy-downloads-dir")).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, tl(fmt.Sprintf("保存到 %s", shownDownloadDir()))).TextColor(pal.muted).FontSize(12.5).SingleLine().Grow(1).MinWidth(0)
+			if ui.Button(c.Key("dy-downloads-dir-pick"), tl("更改目录")).Disabled(d.pickingDir).Clicked() {
+				a.pickDownloadDir()
 			}
 		})
 		if b := d.batch; b != nil {

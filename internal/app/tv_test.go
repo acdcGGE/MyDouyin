@@ -860,7 +860,7 @@ func TestTVDefaultExternalPlayer(t *testing.T) {
 	a.tvAddSubscription("", "http://nas/t4/tok")
 	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
 	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "iina", Name: "IINA"}}, true
-	a.openSettings(settingsGeneral)
+	a.openSettings(settingsWatch)
 	a.settingsExtAdvOpen = true
 	tvFrames(a, tt, 1)
 	tvClickScrolled(t, a, tt, "默认使用外部播放器打开开关")
@@ -2725,8 +2725,8 @@ func TestTVCompanionInstallFromBanner(t *testing.T) {
 		t.Fatal(err)
 	}
 	tvFrames(a, tt, 1)
-	if !a.settingsOpen || a.settingsPage != settingsChannels || !a.settingsChanAdvOpen {
-		t.Fatalf("banner shortcut: settings=%v page=%v advOpen=%v", a.settingsOpen, a.settingsPage, a.settingsChanAdvOpen)
+	if !a.settingsOpen || a.settingsPage != settingsModes || a.settingsModeGroup != modeGroupVOD || !a.settingsTVAdvOpen {
+		t.Fatalf("banner shortcut: settings=%v page=%v group=%v advOpen=%v", a.settingsOpen, a.settingsPage, a.settingsModeGroup, a.settingsTVAdvOpen)
 	}
 	waitTV(t, a, tt, "progress", func() bool { return tt.HasText("下载中 5.0 / 10.0 MB") })
 	close(svc.installGate)
@@ -2800,14 +2800,14 @@ func TestTVCompanionDownloadLinks(t *testing.T) {
 }
 
 // tvOpenSettings opens 设置 from MyTV as its gear does, which lands on
-// 频道与账号 with the MyTV advanced section expanded for engine/TMDB tests.
+// 各模式专属 → 影视剧集 with MyTV's advanced section expanded for engine/TMDB tests.
 func tvOpenSettings(t *testing.T, a *app, tt *ui.Tester) {
 	t.Helper()
 	a.settingsOpen = true
-	a.settingsChanAdvOpen = true
+	a.settingsTVAdvOpen = true
 	tvFrames(a, tt, 1)
-	if a.settingsPage != settingsChannels {
-		t.Fatalf("设置 opened on page %v from MyTV, want 频道与账号", a.settingsPage)
+	if a.settingsPage != settingsModes || a.settingsModeGroup != modeGroupVOD {
+		t.Fatalf("设置 opened on page %v group %v from MyTV, want 各模式专属/影视剧集", a.settingsPage, a.settingsModeGroup)
 	}
 }
 

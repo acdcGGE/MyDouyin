@@ -406,15 +406,13 @@ func TestHGSettingsShowsHongguoAccount(t *testing.T) {
 	t.Parallel()
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1", Name: "追剧达人"}}
 	a, tt := newHGAuthTestApp(t, acct)
-	a.openSettings(settingsChannels)
+	a.openModeSettings(modeHongguo)
 	tt.Frame()
 	if !tt.HasText("红果账号") || !tt.HasText("追剧达人") || !tt.HasText("退出登录") {
-		t.Fatalf("channels page: %q", tt.Texts())
+		t.Fatalf("hongguo mode page: %q", tt.Texts())
 	}
-	tvClickScrolled(t, a, tt, "高级 · 红果签名与 MyTV 引擎")
-	tt.Frame()
 	if !tt.HasText("红果匿名设备") {
-		t.Fatalf("hongguo advanced section: %q", tt.Texts())
+		t.Fatalf("hongguo network & signer section: %q", tt.Texts())
 	}
 }
 

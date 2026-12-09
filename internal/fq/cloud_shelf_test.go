@@ -285,6 +285,8 @@ func TestCloudShelfBatchChunkingAndPartialHydration(t *testing.T) {
 		case "/api/book/simple/info":
 			// Non-auth partial hydration failure: book IDs and multidetail fields must still persist with a warning.
 			_, _ = io.WriteString(w, `{"code":5001,"message":"partial backend error","data":{}}`)
+		case "/reading/bookapi/read_history/list/v:version/":
+			_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"data_list":[],"has_more":false}}`)
 		default:
 			http.NotFound(w, r)
 		}

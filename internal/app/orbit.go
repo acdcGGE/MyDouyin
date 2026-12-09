@@ -1101,6 +1101,10 @@ func (a *app) topRight(c *ui.Context) {
 			}
 		} else if a.mode == modeFanqie && a.fq != nil {
 			a.fqTopRight(c)
+		} else if a.mode == modeLive && a.ml != nil {
+			a.liveTopRight(c)
+		} else if a.mode == modeXimalaya && a.xm != nil {
+			a.xmTopRight(c, nameW)
 		}
 		if !horizSplit {
 			ui.Box(c.Key("settings-wrap")).Children(func() {

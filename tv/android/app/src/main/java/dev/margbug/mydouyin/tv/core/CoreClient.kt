@@ -164,6 +164,11 @@ class CoreClient(
         get<DiskListing>(v1("tvbox", "disk", "list").addQueryParameter("sourceId", sourceId).addQueryParameter("path", path)).entries
     suspend fun liveGroups(): List<LiveGroup> = get<LiveGroups>(v1("tvbox", "live", "groups")).groups
 
+    /** An empty [item] is where the book was left, else its first chapter. */
+    suspend fun readChapter(book: String, item: String = ""): ReadChapter =
+        get(v1("fanqie", "chapter").addQueryParameter("book", book).addQueryParameter("item", item))
+    suspend fun saveReadProgress(p: ReadProgress) { post<ReadProgress, Map<String, Boolean>>(v1("fanqie", "progress"), p) }
+
     // --- accounts ---
 
     suspend fun authStatus(): AuthStatus = get(v1("auth", "status"))

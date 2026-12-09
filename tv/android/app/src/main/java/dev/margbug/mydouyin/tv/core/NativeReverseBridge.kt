@@ -50,11 +50,28 @@ internal enum class WebLoginSite(
     private val domain: String,
     val loginUrl: String,
     private val sessionCookies: Set<String>,
+    val cookieUrl: String = "https://www.$domain/",
 ) {
     DOUYIN(Mode.DOUYIN, "douyin.com", "https://www.douyin.com/user/self", setOf("sessionid")),
-    TIKTOK(Mode.TIKTOK, "tiktok.com", "https://www.tiktok.com/login", setOf("sessionid", "sessionid_ss", "sid_tt"));
-
-    val cookieUrl: String get() = "https://www.$domain/"
+    TIKTOK(Mode.TIKTOK, "tiktok.com", "https://www.tiktok.com/login", setOf("sessionid", "sessionid_ss", "sid_tt")),
+    FANQIE(
+        Mode.FANQIE,
+        "fanqienovel.com",
+        "https://fanqienovel.com/main/writer/login",
+        setOf(
+            "sessionid",
+            "sessionid_ss",
+            "sid_tt",
+            "sid_guard",
+            "sid_ucp_v1",
+            "ssid_ucp_v1",
+            "tt_sessionid",
+            "uid_tt",
+            "uid_tt_ss",
+        ),
+        cookieUrl = "https://fanqienovel.com/",
+    ),
+    XIMALAYA(Mode.XIMALAYA, "ximalaya.com", "https://passport.ximalaya.com/page/web/login", setOf("1&_token", "1%26_token", "_token"));
 
     fun allowsNavigation(url: String): Boolean {
         val target = url.toHttpUrlOrNull() ?: return false

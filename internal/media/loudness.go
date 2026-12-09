@@ -21,6 +21,7 @@ const (
 	LoudnessPCMMaxCutDB      = 18.0
 	LoudnessLimiterCeiling   = 0.89125 // -1.0 dBFS: the limiter's knee
 	LoudnessSilenceGateDBFS  = -50.0
+	MaxVolumeGain            = 3.0 // 300% boost ceiling for live/split-audio paths
 )
 
 const (
@@ -324,9 +325,11 @@ func (s *ScalarLeveler) Gain() float64 {
 }
 
 // EffectiveVolume is the volume to hand the player for the user's volume.
+// When levelling is disabled, userVol may exceed 1.0 up to MaxVolumeGain for
+// backends that support software gain (splitAudio / GStreamer volume).
 func (s *ScalarLeveler) EffectiveVolume(userVol float64, enabled bool) float64 {
 	if !enabled {
-		return clamp(userVol, 0, 1)
+		return clamp(userVol, 0, MaxVolumeGain)
 	}
 	return clamp(userVol*s.Gain(), 0, 1)
 }

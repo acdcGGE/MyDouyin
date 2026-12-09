@@ -66,21 +66,24 @@ func TestSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.settingsOpen || !tt.HasText("播完自动连播") || !tt.HasText("跳过直播间") || !tt.HasText("音量均衡") {
+	if !a.settingsOpen || a.settingsPage != settingsModes || !tt.HasText("跳过直播间") || !tt.HasText("抖音启动页") {
 		t.Fatalf("dialog: %q", tt.Texts())
 	}
 	// Each page shows alone, chosen at the side.
-	if err := tt.Click("通用"); err != nil {
+	if err := tt.Click("备份与关于"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if !tt.HasText("开发版") || !tt.HasText("这个版本不是正式打包的，不能自动更新") || tt.HasText("播完自动连播") {
-		t.Fatalf("通用 page: %q", tt.Texts())
+		t.Fatalf("备份与关于 page: %q", tt.Texts())
 	}
-	if err := tt.Click("观影"); err != nil {
+	if err := tt.Click("播放与弹幕"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if !tt.HasText("播完自动连播") || !tt.HasText("音量均衡") {
+		t.Fatalf("播放与弹幕 page: %q", tt.Texts())
+	}
 	if err := tt.Click("连播开关"); err != nil {
 		t.Fatal(err)
 	}
@@ -490,13 +493,7 @@ func TestSettingsSelectPopupBackgroundOpaque(t *testing.T) {
 			a.orbit.theme = theme
 			tt := newTester(a)
 			tt.Frame()
-			if err := tt.Click("频道与账号"); err != nil {
-				t.Fatal(err)
-			}
-			tt.Frame()
-			if err := tt.Click("TikTok 区域选择"); err != nil {
-				t.Fatal(err)
-			}
+			tvClickScrolled(t, a, tt, "TikTok 区域选择")
 			tt.Frame()
 			if !tt.HasText("JP") || !tt.HasText("TW") {
 				t.Fatalf("select popup did not open: %q", tt.Texts())
@@ -593,7 +590,7 @@ func TestLaunchPageSetting(t *testing.T) {
 	}
 
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, settingsFile: file})
-	a.openSettings(settingsChannels)
+	a.openModeSettings(modeDouyin)
 	tt := newTester(a)
 	tt.Frame()
 	tvClickScrolled(t, a, tt, "抖音启动页")
@@ -614,5 +611,269 @@ func TestLaunchPageSetting(t *testing.T) {
 	next.loadSettings(file)
 	if next.launchRoot() != next.picks {
 		t.Fatalf("精选 chosen: the next launch opens on %q", next.launchRoot().title)
+	}
+}
+
+// Clicking 设置 from any mode lands on 各模式专属 pre-selected to that mode's
+// group, places the active mode's card first with 当前正在使用, and offers a
+// quick-jump button back from global pages.
+func TestSettingsSmartContextEntryAndQuickJump(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		mode      appMode
+		wantGroup modeGroupID
+		firstCard string
+		sibCard   string
+	}{
+		{"douyin", modeDouyin, modeGroupShort, "抖音（MyDouyin）", "TikTok（MyTikTok）"},
+		{"bili", modeBili, modeGroupVideo, "哔哩哔哩（MyBili）", "YouTube（MyYouTube）"},
+		{"tvbox", modeTVBox, modeGroupVOD, "MyTV 影视（TVBox 订阅与网盘）", "人人视频（MyRenren）"},
+		{"fanqie", modeFanqie, modeGroupRead, "番茄小说（MyFanqie）", "喜马拉雅（MyXimalaya）"},
+		{"hongguo", modeHongguo, modeGroupHongguo, "红果短剧 · 播放与浏览", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := withRoots(&app{
+				pages:  []*page{stub("推荐", 1)},
+				mode:   tc.mode,
+				posted: make(chan func(), 16),
+			})
+			tt := newTester(a)
+			tt.SetSize(1024, 720)
+			a.settingsOpen = true
+			tt.Frame()
+			if a.settingsPage != settingsModes || a.settingsModeGroup != tc.wantGroup {
+				t.Fatalf("mode %v opened page=%v group=%v, want settingsModes/%v", tc.mode, a.settingsPage, a.settingsModeGroup, tc.wantGroup)
+			}
+			if !tt.HasText("当前正在使用") {
+				t.Fatalf("mode %v missing 当前正在使用 badge: %q", tc.mode, tt.Texts())
+			}
+			firstRect, ok := tt.Find(tc.firstCard)
+			if !ok {
+				t.Fatalf("mode %v missing active card %q: %q", tc.mode, tc.firstCard, tt.Texts())
+			}
+			if tc.sibCard != "" {
+				sibRect, ok := tt.Find(tc.sibCard)
+				if !ok {
+					t.Fatalf("mode %v missing sibling card %q: %q", tc.mode, tc.sibCard, tt.Texts())
+				}
+				if firstRect.Y >= sibRect.Y {
+					t.Fatalf("mode %v active card %q (Y=%.1f) should appear above sibling %q (Y=%.1f)", tc.mode, tc.firstCard, firstRect.Y, tc.sibCard, sibRect.Y)
+				}
+			}
+			// Navigate to a global page, then use the header quick-jump button to return.
+			if err := tt.Click("网络与互联"); err != nil {
+				t.Fatalf("click 网络与互联: %v", err)
+			}
+			tt.Frame()
+			if a.settingsPage != settingsNetwork {
+				t.Fatalf("expected settingsNetwork, got %v", a.settingsPage)
+			}
+			if err := tt.Click("当前模式设置"); err != nil {
+				t.Fatalf("click quick-jump 当前模式设置: %v; texts=%q", err, tt.Texts())
+			}
+			tt.Frame()
+			if a.settingsPage != settingsModes || a.settingsModeGroup != tc.wantGroup {
+				t.Fatalf("quick-jump landed on page=%v group=%v, want settingsModes/%v", a.settingsPage, a.settingsModeGroup, tc.wantGroup)
+			}
+		})
+	}
+}
+
+// The 6 mode-group capsules inside 各模式专属 stay on a strict single row
+// (identical Y coordinates, zero line wrap) and switch cleanly across all 6 groups.
+func TestSettingsSingleRowModeGroupCapsules(t *testing.T) {
+	t.Parallel()
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, c: &dy.Client{}})
+	tt := newTester(a)
+	tt.SetSize(1024, 720)
+	a.openModeSettings(modeDouyin)
+	tt.Frame()
+
+	pills := []struct {
+		label string
+		group modeGroupID
+		want  string
+	}{
+		{"短视频", modeGroupShort, "抖音启动页"},
+		{"红果", modeGroupHongguo, "红果网络与签名"},
+		{"视频社区", modeGroupVideo, "B 站空降助手"},
+		{"影视剧集", modeGroupVOD, "MyTV 片源"},
+		{"聚合直播", modeGroupLive, "四平台直播状态"},
+		{"阅读听书", modeGroupRead, "番茄小说（MyFanqie）"},
+	}
+
+	var baseY float32
+	for i, p := range pills {
+		r, ok := tt.Find(p.label)
+		if !ok {
+			t.Fatalf("missing mode-group capsule %q: %q", p.label, tt.Texts())
+		}
+		if i == 0 {
+			baseY = r.Y
+		} else if math.Abs(float64(r.Y-baseY)) > 1.0 {
+			t.Fatalf("capsule %q wrapped to Y=%.1f, want single-row Y=%.1f", p.label, r.Y, baseY)
+		}
+	}
+
+	for _, p := range pills {
+		if err := tt.Click(p.label); err != nil {
+			t.Fatalf("click capsule %q: %v", p.label, err)
+		}
+		tt.Frame()
+		if a.settingsModeGroup != p.group {
+			t.Fatalf("after clicking %q: settingsModeGroup=%v, want %v", p.label, a.settingsModeGroup, p.group)
+		}
+		if !tt.HasText(p.want) {
+			t.Fatalf("group %q missing expected content %q: %q", p.label, p.want, tt.Texts())
+		}
+	}
+}
+
+// Hongguo network/signing is cleanly decoupled from MyTV TMDB/engine, and
+// Douyin + TikTok accounts coexist under 短视频 without state corruption.
+func TestSettingsDecoupledHongguoMyTVAndCoexistingShortAccounts(t *testing.T) {
+	t.Parallel()
+	a := withRoots(&app{
+		pages:    []*page{stub("推荐", 1)},
+		c:        &dy.Client{},
+		signedIn: true,
+		me:       dy.User{Name: "抖音主号"},
+		ttSnap:   &platformSnapshot{signedIn: true, me: dy.User{Name: "TikTok号"}},
+	})
+	tt := newTester(a)
+	tt.SetSize(1024, 720)
+	a.openModeSettings(modeDouyin)
+	tt.Frame()
+
+	// Both Douyin and TikTok account rows coexist simultaneously.
+	for _, want := range []string{"抖音账号", "抖音主号", "TikTok 账号", "TikTok号"} {
+		if !tt.HasText(want) {
+			t.Fatalf("短视频 missing %q: %q", want, tt.Texts())
+		}
+	}
+
+	// Collapsing sibling TikTok card hides its rows and keeps Douyin intact; clicking again expands it.
+	tvClickScrolled(t, a, tt, "TikTok（MyTikTok）")
+	tt.Frame()
+	if !a.settingsCollapsedMode[modeTikTok] || tt.HasText("TikTok 区域") || !tt.HasText("抖音启动页") {
+		t.Fatalf("collapsing TikTok sibling failed: collapsed=%v texts=%q", a.settingsCollapsedMode[modeTikTok], tt.Texts())
+	}
+	tvClickScrolled(t, a, tt, "TikTok（MyTikTok）")
+	tt.Frame()
+	if a.settingsCollapsedMode[modeTikTok] || !tt.HasText("TikTok 区域") {
+		t.Fatalf("expanding TikTok sibling failed: collapsed=%v texts=%q", a.settingsCollapsedMode[modeTikTok], tt.Texts())
+	}
+
+	// While in TikTok mode, Douyin's inactive state is read from dySnap without corrupting TikTok's active state.
+	a.mode = modeTikTok
+	a.dySnap = &platformSnapshot{signedIn: true, me: dy.User{Name: "后台抖音"}}
+	a.signedIn, a.me = true, dy.User{Name: "当前TikTok"}
+	a.openModeSettings(modeTikTok)
+	tt.Frame()
+	for _, want := range []string{"TikTok 账号", "当前TikTok", "抖音账号", "后台抖音"} {
+		if !tt.HasText(want) {
+			t.Fatalf("TikTok mode missing coexisting account %q: %q", want, tt.Texts())
+		}
+	}
+
+	// Hongguo has its own network/signer card with zero MyTV coupling.
+	a.openModeSettings(modeHongguo)
+	tt.Frame()
+	if !tt.HasText("红果网络与签名") || !tt.HasText("红果签名服务地址") || tt.HasText("TMDB 密钥") {
+		t.Fatalf("Hongguo page coupling check failed: %q", tt.Texts())
+	}
+
+	// MyTV has its own TMDB/Android engine disclosure with zero Hongguo coupling.
+	a.openModeSettings(modeTVBox)
+	tt.Frame()
+	if !tt.HasText("MyTV 高级 · TMDB 与安卓源引擎") || tt.HasText("红果签名服务地址") || tt.HasText("红果匿名设备") {
+		t.Fatalf("MyTV page coupling check failed: %q", tt.Texts())
+	}
+}
+
+// Typing into the sidebar global search box finds matching rows across all
+// modes and global pages with source breadcrumbs, and clicking a nav tab clears search.
+func TestSettingsGlobalSearch(t *testing.T) {
+	t.Parallel()
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, c: &dy.Client{}})
+	tt := newTester(a)
+	tt.SetSize(1024, 720)
+	a.openModeSettings(modeDouyin)
+	tt.Frame()
+
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{"TMDB", []string{"搜索结果", "MyTV 高级 · TMDB 与安卓源引擎"}},
+		{"空降", []string{"搜索结果", "B 站空降助手"}},
+		{"代理", []string{"搜索结果", "海外网络代理", "红果绕过系统代理"}},
+		{"proxy", []string{"搜索结果", "海外网络代理"}},
+	} {
+		a.settingsQuery = tc.query
+		tt.Frame()
+		for _, w := range tc.want {
+			if !tt.HasText(w) {
+				t.Fatalf("search %q missing %q: %q", tc.query, w, tt.Texts())
+			}
+		}
+	}
+
+	// Empty-state message when nothing matches.
+	a.settingsQuery = "xyzzy_no_match"
+	tt.Frame()
+	if !tt.HasText("没有匹配的设置项") {
+		t.Fatalf("unmatched query missing empty state: %q", tt.Texts())
+	}
+
+	// Clicking any sidebar nav item clears the query and displays that page.
+	if err := tt.Click("外观与窗口"); err != nil {
+		t.Fatalf("click 外观与窗口: %v", err)
+	}
+	tt.Frame()
+	if a.settingsQuery != "" || a.settingsPage != settingsLook || !tt.HasText("主题模式") {
+		t.Fatalf("nav click did not clear search: query=%q page=%v texts=%q", a.settingsQuery, a.settingsPage, tt.Texts())
+	}
+}
+
+// Shortcuts page scope filter pills narrow visible shortcut groups in one click.
+func TestSettingsKeysScopeFilterPills(t *testing.T) {
+	t.Parallel()
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	tt := newTester(a)
+	tt.SetSize(1024, 720)
+	a.openSettings(settingsKeys)
+	tt.Frame()
+
+	for _, pill := range []string{"全部", "全局与切模式", "通用播放", "抖音 · TikTok", "红果短剧", "哔哩哔哩", "番茄阅读"} {
+		if !tt.HasText(pill) {
+			t.Fatalf("shortcuts page missing scope pill %q: %q", pill, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("哔哩哔哩"); err != nil {
+		t.Fatalf("click 哔哩哔哩 pill: %v", err)
+	}
+	tt.Frame()
+	if a.settingsKeyScope != "bili" || !tt.HasText("三连") || tt.HasText("老板键") {
+		t.Fatalf("bili scope filter failed: scope=%q texts=%q", a.settingsKeyScope, tt.Texts())
+	}
+
+	if err := tt.Click("番茄阅读"); err != nil {
+		t.Fatalf("click 番茄阅读 pill: %v", err)
+	}
+	tt.Frame()
+	if a.settingsKeyScope != "fanqie" || !tt.HasText("下一章") || tt.HasText("三连") {
+		t.Fatalf("fanqie scope filter failed: scope=%q texts=%q", a.settingsKeyScope, tt.Texts())
+	}
+
+	if err := tt.Click("全部"); err != nil {
+		t.Fatalf("click 全部 pill: %v", err)
+	}
+	tt.Frame()
+	if a.settingsKeyScope != "all" || !tt.HasText("老板键") || !tt.HasText("三连") {
+		t.Fatalf("all scope filter did not restore groups: scope=%q texts=%q", a.settingsKeyScope, tt.Texts())
 	}
 }

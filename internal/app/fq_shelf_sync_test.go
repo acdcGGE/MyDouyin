@@ -33,6 +33,8 @@ func TestFQShelfSyncAutoSyncAndCooldown(t *testing.T) {
 			_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"detail_list":[{"book_id":"7143038691944959011","book_name":"十日终焉","serial_count":"1496"},{"book_id":"7475670062314032152","book_name":"三体I","serial_count":"42"}]}}`)
 		case "/api/book/simple/info":
 			_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"bookList":[{"book_id":"7143038691944959011","book_name":"十日终焉","book_type":"0"},{"book_id":"7475670062314032152","book_name":"三体I","book_type":"0"}]}}`)
+		case "/reading/bookapi/read_history/list/v:version/":
+			_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"data_list":[],"has_more":false}}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -124,6 +126,8 @@ func TestFQShelfSyncFailureShowsBannerAndKeepsLocal(t *testing.T) {
 			_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"detail_list":[{"book_id":"7143038691944959011","book_name":"十日终焉"}]}}`)
 		case "/api/book/simple/info":
 			_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"bookList":[{"book_id":"7143038691944959011","book_name":"十日终焉","book_type":"0"}]}}`)
+		case "/reading/bookapi/read_history/list/v:version/":
+			_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"data_list":[],"has_more":false}}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -206,6 +210,8 @@ func TestFQShelfSyncBuiltinAddRemoveAndRollback(t *testing.T) {
 		switch r.URL.Path {
 		case "/reading/bookapi/bookshelf/info/v:version/":
 			_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"book_shelf_info":[]}}`)
+		case "/reading/bookapi/read_history/list/v:version/":
+			_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"data_list":[],"has_more":false}}`)
 		case "/reading/bookapi/bookshelf/add/v:version":
 			addCalls.Add(1)
 			var body map[string]any
