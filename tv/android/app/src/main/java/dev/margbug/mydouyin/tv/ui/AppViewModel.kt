@@ -1385,7 +1385,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         update = r.copy(needsPermission = false, installing = true)
         updateJob?.cancel()
         updateJob = viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { ApkInstall.start(app, File(r.path)) }
+            val result = runCatching { withContext(Dispatchers.IO) { ApkInstall.start(app, File(r.path)) } }
+                .getOrElse { t ->
+                    if (t is CancellationException) throw t
+                    ApkInstallResult.Failed(t.message ?: "启动安装失败")
+                }
             val cur = update as? UpdateUi.Ready ?: return@launch
             update = when (result) {
                 ApkInstallResult.SessionCommitted -> cur

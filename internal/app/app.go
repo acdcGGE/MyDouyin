@@ -296,6 +296,7 @@ func (h *stageHUD) want(s *slot, now time.Time, px, py float32, over, pinned, cl
 func (a *app) setClear(on bool) {
 	a.clear = on
 	if on {
+		a.chaptersOpen = false
 		a.stageHUD.activeAt = time.Time{}
 	}
 }
@@ -453,41 +454,43 @@ type app struct {
 	dmSprites      dmSpriteCache           // cached GPU canvases for flying bullet comments
 	dmSettingsOpen bool                    // the bar's danmaku style popover
 
-	quality     string  // the definition chosen, "" or "智能" for Douyin's pick
-	liveQuality string  // the live room definition chosen, "" or "智能" for live default
-	ytQuality   int     // MyYouTube's 固定画质: the height each video starts at, 0 for 自动 (#128)
-	ytTheater   bool    // MyYouTube opens videos in 剧场, as its 剧场 button last left it (#130)
-	volume      float64 // 0 to 1
-	muted       bool
-	clear       bool    // 清屏: the video alone, without its text, rail or bullet comments
-	keepOverlay bool    // 沉浸播放 off: Douyin's bar, caption and rail stay while it plays (#143)
-	dockLabels  bool    // 侧栏显示文字: the dock's names stay under its icons (#151)
-	theater     bool    // 网页全屏: the video fills the window, the dock and bars away
-	theaterPrev bool    // theater as it was when full screen came on, which leaving it by toggle restores (#24)
-	winFS       bool    // window full-screen state when win is nil (tests)
-	topLeftEnd  float32 // the top bar's left group's right edge, as laid out last (searchField)
-	topRightX   float32 // the top-right buttons' left edge, as laid out last
-	accountRect ui.Rect // the account card's box as laid out last, which the pointer may cross into from the picture (orbit.go)
-	accountMute bool    // a press put the account card away until the pointer leaves the picture
-	mineFrom    []*page // the pages 我的 was opened over, which its back button returns to
-	autoTheater bool    // 网页全屏 came on as the window shrank, and goes as it grows (syncMinSize)
-	wasSmall    bool    // the window was smaller than the regular layout needs, as last laid out
-	lastMinW    int     // last modeMinSize width seen by syncMinSize
-	regularSize [2]int  // the window's size as the regular layout last had it
-	minSize     [2]int  // the least size last given the window
-	qualityOpen bool    // the bar's menus
-	speedOpen   bool
-	volumeOpen  bool
-	volumeRect  ui.Rect      // the volume slider's box as laid out last, so the speaker and it hover as one
-	volumeHeld  bool         // the volume slider pressed: it stays open while the drag strays
-	pip         *mygo.Window // 小窗, which shows the current video over other windows
-	pipOn       bool
-	pipRatio    float64   // the width/height 小窗 was last shaped to (fitPip), 0 for none yet
-	pipShape    string    // 小窗方向, a pipShapes value: "" follows the picture (#371)
-	pipNavAt    time.Time // 小窗's last wheel or ↑/↓ step (pipStep)
-	stealth     stealth   // 隐身模式 (#370)
-	alwaysOnTop bool      // 窗口置顶: session-only, resets to false on restart
-	seeThrough  float64   // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
+	quality        string  // the definition chosen, "" or "智能" for Douyin's pick
+	liveQuality    string  // the live room definition chosen, "" or "智能" for live default
+	ytQuality      int     // MyYouTube's 固定画质: the height each video starts at, 0 for 自动 (#128)
+	ytTheater      bool    // MyYouTube opens videos in 剧场, as its 剧场 button last left it (#130)
+	volume         float64 // 0 to 1
+	muted          bool
+	clear          bool    // 清屏: the video alone, without its text, rail or bullet comments
+	keepOverlay    bool    // 沉浸播放 off: Douyin's bar, caption and rail stay while it plays (#143)
+	dockLabels     bool    // 侧栏显示文字: the dock's names stay under its icons (#151)
+	theater        bool    // 网页全屏: the video fills the window, the dock and bars away
+	theaterPrev    bool    // theater as it was when full screen came on, which leaving it by toggle restores (#24)
+	winFS          bool    // window full-screen state when win is nil (tests)
+	topLeftEnd     float32 // the top bar's left group's right edge, as laid out last (searchField)
+	topRightX      float32 // the top-right buttons' left edge, as laid out last
+	accountRect    ui.Rect // the account card's box as laid out last, which the pointer may cross into from the picture (orbit.go)
+	accountMute    bool    // a press put the account card away until the pointer leaves the picture
+	mineFrom       []*page // the pages 我的 was opened over, which its back button returns to
+	autoTheater    bool    // 网页全屏 came on as the window shrank, and goes as it grows (syncMinSize)
+	wasSmall       bool    // the window was smaller than the regular layout needs, as last laid out
+	lastMinW       int     // last modeMinSize width seen by syncMinSize
+	regularSize    [2]int  // the window's size as the regular layout last had it
+	minSize        [2]int  // the least size last given the window
+	qualityOpen    bool    // the bar's menus
+	speedOpen      bool
+	volumeOpen     bool
+	chaptersOpen   bool
+	chaptersReveal bool
+	volumeRect     ui.Rect      // the volume slider's box as laid out last, so the speaker and it hover as one
+	volumeHeld     bool         // the volume slider pressed: it stays open while the drag strays
+	pip            *mygo.Window // 小窗, which shows the current video over other windows
+	pipOn          bool
+	pipRatio       float64   // the width/height 小窗 was last shaped to (fitPip), 0 for none yet
+	pipShape       string    // 小窗方向, a pipShapes value: "" follows the picture (#371)
+	pipNavAt       time.Time // 小窗's last wheel or ↑/↓ step (pipStep)
+	stealth        stealth   // 隐身模式 (#370)
+	alwaysOnTop    bool      // 窗口置顶: session-only, resets to false on restart
+	seeThrough     float64   // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
 	// minimizeToTray hides the window in the tray as it is minimized, and
 	// trayKeepsPlaying keeps what plays playing there (#362).
 	minimizeToTray, trayKeepsPlaying bool
@@ -581,6 +584,7 @@ type app struct {
 	// replies pages through a comment's replies; a test puts its own.
 	replies       func(videoID, commentID string) dy.Pager[dy.Comment]
 	openAuthorFn  func(p *page, name, id string) // test override for openAuthor
+	openLoginFn   func()                         // test override for openLogin
 	fetchLiveRoom func(ctx context.Context, webRID string) (dy.Video, error)
 	openLive      func(ctx context.Context, url string, native bool) (players, error)
 	// keepAwake keeps the computer, and with display the display, from
@@ -641,6 +645,7 @@ type app struct {
 	groupLast      [modeGroupCount]appMode // last active mode remembered per mode group
 	groupLastSet   [modeGroupCount]bool
 	modes          modeLayout    // their order and the ones hidden from the lists (#197)
+	dyDock         dyDockLayout  // Douyin's left sidebar order and hidden entries (#449)
 	edge           modeDock      // the mode switcher out of the window's left edge
 	dockOff        bool          // 边缘浮窗 off: the left edge brings no dock out
 	dragTrack      modeDragTrack // a mode dragged out of the menu or the dock, to go beside (split_drag.go)
@@ -2746,8 +2751,8 @@ func (a *app) escape() {
 		a.pluginEscape()
 		return
 	}
-	if a.dmSettingsOpen || a.subtitleOpen || a.qualityOpen || a.speedOpen || a.volumeOpen || a.moreOpen || a.shareOpen {
-		a.dmSettingsOpen, a.subtitleOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.moreOpen, a.shareOpen = false, false, false, false, false, false, false
+	if a.dmSettingsOpen || a.subtitleOpen || a.qualityOpen || a.speedOpen || a.volumeOpen || a.chaptersOpen || a.moreOpen || a.shareOpen {
+		a.dmSettingsOpen, a.subtitleOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen, a.moreOpen, a.shareOpen = false, false, false, false, false, false, false, false
 		return
 	}
 	if chat := a.liveChat; chat != nil && chat.gifts.open {
@@ -3203,6 +3208,7 @@ func (a *app) open(p *page) {
 	}
 	a.pages = append(a.pages, p)
 	a.sheet = nil
+	a.chaptersOpen = false
 	a.paused = false
 	a.fill()
 }
@@ -3434,6 +3440,7 @@ func (a *app) loadAccount() {
 // A grid page playing goes back to its covers first.
 func (a *app) back() {
 	a.mentionSeq++
+	a.chaptersOpen = false
 	if p := a.cur(); p.grid && p.playing {
 		p.paused = a.paused
 		if p.idx < len(p.list) {
@@ -4139,6 +4146,7 @@ func (a *app) stepVideo(p *page, d int, now time.Time) {
 
 func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 	a.lastNav = now
+	a.chaptersOpen = false
 	prev := a.sheet
 	if prev == nil {
 		prev = p.sheetAway

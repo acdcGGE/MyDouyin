@@ -60,6 +60,8 @@ type settings struct {
 	StartPage        string        `json:"startPage,omitempty"`   // 抖音's launch page: "" for 引力场, "picks" or "feed" (#257)
 	ModeOrder        []string      `json:"modeOrder,omitempty"`   // the modes' order in the lists, by appMode.String; nil for appMode's (#197)
 	HiddenModes      []string      `json:"hiddenModes,omitempty"` // the modes the lists leave out
+	DockOrder        []string      `json:"dockOrder,omitempty"`   // Douyin's sidebar order by dyDockID; nil for default (#449)
+	HiddenDock       []string      `json:"hiddenDock,omitempty"`  // Douyin's hidden sidebar entries (#449)
 	EdgeDockOff      bool          `json:"edgeDockOff,omitempty"` // the window's left edge brings no mode dock out
 	HGDirect         *bool         `json:"hgDirect,omitempty"`
 	HGSignerURL      string        `json:"hgSignerURL,omitempty"`
@@ -219,6 +221,8 @@ func (s settings) equal(other settings) bool {
 		s.StartPage == other.StartPage &&
 		slices.Equal(s.ModeOrder, other.ModeOrder) &&
 		slices.Equal(s.HiddenModes, other.HiddenModes) &&
+		slices.Equal(s.DockOrder, other.DockOrder) &&
+		slices.Equal(s.HiddenDock, other.HiddenDock) &&
 		s.EdgeDockOff == other.EdgeDockOff &&
 		d1 == d2 &&
 		s.HGSignerURL == other.HGSignerURL &&
@@ -343,6 +347,7 @@ func (a *app) loadSettings(file string) {
 		a.launchPage = s.StartPage
 	}
 	a.modes, a.dockOff = parseModeLayoutWithRegistry(s.ModeOrder, s.HiddenModes, reg), s.EdgeDockOff
+	a.dyDock = parseDyDockLayout(s.DockOrder, s.HiddenDock)
 	a.hgDirect = hgDirect
 	a.hgSignerURL = strings.TrimSpace(s.HGSignerURL)
 	a.hgSignerToken = strings.TrimSpace(s.HGSignerToken)
@@ -515,6 +520,7 @@ func (a *app) current() settings {
 		aiSubCfg = &norm
 	}
 	modeOrder, hiddenModes := a.modes.names()
+	dockOrder, hiddenDock := a.dyDock.names()
 	return settings{
 		AutoNext:          a.autoNext,
 		ReverseNext:       a.reverseNext,
@@ -547,6 +553,8 @@ func (a *app) current() settings {
 		StartPage:         a.launchPage,
 		ModeOrder:         modeOrder,
 		HiddenModes:       hiddenModes,
+		DockOrder:         dockOrder,
+		HiddenDock:        hiddenDock,
 		EdgeDockOff:       a.dockOff,
 		HGDirect:          &hgDirect,
 		HGSignerURL:       strings.TrimSpace(a.hgSignerURL),
@@ -1508,6 +1516,12 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 				}
 			})
 		})
+		if s.searching() || !(collapsible && a.isModeCollapsed(modeDouyin)) {
+			if s.searching() {
+				s.breadcrumb = "各模式专属 · 抖音"
+			}
+			a.dyDockSettings(c, s)
+		}
 
 	case modeTikTok:
 		a.settingsModeCard(s, modeTikTok, "TikTok（MyTikTok）", isCurrent, collapsible, func() {
