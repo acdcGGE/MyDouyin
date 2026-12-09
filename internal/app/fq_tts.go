@@ -22,6 +22,7 @@ import (
 
 const (
 	fqTTSOpenAIKeyName   = "fanqie-tts-openai-key"
+	fqTTSAzureKeyName    = "fanqie-tts-azure-key"
 	fqTTSCacheSubdir     = "tts-cache"
 	fqTTSVoiceTimeout    = 8 * time.Second
 	fqTTSBarBottomMargin = 88
@@ -36,6 +37,7 @@ var (
 	fqTTSProviderChoices = []struct{ value, label string }{
 		{tts.ProviderSystem, "系统离线语音（默认）"},
 		{tts.ProviderOpenAI, "自定义在线 / 本地 TTS（OpenAI 兼容）"},
+		{tts.ProviderAzure, "微软 Azure 语音（在线）"},
 	}
 	fqTTSFormatChoices = []struct{ value, label string }{
 		{tts.FormatWAV, "WAV（推荐，无损直出）"},
@@ -54,6 +56,9 @@ type fqTTSSettingsJSON struct {
 	OpenAIModel    string  `json:"openAIModel,omitempty"`
 	OpenAIVoice    string  `json:"openAIVoice,omitempty"`
 	OpenAIFormat   string  `json:"openAIFormat,omitempty"`
+	AzureRegion    string  `json:"azureRegion,omitempty"`
+	AzureVoice     string  `json:"azureVoice,omitempty"`
+	AzureFormat    string  `json:"azureFormat,omitempty"`
 	Speed          float64 `json:"speed,omitempty"`
 	FallbackSystem *bool   `json:"fallbackSystem,omitempty"`
 	CacheDir       string  `json:"cacheDir,omitempty"`
@@ -68,6 +73,9 @@ func (c fqTTSSettingsJSON) normalized() fqTTSSettingsJSON {
 		OpenAIModel:   strings.TrimSpace(c.OpenAIModel),
 		OpenAIVoice:   strings.TrimSpace(c.OpenAIVoice),
 		OpenAIFormat:  tts.NormalizeFormat(c.OpenAIFormat),
+		AzureRegion:   strings.ToLower(strings.TrimSpace(c.AzureRegion)),
+		AzureVoice:    strings.TrimSpace(c.AzureVoice),
+		AzureFormat:   fqTTSNormalizeAzureFormat(c.AzureFormat),
 		Speed:         tts.ClampSpeed(c.Speed),
 		CacheDir:      strings.TrimSpace(c.CacheDir),
 	}
@@ -99,6 +107,9 @@ func eqFQTTSSettings(a, b *fqTTSSettingsJSON) bool {
 		na.OpenAIModel == nb.OpenAIModel &&
 		na.OpenAIVoice == nb.OpenAIVoice &&
 		na.OpenAIFormat == nb.OpenAIFormat &&
+		na.AzureRegion == nb.AzureRegion &&
+		na.AzureVoice == nb.AzureVoice &&
+		na.AzureFormat == nb.AzureFormat &&
 		na.Speed == nb.Speed &&
 		*na.FallbackSystem == *nb.FallbackSystem &&
 		na.CacheDir == nb.CacheDir &&
@@ -114,6 +125,9 @@ type fqTTSSettings struct {
 	openAIModel       string
 	openAIVoice       string
 	openAIFormat      string
+	azureRegion       string
+	azureVoice        string
+	azureFormat       string
 	speed             float64
 	fallbackSystemOff bool // inverted so zero-value defaults to true
 	cacheDir          string
@@ -121,28 +135,38 @@ type fqTTSSettings struct {
 	cacheLimitSet     bool
 
 	// Transient settings UI state
-	urlBox        ui.Handle
-	modelBox      ui.Handle
-	voiceBox      ui.Handle
-	sysVoiceBox   ui.Handle
-	keyBox        ui.Handle
-	keyDraft      string
-	showKey       bool
-	hasKey        bool
-	keyLoaded     bool
-	keyBusy       bool
-	keyValue      string
-	keyStore      fq.SecretStore
-	keyErr        string
-	cacheDirBox   ui.Handle
-	cacheDirDraft string
-	cacheDirInit  bool
-	voices        []tts.Voice
-	voicesLoaded  bool
-	voicesLoading bool
-	voicesErr     string
-	stats         tts.CacheStats
-	statsLoaded   bool
+	urlBox         ui.Handle
+	modelBox       ui.Handle
+	voiceBox       ui.Handle
+	sysVoiceBox    ui.Handle
+	keyBox         ui.Handle
+	keyDraft       string
+	showKey        bool
+	hasKey         bool
+	keyLoaded      bool
+	keyBusy        bool
+	keyValue       string
+	keyStore       fq.SecretStore
+	keyErr         string
+	azureRegionBox ui.Handle
+	azureVoiceBox  ui.Handle
+	azureKeyBox    ui.Handle
+	azureKeyDraft  string
+	azureShowKey   bool
+	azureHasKey    bool
+	azureKeyLoaded bool
+	azureKeyBusy   bool
+	azureKeyValue  string
+	azureKeyErr    string
+	cacheDirBox    ui.Handle
+	cacheDirDraft  string
+	cacheDirInit   bool
+	voices         []tts.Voice
+	voicesLoaded   bool
+	voicesLoading  bool
+	voicesErr      string
+	stats          tts.CacheStats
+	statsLoaded    bool
 
 	// Test hooks (nil in production)
 	newProvider func(providerID string, cfg tts.OpenAIConfig) tts.Provider
@@ -173,6 +197,9 @@ func (a *app) applyFQTTSSettings(s *fqTTSSettingsJSON) {
 		a.fqTTS.openAIModel = ""
 		a.fqTTS.openAIVoice = ""
 		a.fqTTS.openAIFormat = tts.DefaultOpenAIFormat
+		a.fqTTS.azureRegion = ""
+		a.fqTTS.azureVoice = ""
+		a.fqTTS.azureFormat = tts.DefaultAzureFormat
 		a.fqTTS.speed = tts.DefaultSpeed
 		a.fqTTS.fallbackSystemOff = false
 		a.fqTTS.cacheDir = ""
@@ -189,6 +216,9 @@ func (a *app) applyFQTTSSettings(s *fqTTSSettingsJSON) {
 	a.fqTTS.openAIModel = n.OpenAIModel
 	a.fqTTS.openAIVoice = n.OpenAIVoice
 	a.fqTTS.openAIFormat = n.OpenAIFormat
+	a.fqTTS.azureRegion = n.AzureRegion
+	a.fqTTS.azureVoice = n.AzureVoice
+	a.fqTTS.azureFormat = n.AzureFormat
 	a.fqTTS.speed = n.Speed
 	a.fqTTS.fallbackSystemOff = !*n.FallbackSystem
 	a.fqTTS.cacheDir = n.CacheDir
@@ -205,6 +235,9 @@ func (a *app) exportFQTTSSettings() *fqTTSSettingsJSON {
 	model := strings.TrimSpace(a.fqTTS.openAIModel)
 	voice := strings.TrimSpace(a.fqTTS.openAIVoice)
 	format := a.fqTTSFormatValue()
+	azureRegion := strings.TrimSpace(a.fqTTS.azureRegion)
+	azureVoice := strings.TrimSpace(a.fqTTS.azureVoice)
+	azureFormat := a.fqTTSAzureFormatValue()
 	speed := a.fqTTSSpeedValue()
 	cacheDir := strings.TrimSpace(a.fqTTS.cacheDir)
 	lim := a.fqTTSCacheLimitMBValue()
@@ -227,6 +260,9 @@ func (a *app) exportFQTTSSettings() *fqTTSSettingsJSON {
 		OpenAIModel:    model,
 		OpenAIVoice:    voice,
 		OpenAIFormat:   onOff(format == tts.DefaultOpenAIFormat, "", format),
+		AzureRegion:    azureRegion,
+		AzureVoice:     azureVoice,
+		AzureFormat:    onOff(azureFormat == tts.DefaultAzureFormat, "", azureFormat),
 		Speed:          onOff(speed == tts.DefaultSpeed, 0.0, speed),
 		FallbackSystem: fbPtr,
 		CacheDir:       cacheDir,
@@ -234,6 +270,7 @@ func (a *app) exportFQTTSSettings() *fqTTSSettingsJSON {
 	}
 	if out.Provider == "" && out.SystemVoice == "" && out.OpenAIBaseURL == "" &&
 		out.OpenAIModel == "" && out.OpenAIVoice == "" && out.OpenAIFormat == "" &&
+		out.AzureRegion == "" && out.AzureVoice == "" && out.AzureFormat == "" &&
 		out.Speed == 0 && out.FallbackSystem == nil && out.CacheDir == "" && out.CacheLimitMB == nil {
 		return nil
 	}
@@ -246,6 +283,17 @@ func (a *app) fqTTSProviderValue() string {
 
 func (a *app) fqTTSFormatValue() string {
 	return tts.NormalizeFormat(a.fqTTS.openAIFormat)
+}
+
+func fqTTSNormalizeAzureFormat(s string) string {
+	if strings.EqualFold(strings.TrimSpace(s), tts.FormatWAV) {
+		return tts.FormatWAV
+	}
+	return tts.DefaultAzureFormat
+}
+
+func (a *app) fqTTSAzureFormatValue() string {
+	return fqTTSNormalizeAzureFormat(a.fqTTS.azureFormat)
 }
 
 func (a *app) fqTTSSpeedValue() float64 {
@@ -402,6 +450,98 @@ func (a *app) fqTTSClearAPIKey() {
 	})
 }
 
+func (a *app) fqTTSEnsureAzureKeyLoaded(after func()) {
+	if a.fqTTS.azureKeyLoaded {
+		if after != nil {
+			after()
+		}
+		return
+	}
+	if a.fqTTS.azureKeyBusy {
+		return
+	}
+	store := a.fqTTSSecretStore()
+	a.fqTTS.azureKeyBusy = true
+	var got string
+	a.fqRunSecretOp(store, func() error {
+		v, err := store.Get(fqTTSAzureKeyName)
+		if errors.Is(err, fq.ErrSecretNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		got = strings.TrimSpace(v)
+		return nil
+	}, func(err error) {
+		a.fqTTS.azureKeyBusy = false
+		a.fqTTS.azureKeyLoaded = true
+		if err != nil {
+			a.fqTTS.azureKeyErr = err.Error()
+		} else {
+			a.fqTTS.azureKeyErr = ""
+			a.fqTTS.azureKeyValue = got
+			a.fqTTS.azureHasKey = got != ""
+		}
+		if after != nil {
+			after()
+		}
+	})
+}
+
+func (a *app) fqTTSSaveAzureKey() {
+	typed := strings.TrimSpace(a.fqTTS.azureKeyDraft)
+	if typed == "" {
+		a.toast = "请先输入 Azure 订阅 Key"
+		return
+	}
+	store := a.fqTTSSecretStore()
+	a.fqTTS.azureKeyBusy = true
+	a.fqRunSecretOp(store, func() error {
+		return store.Set(fqTTSAzureKeyName, typed)
+	}, func(err error) {
+		a.fqTTS.azureKeyBusy = false
+		if err != nil {
+			a.fqTTS.azureKeyErr = err.Error()
+			a.toast = "保存 Azure Key 失败：" + err.Error()
+			return
+		}
+		a.fqTTS.azureKeyErr = ""
+		a.fqTTS.azureKeyLoaded = true
+		a.fqTTS.azureKeyValue = typed
+		a.fqTTS.azureHasKey = true
+		a.fqTTS.azureKeyDraft = ""
+		a.fqTTSReconfigureIfReady()
+		a.toast = "Azure 语音 Key 已保存至系统钥匙串"
+	})
+}
+
+func (a *app) fqTTSClearAzureKey() {
+	store := a.fqTTSSecretStore()
+	a.fqTTS.azureKeyBusy = true
+	a.fqRunSecretOp(store, func() error {
+		err := store.Delete(fqTTSAzureKeyName)
+		if errors.Is(err, fq.ErrSecretNotFound) {
+			return nil
+		}
+		return err
+	}, func(err error) {
+		a.fqTTS.azureKeyBusy = false
+		if err != nil {
+			a.fqTTS.azureKeyErr = err.Error()
+			a.toast = "清除 Azure Key 失败：" + err.Error()
+			return
+		}
+		a.fqTTS.azureKeyErr = ""
+		a.fqTTS.azureKeyLoaded = true
+		a.fqTTS.azureKeyValue = ""
+		a.fqTTS.azureHasKey = false
+		a.fqTTS.azureKeyDraft = ""
+		a.fqTTSReconfigureIfReady()
+		a.toast = "已清除 Azure 语音 Key"
+	})
+}
+
 // --- Provider, cache, and engine lifecycle ---
 
 func (a *app) fqTTSBuildProvider(id string) tts.Provider {
@@ -415,10 +555,19 @@ func (a *app) fqTTSBuildProvider(id string) tts.Provider {
 	if a.fqTTS.newProvider != nil {
 		return a.fqTTS.newProvider(id, cfg)
 	}
-	if id == tts.ProviderOpenAI {
+	switch id {
+	case tts.ProviderOpenAI:
 		return tts.NewOpenAIProvider(cfg)
+	case tts.ProviderAzure:
+		return tts.NewAzureProvider(tts.AzureConfig{
+			Region: strings.TrimSpace(a.fqTTS.azureRegion),
+			Key:    a.fqTTS.azureKeyValue,
+			Voice:  fqFirstNonEmpty(a.fqTTS.azureVoice, tts.DefaultAzureVoice),
+			Format: a.fqTTSAzureFormatValue(),
+		})
+	default:
+		return tts.NewSystemProvider()
 	}
-	return tts.NewSystemProvider()
 }
 
 func (a *app) fqTTSEnsureCache(f *fqApp) *tts.Cache {
@@ -521,9 +670,13 @@ func (a *app) fqTTSEngineOptions(f *fqApp) tts.EngineOptions {
 	}
 	voice := strings.TrimSpace(a.fqTTS.systemVoice)
 	format := tts.FormatWAV
-	if provID == tts.ProviderOpenAI {
+	switch provID {
+	case tts.ProviderOpenAI:
 		voice = fqFirstNonEmpty(a.fqTTS.openAIVoice, tts.DefaultOpenAIVoice)
 		format = a.fqTTSFormatValue()
+	case tts.ProviderAzure:
+		voice = fqFirstNonEmpty(a.fqTTS.azureVoice, tts.DefaultAzureVoice)
+		format = a.fqTTSAzureFormatValue()
 	}
 	vol := 1.0
 	if a.volume > 0 {
@@ -658,6 +811,16 @@ func (a *app) fqTTSStartFromReader(startPara int) {
 	if a.fqTTSProviderValue() == tts.ProviderOpenAI && !a.fqTTS.keyLoaded {
 		a.fqTTSEnsureKeyLoaded(begin)
 		return
+	}
+	if a.fqTTSProviderValue() == tts.ProviderAzure {
+		if strings.TrimSpace(a.fqTTS.azureRegion) == "" && !a.fqTTSFallbackEnabled() {
+			a.toast = "请先在设置中填写 Azure 区域"
+			return
+		}
+		if !a.fqTTS.azureKeyLoaded {
+			a.fqTTSEnsureAzureKeyLoaded(begin)
+			return
+		}
 	}
 	begin()
 }
@@ -1102,7 +1265,14 @@ func (a *app) fqTTSSettingsDisclosure(
 			pillOK = false
 		}
 	}
-	disclosure("fq-tts", "听书（语音朗读）", "离线系统朗读或 OpenAI 兼容在线 / 本地音色", pill, pillOK, &a.settingsFQTTSOpen, func() {
+	if prov == tts.ProviderAzure {
+		pill = "Azure 语音"
+		pillOK = strings.TrimSpace(a.fqTTS.azureRegion) != "" && a.fqTTS.azureHasKey
+		if !pillOK {
+			pill = "未配置"
+		}
+	}
+	disclosure("fq-tts", "听书（语音朗读）", "离线系统朗读、OpenAI 兼容或微软 Azure 在线音色", pill, pillOK, &a.settingsFQTTSOpen, func() {
 		a.fqTTSSettingsRows(c, row)
 	})
 }
@@ -1121,6 +1291,9 @@ func (a *app) fqTTSSettingsRows(c *ui.Context, row func(string, string, func()))
 	prov := a.fqTTSProviderValue()
 	if prov == tts.ProviderOpenAI && !a.fqTTS.keyLoaded && !a.fqTTS.keyBusy {
 		a.fqTTSEnsureKeyLoaded(nil)
+	}
+	if prov == tts.ProviderAzure && !a.fqTTS.azureKeyLoaded && !a.fqTTS.azureKeyBusy {
+		a.fqTTSEnsureAzureKeyLoaded(nil)
 	}
 
 	textField := func(key string, h *ui.Handle, val *string, placeholder, label string, secret bool, show *bool, width float32) {
@@ -1151,7 +1324,7 @@ func (a *app) fqTTSSettingsRows(c *ui.Context, row func(string, string, func()))
 		})
 	}
 
-	row("朗读来源", "默认使用本机离线系统语音；也可切换为自建或第三方 OpenAI 兼容接口", func() {
+	row("朗读来源", "默认使用本机离线系统语音；也可切换为自建/第三方 OpenAI 兼容接口或微软 Azure 语音", func() {
 		labels := make([]string, len(fqTTSProviderChoices))
 		cur := fqTTSProviderChoices[0].label
 		for i, ch := range fqTTSProviderChoices {
@@ -1281,6 +1454,80 @@ func (a *app) fqTTSSettingsRows(c *ui.Context, row func(string, string, func()))
 				for _, ch := range fqTTSFormatChoices {
 					if ch.label == cur {
 						a.fqTTS.openAIFormat = ch.value
+						a.fqTTSReconfigureIfReady()
+						break
+					}
+				}
+			}
+		})
+	}
+
+	if prov == tts.ProviderAzure {
+		ui.Box(c.Key("fq-tts-azure-privacy-wrap")).Padding(6, 16, 8, 16).Children(func() {
+			fqModalBanner(c, fqWarnColor, "将使用微软 Azure 在线语音，章节正文会发送至 Microsoft 语音服务", "")
+		})
+		row("Azure 区域", "创建语音资源时选择的区域，如 eastasia、eastus、chinaeast2", func() {
+			textField("fq-tts-azure-region", &a.fqTTS.azureRegionBox, &a.fqTTS.azureRegion, "eastasia", "Azure 区域", false, nil, 210)
+		})
+		azureKeyNote := "仅存系统钥匙串，不写入 settings.json"
+		if a.fqTTS.azureHasKey {
+			azureKeyNote = "已保存在系统钥匙串（留空保持不变）"
+		}
+		if a.fqTTS.azureKeyErr != "" {
+			azureKeyNote = "钥匙串访问异常：" + a.fqTTS.azureKeyErr
+		}
+		row("Azure 订阅 Key", azureKeyNote, func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ph := onOff(a.fqTTS.azureHasKey, "已保存（输入新 Key 覆盖）", "Azure 门户的语音服务 Key")
+				textField("fq-tts-azure-key", &a.fqTTS.azureKeyBox, &a.fqTTS.azureKeyDraft, ph, "Azure 订阅 Key", true, &a.fqTTS.azureShowKey, 200)
+				if ui.Button(c.Key("fq-tts-azure-key-save"), tl("保存")).Disabled(a.fqTTS.azureKeyBusy || strings.TrimSpace(a.fqTTS.azureKeyDraft) == "").Clicked() {
+					a.fqTTSSaveAzureKey()
+				}
+				if a.fqTTS.azureHasKey {
+					if ui.Button(c.Key("fq-tts-azure-key-clear"), tl("清除")).Disabled(a.fqTTS.azureKeyBusy).Clicked() {
+						a.fqTTSClearAzureKey()
+					}
+				}
+			})
+		})
+		row("Azure 音色", "内置常用中文音色；其他神经音色名也可直接选用", func() {
+			voices := tts.AzureVoices()
+			opts := make([]string, len(voices))
+			ids := make([]string, len(voices))
+			curID := fqFirstNonEmpty(a.fqTTS.azureVoice, tts.DefaultAzureVoice)
+			selected := ""
+			for i, v := range voices {
+				lbl := fmt.Sprintf("%s (%s)", v.Name, v.ID)
+				opts[i] = lbl
+				ids[i] = v.ID
+				if v.ID == curID {
+					selected = lbl
+				}
+			}
+			if selected == "" {
+				selected = opts[0]
+			}
+			if trSelect(c.Key("fq-tts-azure-voice"), &selected, opts).Width(236).Label(tl("Azure 音色")).Changed() {
+				if idx := slices.Index(opts, selected); idx >= 0 {
+					a.fqTTS.azureVoice = ids[idx]
+					a.fqTTSReconfigureIfReady()
+				}
+			}
+		})
+		row("Azure 音频格式", "MP3 更省流量（默认）；WAV 无损但体积更大", func() {
+			labels := make([]string, len(fqTTSFormatChoices))
+			cur := fqTTSFormatChoices[0].label
+			curFmt := a.fqTTSAzureFormatValue()
+			for i, ch := range fqTTSFormatChoices {
+				labels[i] = ch.label
+				if ch.value == curFmt {
+					cur = ch.label
+				}
+			}
+			if trSelect(c.Key("fq-tts-azure-format"), &cur, labels).Width(196).Label(tl("Azure 音频格式")).Changed() {
+				for _, ch := range fqTTSFormatChoices {
+					if ch.label == cur {
+						a.fqTTS.azureFormat = ch.value
 						a.fqTTSReconfigureIfReady()
 						break
 					}
