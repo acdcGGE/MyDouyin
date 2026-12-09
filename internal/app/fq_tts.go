@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -22,7 +23,6 @@ import (
 
 const (
 	fqTTSOpenAIKeyName   = "fanqie-tts-openai-key"
-	fqTTSAzureKeyName    = "fanqie-tts-azure-key"
 	fqTTSCacheSubdir     = "tts-cache"
 	fqTTSVoiceTimeout    = 8 * time.Second
 	fqTTSBarBottomMargin = 88
@@ -34,13 +34,10 @@ var (
 	fqIconSkipNext = strokeIcon(`<path d="m5 4 10 8-10 8V4Z"/><path d="M19 5v14"/>`)
 	fqIconRefresh  = strokeIcon(`<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>`)
 
-	fqTTSProviderChoices = []struct{ value, label string }{
-		{tts.ProviderSystem, "系统离线语音（默认）"},
-		{tts.ProviderOpenAI, "自定义在线 / 本地 TTS（OpenAI 兼容）"},
-		{tts.ProviderAzure, "微软 Azure 语音（在线）"},
-		{tts.ProviderPiper, "Piper 本地神经网络语音"},
-	}
-	fqTTSFormatChoices = []struct{ value, label string }{
+	// Linux has no bundled offline engine: system speech is a stub there, so
+	// only the external engines (Piper, OpenAI-compatible) are offered.
+	fqTTSProviderChoices = fqTTSSourceChoices()
+	fqTTSFormatChoices   = []struct{ value, label string }{
 		{tts.FormatWAV, "WAV（推荐，无损直出）"},
 		{tts.FormatMP3, "MP3（更省流量）"},
 	}
@@ -57,9 +54,6 @@ type fqTTSSettingsJSON struct {
 	OpenAIModel    string  `json:"openAIModel,omitempty"`
 	OpenAIVoice    string  `json:"openAIVoice,omitempty"`
 	OpenAIFormat   string  `json:"openAIFormat,omitempty"`
-	AzureRegion    string  `json:"azureRegion,omitempty"`
-	AzureVoice     string  `json:"azureVoice,omitempty"`
-	AzureFormat    string  `json:"azureFormat,omitempty"`
 	PiperBin       string  `json:"piperBin,omitempty"`
 	PiperModel     string  `json:"piperModel,omitempty"`
 	PiperDataDir   string  `json:"piperDataDir,omitempty"`
@@ -77,9 +71,6 @@ func (c fqTTSSettingsJSON) normalized() fqTTSSettingsJSON {
 		OpenAIModel:   strings.TrimSpace(c.OpenAIModel),
 		OpenAIVoice:   strings.TrimSpace(c.OpenAIVoice),
 		OpenAIFormat:  tts.NormalizeFormat(c.OpenAIFormat),
-		AzureRegion:   strings.ToLower(strings.TrimSpace(c.AzureRegion)),
-		AzureVoice:    strings.TrimSpace(c.AzureVoice),
-		AzureFormat:   fqTTSNormalizeAzureFormat(c.AzureFormat),
 		PiperBin:      strings.TrimSpace(c.PiperBin),
 		PiperModel:    strings.TrimSpace(c.PiperModel),
 		PiperDataDir:  strings.TrimSpace(c.PiperDataDir),
@@ -114,9 +105,6 @@ func eqFQTTSSettings(a, b *fqTTSSettingsJSON) bool {
 		na.OpenAIModel == nb.OpenAIModel &&
 		na.OpenAIVoice == nb.OpenAIVoice &&
 		na.OpenAIFormat == nb.OpenAIFormat &&
-		na.AzureRegion == nb.AzureRegion &&
-		na.AzureVoice == nb.AzureVoice &&
-		na.AzureFormat == nb.AzureFormat &&
 		na.PiperBin == nb.PiperBin &&
 		na.PiperModel == nb.PiperModel &&
 		na.PiperDataDir == nb.PiperDataDir &&
@@ -135,9 +123,6 @@ type fqTTSSettings struct {
 	openAIModel       string
 	openAIVoice       string
 	openAIFormat      string
-	azureRegion       string
-	azureVoice        string
-	azureFormat       string
 	piperBin          string
 	piperModel        string
 	piperDataDir      string
@@ -148,41 +133,31 @@ type fqTTSSettings struct {
 	cacheLimitSet     bool
 
 	// Transient settings UI state
-	urlBox         ui.Handle
-	modelBox       ui.Handle
-	voiceBox       ui.Handle
-	sysVoiceBox    ui.Handle
-	keyBox         ui.Handle
-	keyDraft       string
-	showKey        bool
-	hasKey         bool
-	keyLoaded      bool
-	keyBusy        bool
-	keyValue       string
-	keyStore       fq.SecretStore
-	keyErr         string
-	azureRegionBox ui.Handle
-	azureVoiceBox  ui.Handle
-	azureKeyBox    ui.Handle
-	azureKeyDraft  string
-	azureShowKey   bool
-	azureHasKey    bool
-	azureKeyLoaded bool
-	azureKeyBusy   bool
-	azureKeyValue  string
-	azureKeyErr    string
-	piperBinBox    ui.Handle
-	piperModelBox  ui.Handle
-	piperDirBox    ui.Handle
-	cacheDirBox    ui.Handle
-	cacheDirDraft  string
-	cacheDirInit   bool
-	voices         []tts.Voice
-	voicesLoaded   bool
-	voicesLoading  bool
-	voicesErr      string
-	stats          tts.CacheStats
-	statsLoaded    bool
+	urlBox        ui.Handle
+	modelBox      ui.Handle
+	voiceBox      ui.Handle
+	sysVoiceBox   ui.Handle
+	keyBox        ui.Handle
+	keyDraft      string
+	showKey       bool
+	hasKey        bool
+	keyLoaded     bool
+	keyBusy       bool
+	keyValue      string
+	keyStore      fq.SecretStore
+	keyErr        string
+	piperBinBox   ui.Handle
+	piperModelBox ui.Handle
+	piperDirBox   ui.Handle
+	cacheDirBox   ui.Handle
+	cacheDirDraft string
+	cacheDirInit  bool
+	voices        []tts.Voice
+	voicesLoaded  bool
+	voicesLoading bool
+	voicesErr     string
+	stats         tts.CacheStats
+	statsLoaded   bool
 
 	// Test hooks (nil in production)
 	newProvider func(providerID string, cfg tts.OpenAIConfig) tts.Provider
@@ -207,15 +182,12 @@ type fqTTSState struct {
 
 func (a *app) applyFQTTSSettings(s *fqTTSSettingsJSON) {
 	if s == nil {
-		a.fqTTS.provider = tts.ProviderSystem
+		a.fqTTS.provider = fqTTSDefaultProvider()
 		a.fqTTS.systemVoice = ""
 		a.fqTTS.openAIBaseURL = ""
 		a.fqTTS.openAIModel = ""
 		a.fqTTS.openAIVoice = ""
 		a.fqTTS.openAIFormat = tts.DefaultOpenAIFormat
-		a.fqTTS.azureRegion = ""
-		a.fqTTS.azureVoice = ""
-		a.fqTTS.azureFormat = tts.DefaultAzureFormat
 		a.fqTTS.piperBin = ""
 		a.fqTTS.piperModel = ""
 		a.fqTTS.piperDataDir = ""
@@ -229,15 +201,12 @@ func (a *app) applyFQTTSSettings(s *fqTTSSettingsJSON) {
 		return
 	}
 	n := s.normalized()
-	a.fqTTS.provider = n.Provider
+	a.fqTTS.provider = fqTTSMigrateProvider(n.Provider)
 	a.fqTTS.systemVoice = n.SystemVoice
 	a.fqTTS.openAIBaseURL = n.OpenAIBaseURL
 	a.fqTTS.openAIModel = n.OpenAIModel
 	a.fqTTS.openAIVoice = n.OpenAIVoice
 	a.fqTTS.openAIFormat = n.OpenAIFormat
-	a.fqTTS.azureRegion = n.AzureRegion
-	a.fqTTS.azureVoice = n.AzureVoice
-	a.fqTTS.azureFormat = n.AzureFormat
 	a.fqTTS.piperBin = n.PiperBin
 	a.fqTTS.piperModel = n.PiperModel
 	a.fqTTS.piperDataDir = n.PiperDataDir
@@ -257,9 +226,6 @@ func (a *app) exportFQTTSSettings() *fqTTSSettingsJSON {
 	model := strings.TrimSpace(a.fqTTS.openAIModel)
 	voice := strings.TrimSpace(a.fqTTS.openAIVoice)
 	format := a.fqTTSFormatValue()
-	azureRegion := strings.TrimSpace(a.fqTTS.azureRegion)
-	azureVoice := strings.TrimSpace(a.fqTTS.azureVoice)
-	azureFormat := a.fqTTSAzureFormatValue()
 	piperBin := strings.TrimSpace(a.fqTTS.piperBin)
 	piperModel := strings.TrimSpace(a.fqTTS.piperModel)
 	piperDataDir := strings.TrimSpace(a.fqTTS.piperDataDir)
@@ -285,9 +251,6 @@ func (a *app) exportFQTTSSettings() *fqTTSSettingsJSON {
 		OpenAIModel:    model,
 		OpenAIVoice:    voice,
 		OpenAIFormat:   onOff(format == tts.DefaultOpenAIFormat, "", format),
-		AzureRegion:    azureRegion,
-		AzureVoice:     azureVoice,
-		AzureFormat:    onOff(azureFormat == tts.DefaultAzureFormat, "", azureFormat),
 		PiperBin:       piperBin,
 		PiperModel:     piperModel,
 		PiperDataDir:   piperDataDir,
@@ -298,7 +261,6 @@ func (a *app) exportFQTTSSettings() *fqTTSSettingsJSON {
 	}
 	if out.Provider == "" && out.SystemVoice == "" && out.OpenAIBaseURL == "" &&
 		out.OpenAIModel == "" && out.OpenAIVoice == "" && out.OpenAIFormat == "" &&
-		out.AzureRegion == "" && out.AzureVoice == "" && out.AzureFormat == "" &&
 		out.PiperBin == "" && out.PiperModel == "" && out.PiperDataDir == "" &&
 		out.Speed == 0 && out.FallbackSystem == nil && out.CacheDir == "" && out.CacheLimitMB == nil {
 		return nil
@@ -310,19 +272,39 @@ func (a *app) fqTTSProviderValue() string {
 	return tts.NormalizeProvider(a.fqTTS.provider)
 }
 
+// fqTTSDefaultProvider is Piper on Linux: the platform has no system engine
+// anymore, and Piper is the only offline choice.
+func fqTTSDefaultProvider() string {
+	if runtime.GOOS == "linux" {
+		return tts.ProviderPiper
+	}
+	return tts.ProviderSystem
+}
+
+// fqTTSMigrateProvider rewrites settings saved before Linux dropped its
+// system (espeak) engine, so upgrades do not land on a provider that cannot
+// synthesize.
+func fqTTSMigrateProvider(p string) string {
+	if runtime.GOOS == "linux" && p == tts.ProviderSystem {
+		return tts.ProviderPiper
+	}
+	return p
+}
+
+// fqTTSSourceChoices hides the system engine on Linux, where it is a stub.
+func fqTTSSourceChoices() []struct{ value, label string } {
+	out := []struct{ value, label string }{
+		{tts.ProviderPiper, "Piper 本地神经网络语音"},
+		{tts.ProviderOpenAI, "自定义在线 / 本地 TTS（OpenAI 兼容）"},
+	}
+	if runtime.GOOS != "linux" {
+		out = append(out, struct{ value, label string }{tts.ProviderSystem, "系统离线语音（默认）"})
+	}
+	return out
+}
+
 func (a *app) fqTTSFormatValue() string {
 	return tts.NormalizeFormat(a.fqTTS.openAIFormat)
-}
-
-func fqTTSNormalizeAzureFormat(s string) string {
-	if strings.EqualFold(strings.TrimSpace(s), tts.FormatWAV) {
-		return tts.FormatWAV
-	}
-	return tts.DefaultAzureFormat
-}
-
-func (a *app) fqTTSAzureFormatValue() string {
-	return fqTTSNormalizeAzureFormat(a.fqTTS.azureFormat)
 }
 
 func (a *app) fqTTSSpeedValue() float64 {
@@ -479,98 +461,6 @@ func (a *app) fqTTSClearAPIKey() {
 	})
 }
 
-func (a *app) fqTTSEnsureAzureKeyLoaded(after func()) {
-	if a.fqTTS.azureKeyLoaded {
-		if after != nil {
-			after()
-		}
-		return
-	}
-	if a.fqTTS.azureKeyBusy {
-		return
-	}
-	store := a.fqTTSSecretStore()
-	a.fqTTS.azureKeyBusy = true
-	var got string
-	a.fqRunSecretOp(store, func() error {
-		v, err := store.Get(fqTTSAzureKeyName)
-		if errors.Is(err, fq.ErrSecretNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		got = strings.TrimSpace(v)
-		return nil
-	}, func(err error) {
-		a.fqTTS.azureKeyBusy = false
-		a.fqTTS.azureKeyLoaded = true
-		if err != nil {
-			a.fqTTS.azureKeyErr = err.Error()
-		} else {
-			a.fqTTS.azureKeyErr = ""
-			a.fqTTS.azureKeyValue = got
-			a.fqTTS.azureHasKey = got != ""
-		}
-		if after != nil {
-			after()
-		}
-	})
-}
-
-func (a *app) fqTTSSaveAzureKey() {
-	typed := strings.TrimSpace(a.fqTTS.azureKeyDraft)
-	if typed == "" {
-		a.toast = "请先输入 Azure 订阅 Key"
-		return
-	}
-	store := a.fqTTSSecretStore()
-	a.fqTTS.azureKeyBusy = true
-	a.fqRunSecretOp(store, func() error {
-		return store.Set(fqTTSAzureKeyName, typed)
-	}, func(err error) {
-		a.fqTTS.azureKeyBusy = false
-		if err != nil {
-			a.fqTTS.azureKeyErr = err.Error()
-			a.toast = "保存 Azure Key 失败：" + err.Error()
-			return
-		}
-		a.fqTTS.azureKeyErr = ""
-		a.fqTTS.azureKeyLoaded = true
-		a.fqTTS.azureKeyValue = typed
-		a.fqTTS.azureHasKey = true
-		a.fqTTS.azureKeyDraft = ""
-		a.fqTTSReconfigureIfReady()
-		a.toast = "Azure 语音 Key 已保存至系统钥匙串"
-	})
-}
-
-func (a *app) fqTTSClearAzureKey() {
-	store := a.fqTTSSecretStore()
-	a.fqTTS.azureKeyBusy = true
-	a.fqRunSecretOp(store, func() error {
-		err := store.Delete(fqTTSAzureKeyName)
-		if errors.Is(err, fq.ErrSecretNotFound) {
-			return nil
-		}
-		return err
-	}, func(err error) {
-		a.fqTTS.azureKeyBusy = false
-		if err != nil {
-			a.fqTTS.azureKeyErr = err.Error()
-			a.toast = "清除 Azure Key 失败：" + err.Error()
-			return
-		}
-		a.fqTTS.azureKeyErr = ""
-		a.fqTTS.azureKeyLoaded = true
-		a.fqTTS.azureKeyValue = ""
-		a.fqTTS.azureHasKey = false
-		a.fqTTS.azureKeyDraft = ""
-		a.fqTTSReconfigureIfReady()
-		a.toast = "已清除 Azure 语音 Key"
-	})
-}
-
 // --- Provider, cache, and engine lifecycle ---
 
 func (a *app) fqTTSBuildProvider(id string) tts.Provider {
@@ -587,13 +477,6 @@ func (a *app) fqTTSBuildProvider(id string) tts.Provider {
 	switch id {
 	case tts.ProviderOpenAI:
 		return tts.NewOpenAIProvider(cfg)
-	case tts.ProviderAzure:
-		return tts.NewAzureProvider(tts.AzureConfig{
-			Region: strings.TrimSpace(a.fqTTS.azureRegion),
-			Key:    a.fqTTS.azureKeyValue,
-			Voice:  fqFirstNonEmpty(a.fqTTS.azureVoice, tts.DefaultAzureVoice),
-			Format: a.fqTTSAzureFormatValue(),
-		})
 	case tts.ProviderPiper:
 		return tts.NewPiperProvider(tts.PiperConfig{
 			Bin:     strings.TrimSpace(a.fqTTS.piperBin),
@@ -709,9 +592,6 @@ func (a *app) fqTTSEngineOptions(f *fqApp) tts.EngineOptions {
 	case tts.ProviderOpenAI:
 		voice = fqFirstNonEmpty(a.fqTTS.openAIVoice, tts.DefaultOpenAIVoice)
 		format = a.fqTTSFormatValue()
-	case tts.ProviderAzure:
-		voice = fqFirstNonEmpty(a.fqTTS.azureVoice, tts.DefaultAzureVoice)
-		format = a.fqTTSAzureFormatValue()
 	case tts.ProviderPiper:
 		voice = ""
 		format = tts.FormatWAV
@@ -850,18 +730,9 @@ func (a *app) fqTTSStartFromReader(startPara int) {
 		a.fqTTSEnsureKeyLoaded(begin)
 		return
 	}
-	if a.fqTTSProviderValue() == tts.ProviderAzure {
-		if strings.TrimSpace(a.fqTTS.azureRegion) == "" && !a.fqTTSFallbackEnabled() {
-			a.toast = "请先在设置中填写 Azure 区域"
-			return
-		}
-		if !a.fqTTS.azureKeyLoaded {
-			a.fqTTSEnsureAzureKeyLoaded(begin)
-			return
-		}
-	}
 	if a.fqTTSProviderValue() == tts.ProviderPiper &&
-		strings.TrimSpace(a.fqTTS.piperModel) == "" && !a.fqTTSFallbackEnabled() {
+		strings.TrimSpace(a.fqTTS.piperModel) == "" &&
+		(runtime.GOOS == "linux" || !a.fqTTSFallbackEnabled()) {
 		a.toast = "请先在设置中填写 Piper 模型名或 .onnx 路径"
 		return
 	}
@@ -1308,13 +1179,6 @@ func (a *app) fqTTSSettingsDisclosure(
 			pillOK = false
 		}
 	}
-	if prov == tts.ProviderAzure {
-		pill = "Azure 语音"
-		pillOK = strings.TrimSpace(a.fqTTS.azureRegion) != "" && a.fqTTS.azureHasKey
-		if !pillOK {
-			pill = "未配置"
-		}
-	}
 	if prov == tts.ProviderPiper {
 		pill = "Piper 离线"
 		pillOK = strings.TrimSpace(a.fqTTS.piperModel) != ""
@@ -1322,7 +1186,7 @@ func (a *app) fqTTSSettingsDisclosure(
 			pill = "未配置"
 		}
 	}
-	disclosure("fq-tts", "听书（语音朗读）", "离线系统朗读、OpenAI 兼容、微软 Azure 或 Piper 本地音色", pill, pillOK, &a.settingsFQTTSOpen, func() {
+	disclosure("fq-tts", "听书（语音朗读）", "Piper 本地离线音色，或 OpenAI 兼容在线 / 本地接口", pill, pillOK, &a.settingsFQTTSOpen, func() {
 		a.fqTTSSettingsRows(c, row)
 	})
 }
@@ -1341,9 +1205,6 @@ func (a *app) fqTTSSettingsRows(c *ui.Context, row func(string, string, func()))
 	prov := a.fqTTSProviderValue()
 	if prov == tts.ProviderOpenAI && !a.fqTTS.keyLoaded && !a.fqTTS.keyBusy {
 		a.fqTTSEnsureKeyLoaded(nil)
-	}
-	if prov == tts.ProviderAzure && !a.fqTTS.azureKeyLoaded && !a.fqTTS.azureKeyBusy {
-		a.fqTTSEnsureAzureKeyLoaded(nil)
 	}
 
 	textField := func(key string, h *ui.Handle, val *string, placeholder, label string, secret bool, show *bool, width float32) {
@@ -1374,7 +1235,7 @@ func (a *app) fqTTSSettingsRows(c *ui.Context, row func(string, string, func()))
 		})
 	}
 
-	row("朗读来源", "默认使用本机离线系统语音；也可切换为自建/第三方 OpenAI 兼容接口、微软 Azure 或 Piper 本地音色", func() {
+	row("朗读来源", "Linux 默认使用 Piper 本地离线音色；也可切换为自建/第三方 OpenAI 兼容接口", func() {
 		labels := make([]string, len(fqTTSProviderChoices))
 		cur := fqTTSProviderChoices[0].label
 		for i, ch := range fqTTSProviderChoices {
@@ -1400,64 +1261,66 @@ func (a *app) fqTTSSettingsRows(c *ui.Context, row func(string, string, func()))
 		})
 	}
 
-	// System voice picker (always available because fallback can also use it).
-	sysVoiceNote := "留空跟随系统默认语音；中文音色优先排序"
-	if a.fqTTS.voicesLoading {
-		sysVoiceNote = "正在读取本机语音列表…"
-	} else if a.fqTTS.voicesErr != "" {
-		sysVoiceNote = "读取本机语音列表失败，可手动填写音色名"
-	} else if len(a.fqTTS.voices) > 0 {
-		sysVoiceNote = fmt.Sprintf("已检测到 %d 个本机语音（中文优先）", len(a.fqTTS.voices))
-	}
-	row("系统语音音色", sysVoiceNote, func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			if len(a.fqTTS.voices) > 0 {
-				const defaultLabel = "跟随系统默认"
-				opts := make([]string, 0, len(a.fqTTS.voices)+2)
-				ids := make([]string, 0, len(a.fqTTS.voices)+2)
-				opts = append(opts, defaultLabel)
-				ids = append(ids, "")
-				selected := defaultLabel
-				curID := strings.TrimSpace(a.fqTTS.systemVoice)
-				for _, v := range a.fqTTS.voices {
-					lbl := v.Name
-					if v.Lang != "" {
-						lbl = fmt.Sprintf("%s (%s)", v.Name, v.Lang)
+	if runtime.GOOS != "linux" {
+		// System voice picker (always available because fallback can also use it).
+		sysVoiceNote := "留空跟随系统默认语音；中文音色优先排序"
+		if a.fqTTS.voicesLoading {
+			sysVoiceNote = "正在读取本机语音列表…"
+		} else if a.fqTTS.voicesErr != "" {
+			sysVoiceNote = "读取本机语音列表失败，可手动填写音色名"
+		} else if len(a.fqTTS.voices) > 0 {
+			sysVoiceNote = fmt.Sprintf("已检测到 %d 个本机语音（中文优先）", len(a.fqTTS.voices))
+		}
+		row("系统语音音色", sysVoiceNote, func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				if len(a.fqTTS.voices) > 0 {
+					const defaultLabel = "跟随系统默认"
+					opts := make([]string, 0, len(a.fqTTS.voices)+2)
+					ids := make([]string, 0, len(a.fqTTS.voices)+2)
+					opts = append(opts, defaultLabel)
+					ids = append(ids, "")
+					selected := defaultLabel
+					curID := strings.TrimSpace(a.fqTTS.systemVoice)
+					for _, v := range a.fqTTS.voices {
+						lbl := v.Name
+						if v.Lang != "" {
+							lbl = fmt.Sprintf("%s (%s)", v.Name, v.Lang)
+						}
+						opts = append(opts, lbl)
+						ids = append(ids, v.ID)
+						if curID != "" && curID == v.ID {
+							selected = lbl
+						}
 					}
-					opts = append(opts, lbl)
-					ids = append(ids, v.ID)
-					if curID != "" && curID == v.ID {
-						selected = lbl
+					if curID != "" && selected == defaultLabel {
+						opts = append(opts, curID)
+						ids = append(ids, curID)
+						selected = curID
 					}
-				}
-				if curID != "" && selected == defaultLabel {
-					opts = append(opts, curID)
-					ids = append(ids, curID)
-					selected = curID
-				}
-				if trSelect(c.Key("fq-tts-sys-voice-sel"), &selected, opts).Width(204).Label(tl("系统语音音色")).Changed() {
-					if idx := slices.Index(opts, selected); idx >= 0 {
-						a.fqTTS.systemVoice = ids[idx]
-						a.fqTTSReconfigureIfReady()
+					if trSelect(c.Key("fq-tts-sys-voice-sel"), &selected, opts).Width(204).Label(tl("系统语音音色")).Changed() {
+						if idx := slices.Index(opts, selected); idx >= 0 {
+							a.fqTTS.systemVoice = ids[idx]
+							a.fqTTSReconfigureIfReady()
+						}
 					}
+				} else {
+					textField("fq-tts-sys-voice", &a.fqTTS.sysVoiceBox, &a.fqTTS.systemVoice, "留空跟随系统默认", "系统语音音色", false, nil, 178)
 				}
-			} else {
-				textField("fq-tts-sys-voice", &a.fqTTS.sysVoiceBox, &a.fqTTS.systemVoice, "留空跟随系统默认", "系统语音音色", false, nil, 178)
-			}
-			rb := ui.ButtonBase(c.Key("fq-tts-voice-refresh")).Size(28, 28).Radius(7).Center().
-				FocusRing(false).Disabled(a.fqTTS.voicesLoading).Label(tl("刷新语音列表")).Tooltip(tl("刷新语音列表")).
-				Border(1, pal.hairline).Background(pal.pillBg)
-			if rb.Hovered() && !a.fqTTS.voicesLoading {
-				rb.Background(pal.hover)
-			}
-			rb.Children(func() {
-				ui.Icon(c, fqIconRefresh).Size(13, 13).TextColor(pal.muted)
+				rb := ui.ButtonBase(c.Key("fq-tts-voice-refresh")).Size(28, 28).Radius(7).Center().
+					FocusRing(false).Disabled(a.fqTTS.voicesLoading).Label(tl("刷新语音列表")).Tooltip(tl("刷新语音列表")).
+					Border(1, pal.hairline).Background(pal.pillBg)
+				if rb.Hovered() && !a.fqTTS.voicesLoading {
+					rb.Background(pal.hover)
+				}
+				rb.Children(func() {
+					ui.Icon(c, fqIconRefresh).Size(13, 13).TextColor(pal.muted)
+				})
+				if !a.fqTTS.voicesLoading && rb.Clicked() {
+					a.fqTTSLoadSystemVoices(true)
+				}
 			})
-			if !a.fqTTS.voicesLoading && rb.Clicked() {
-				a.fqTTSLoadSystemVoices(true)
-			}
 		})
-	})
+	}
 
 	if prov == tts.ProviderOpenAI {
 		row("TTS 接口地址", "兼容 /v1/audio/speech，支持 OpenAI、Fish Speech、Kokoro 等", func() {
@@ -1512,85 +1375,11 @@ func (a *app) fqTTSSettingsRows(c *ui.Context, row func(string, string, func()))
 		})
 	}
 
-	if prov == tts.ProviderAzure {
-		ui.Box(c.Key("fq-tts-azure-privacy-wrap")).Padding(6, 16, 8, 16).Children(func() {
-			fqModalBanner(c, fqWarnColor, "将使用微软 Azure 在线语音，章节正文会发送至 Microsoft 语音服务", "")
-		})
-		row("Azure 区域", "创建语音资源时选择的区域，如 eastasia、eastus、chinaeast2", func() {
-			textField("fq-tts-azure-region", &a.fqTTS.azureRegionBox, &a.fqTTS.azureRegion, "eastasia", "Azure 区域", false, nil, 210)
-		})
-		azureKeyNote := "仅存系统钥匙串，不写入 settings.json"
-		if a.fqTTS.azureHasKey {
-			azureKeyNote = "已保存在系统钥匙串（留空保持不变）"
-		}
-		if a.fqTTS.azureKeyErr != "" {
-			azureKeyNote = "钥匙串访问异常：" + a.fqTTS.azureKeyErr
-		}
-		row("Azure 订阅 Key", azureKeyNote, func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ph := onOff(a.fqTTS.azureHasKey, "已保存（输入新 Key 覆盖）", "Azure 门户的语音服务 Key")
-				textField("fq-tts-azure-key", &a.fqTTS.azureKeyBox, &a.fqTTS.azureKeyDraft, ph, "Azure 订阅 Key", true, &a.fqTTS.azureShowKey, 200)
-				if ui.Button(c.Key("fq-tts-azure-key-save"), tl("保存")).Disabled(a.fqTTS.azureKeyBusy || strings.TrimSpace(a.fqTTS.azureKeyDraft) == "").Clicked() {
-					a.fqTTSSaveAzureKey()
-				}
-				if a.fqTTS.azureHasKey {
-					if ui.Button(c.Key("fq-tts-azure-key-clear"), tl("清除")).Disabled(a.fqTTS.azureKeyBusy).Clicked() {
-						a.fqTTSClearAzureKey()
-					}
-				}
-			})
-		})
-		row("Azure 音色", "内置常用中文音色；其他神经音色名也可直接选用", func() {
-			voices := tts.AzureVoices()
-			opts := make([]string, len(voices))
-			ids := make([]string, len(voices))
-			curID := fqFirstNonEmpty(a.fqTTS.azureVoice, tts.DefaultAzureVoice)
-			selected := ""
-			for i, v := range voices {
-				lbl := fmt.Sprintf("%s (%s)", v.Name, v.ID)
-				opts[i] = lbl
-				ids[i] = v.ID
-				if v.ID == curID {
-					selected = lbl
-				}
-			}
-			if selected == "" {
-				selected = opts[0]
-			}
-			if trSelect(c.Key("fq-tts-azure-voice"), &selected, opts).Width(236).Label(tl("Azure 音色")).Changed() {
-				if idx := slices.Index(opts, selected); idx >= 0 {
-					a.fqTTS.azureVoice = ids[idx]
-					a.fqTTSReconfigureIfReady()
-				}
-			}
-		})
-		row("Azure 音频格式", "MP3 更省流量（默认）；WAV 无损但体积更大", func() {
-			labels := make([]string, len(fqTTSFormatChoices))
-			cur := fqTTSFormatChoices[0].label
-			curFmt := a.fqTTSAzureFormatValue()
-			for i, ch := range fqTTSFormatChoices {
-				labels[i] = ch.label
-				if ch.value == curFmt {
-					cur = ch.label
-				}
-			}
-			if trSelect(c.Key("fq-tts-azure-format"), &cur, labels).Width(196).Label(tl("Azure 音频格式")).Changed() {
-				for _, ch := range fqTTSFormatChoices {
-					if ch.label == cur {
-						a.fqTTS.azureFormat = ch.value
-						a.fqTTSReconfigureIfReady()
-						break
-					}
-				}
-			}
-		})
-	}
-
 	if prov == tts.ProviderPiper {
 		ui.Box(c.Key("fq-tts-piper-privacy-wrap")).Padding(6, 16, 8, 16).Children(func() {
 			fqModalBanner(c, fqOKColor, "Piper 在本机离线合成，章节正文不会离开这台设备", "")
 		})
-		row("Piper 模型", "音色名（配合模型目录）或 .onnx 绝对路径；中文推荐 "+tts.DefaultPiperVoice, func() {
+		row("Piper 模型", "音色名（配合模型目录）或 .onnx 绝对路径；中文推荐 zh_CN-huayan-medium", func() {
 			textField("fq-tts-piper-model", &a.fqTTS.piperModelBox, &a.fqTTS.piperModel, tts.DefaultPiperVoice, "Piper 模型", false, nil, 236)
 		})
 		row("Piper 模型目录", "下载音色后存放的目录，会传给 --data-dir；用绝对路径更稳妥", func() {
@@ -1599,7 +1388,7 @@ func (a *app) fqTTSSettingsRows(c *ui.Context, row func(string, string, func()))
 		row("Piper 可执行文件", "留空自动查找 piper，其次 python3 -m piper_tts", func() {
 			textField("fq-tts-piper-bin", &a.fqTTS.piperBinBox, &a.fqTTS.piperBin, "留空自动查找", "Piper 可执行文件", false, nil, 236)
 		})
-		row("安装与音色", "paru -S piper-tts 或 pip install piper-tts；再运行 python3 -m piper_tts.download_voices "+tts.DefaultPiperVoice+" --data-dir <目录>", func() {
+		row("安装与音色", "paru -S piper-tts 或 pip install piper-tts；再运行 python3 -m piper_tts.download_voices zh_CN-huayan-medium --data-dir <目录>", func() {
 			rawText(c, "中文音色还需要 g2pW 模型，download_voices 会一并下载").FontSize(11).TextColor(pal.muted).MaxLines(2)
 		})
 	}
@@ -1680,11 +1469,13 @@ func (a *app) fqTTSSettingsRows(c *ui.Context, row func(string, string, func()))
 		})
 	})
 
-	ui.Row(c.Key("fq-tts-fallback-row")).Padding(10, 16, 12, 16).AlignItems(ui.Center).Children(func() {
-		fb := a.fqTTSFallbackEnabled()
-		if ui.Checkbox(c.Key("fq-tts-fallback"), &fb, tl("自定义音色失败时自动降级系统语音")).Changed() {
-			a.fqTTS.fallbackSystemOff = !fb
-			a.fqTTSReconfigureIfReady()
-		}
-	})
+	if runtime.GOOS != "linux" {
+		ui.Row(c.Key("fq-tts-fallback-row")).Padding(10, 16, 12, 16).AlignItems(ui.Center).Children(func() {
+			fb := a.fqTTSFallbackEnabled()
+			if ui.Checkbox(c.Key("fq-tts-fallback"), &fb, tl("自定义音色失败时自动降级系统语音")).Changed() {
+				a.fqTTS.fallbackSystemOff = !fb
+				a.fqTTSReconfigureIfReady()
+			}
+		})
+	}
 }

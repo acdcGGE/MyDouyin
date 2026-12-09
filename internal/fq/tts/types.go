@@ -17,7 +17,6 @@ import (
 const (
 	ProviderSystem = "system"
 	ProviderOpenAI = "openai"
-	ProviderAzure  = "azure"
 	ProviderPiper  = "piper"
 
 	FormatWAV = "wav"
@@ -34,9 +33,6 @@ const (
 	DefaultOpenAIModel   = "tts-1"
 	DefaultOpenAIVoice   = "alloy"
 	DefaultOpenAIFormat  = FormatWAV
-
-	DefaultAzureVoice  = "zh-CN-XiaoxiaoNeural"
-	DefaultAzureFormat = FormatMP3
 
 	DefaultPiperVoice = "zh_CN-huayan-medium"
 )
@@ -103,8 +99,6 @@ func NormalizeProvider(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case ProviderOpenAI:
 		return ProviderOpenAI
-	case ProviderAzure:
-		return ProviderAzure
 	case ProviderPiper:
 		return ProviderPiper
 	default:
