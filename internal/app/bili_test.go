@@ -26,21 +26,22 @@ import (
 type stubBiliService struct {
 	mu sync.Mutex
 
-	recommendFn  func(ctx context.Context, freshIdx int) ([]bili.Video, error)
-	regionFn     func(ctx context.Context, tid int, page int) ([]bili.Video, bool, error)
-	popularFn    func(ctx context.Context, page int) ([]bili.Video, bool, error)
-	rankingFn    func(ctx context.Context, rid int) ([]bili.Video, error)
-	searchFn     func(ctx context.Context, keyword string, page int) ([]bili.Video, bool, error)
-	suggestFn    func(ctx context.Context, term string) ([]string, error)
-	hotSearchFn  func(ctx context.Context) ([]bili.HotWord, error)
-	detailFn     func(ctx context.Context, bvid string) (bili.VideoDetail, error)
-	relatedFn    func(ctx context.Context, bvid string) ([]bili.Video, error)
-	playURLFn    func(ctx context.Context, bvid string, cid int64, qn int) (bili.Playback, error)
-	danmakuFn    func(ctx context.Context, cid int64, duration time.Duration) ([]bili.Danmaku, error)
-	commentsFn   func(ctx context.Context, aid int64, offset string, sortMode int) (bili.CommentPage, error)
-	repliesFn    func(ctx context.Context, aid, rootRPID int64, page int) (bili.CommentPage, error)
-	resolveFn    func(ctx context.Context, rawURL string) (string, error)
-	fetchImageFn func(url string) ([]byte, error)
+	recommendFn    func(ctx context.Context, freshIdx int) ([]bili.Video, error)
+	appRecommendFn func(ctx context.Context, idx int, pull bool) ([]bili.Video, error)
+	regionFn       func(ctx context.Context, tid int, page int) ([]bili.Video, bool, error)
+	popularFn      func(ctx context.Context, page int) ([]bili.Video, bool, error)
+	rankingFn      func(ctx context.Context, rid int) ([]bili.Video, error)
+	searchFn       func(ctx context.Context, keyword string, page int) ([]bili.Video, bool, error)
+	suggestFn      func(ctx context.Context, term string) ([]string, error)
+	hotSearchFn    func(ctx context.Context) ([]bili.HotWord, error)
+	detailFn       func(ctx context.Context, bvid string) (bili.VideoDetail, error)
+	relatedFn      func(ctx context.Context, bvid string) ([]bili.Video, error)
+	playURLFn      func(ctx context.Context, bvid string, cid int64, qn int) (bili.Playback, error)
+	danmakuFn      func(ctx context.Context, cid int64, duration time.Duration) ([]bili.Danmaku, error)
+	commentsFn     func(ctx context.Context, aid int64, offset string, sortMode int) (bili.CommentPage, error)
+	repliesFn      func(ctx context.Context, aid, rootRPID int64, page int) (bili.CommentPage, error)
+	resolveFn      func(ctx context.Context, rawURL string) (string, error)
+	fetchImageFn   func(url string) ([]byte, error)
 
 	// Phase 2 auth, subtitles/chapters, and interaction hooks
 	loggedIn        bool
@@ -61,6 +62,7 @@ type stubBiliService struct {
 	favFoldersFn    func(ctx context.Context, aid int64) ([]bili.FavFolder, error)
 	favoriteVideoFn func(ctx context.Context, aid int64, addIDs, delIDs []int64) error
 	followAuthorFn  func(ctx context.Context, mid int64, follow bool) error
+	blockAuthorFn   func(ctx context.Context, mid int64, blocked bool) error
 	postCommentFn   func(ctx context.Context, aid, rootRPID, parentRPID int64, message string) (bili.Comment, error)
 	likeCommentFn   func(ctx context.Context, aid, rpid int64, like bool) error
 	sendDanmakuFn   func(ctx context.Context, aid, cid int64, at time.Duration, text string, color uint32, mode int) (int64, error)
@@ -104,6 +106,16 @@ func (s *stubBiliService) Recommend(ctx context.Context, freshIdx int) ([]bili.V
 	s.mu.Unlock()
 	if fn != nil {
 		return fn(ctx, freshIdx)
+	}
+	return nil, nil
+}
+
+func (s *stubBiliService) AppRecommend(ctx context.Context, idx int, pull bool) ([]bili.Video, error) {
+	s.mu.Lock()
+	fn := s.appRecommendFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, idx, pull)
 	}
 	return nil, nil
 }
@@ -428,6 +440,16 @@ func (s *stubBiliService) FollowAuthor(ctx context.Context, mid int64, follow bo
 	s.mu.Unlock()
 	if fn != nil {
 		return fn(ctx, mid, follow)
+	}
+	return nil
+}
+
+func (s *stubBiliService) SetAuthorBlocked(ctx context.Context, mid int64, blocked bool) error {
+	s.mu.Lock()
+	fn := s.blockAuthorFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, mid, blocked)
 	}
 	return nil
 }

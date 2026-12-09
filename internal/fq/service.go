@@ -50,17 +50,22 @@ func cacheLimitMBToBytes(mb int) (int64, error) {
 // capabilities (discovery, search, SSR reading, PUA font fallback, shelf/bookmarks,
 // bounded disk cache, web session auth, external sidecar, and custom book sources).
 type Service struct {
-	httpClient   *http.Client
-	limiter      *HostLimiter
-	web          *webClient
-	ohg          *OHGCatalog
-	app          *appClient
-	store        *Store
-	cache        *DiskCache
-	auth         *AuthManager
-	sourceStore  *SourceStore
-	sourceClient *SourceClient
-	now          func() time.Time
+	httpClient    *http.Client
+	limiter       *HostLimiter
+	web           *webClient
+	ohg           *OHGCatalog
+	app           *appClient
+	commentApp    *appClient
+	commentOrigin string
+	store         *Store
+	cache         *DiskCache
+	auth          *AuthManager
+	sourceStore   *SourceStore
+	sourceClient  *SourceClient
+	now           func() time.Time
+
+	commentMu              sync.Mutex
+	commentFallbackProfile *appProfile
 
 	sidecarMu sync.RWMutex
 	sidecar   *SidecarClient
@@ -116,20 +121,28 @@ func NewService(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	var profilePath string
+	if cfg.Dir != "" {
+		profilePath = filepath.Join(cfg.Dir, "fanqie-app-device.json")
+	}
+	commentOrigin := strings.TrimSuffix(strings.TrimSpace(cfg.CommentAPIOrigin), "/")
+	if commentOrigin == "" {
+		commentOrigin = strings.TrimSuffix(strings.TrimSpace(cfg.AppAPIOrigin), "/")
+	}
+	if commentOrigin == "" {
+		commentOrigin = defaultCommentAPIOrigin
+	}
+	commentApp := newAppClient(appClientOptions{
+		APIOrigin:      cfg.AppAPIOrigin,
+		RegisterOrigin: cfg.AppRegisterOrigin,
+		ProfilePath:    profilePath,
+		Limiter:        limiter,
+		HTTPClient:     hc,
+		Now:            now,
+	})
 	var app *appClient
 	if !cfg.DisableAppChannel {
-		var profilePath string
-		if cfg.Dir != "" {
-			profilePath = filepath.Join(cfg.Dir, "fanqie-app-device.json")
-		}
-		app = newAppClient(appClientOptions{
-			APIOrigin:      cfg.AppAPIOrigin,
-			RegisterOrigin: cfg.AppRegisterOrigin,
-			ProfilePath:    profilePath,
-			Limiter:        limiter,
-			HTTPClient:     hc,
-			Now:            now,
-		})
+		app = commentApp
 	}
 
 	var ohg *OHGCatalog
@@ -149,18 +162,20 @@ func NewService(cfg Config) (*Service, error) {
 	}
 
 	return &Service{
-		httpClient:   hc,
-		limiter:      limiter,
-		web:          newWebClient(cfg.WebBaseURL, cfg.SearchBaseURL, hc, customHC, limiter, auth, ua, now),
-		ohg:          ohg,
-		app:          app,
-		store:        store,
-		cache:        cache,
-		auth:         auth,
-		sourceStore:  sourceStore,
-		sourceClient: NewSourceClient(limiter, ua, now),
-		now:          now,
-		sidecar:      sidecar,
+		httpClient:    hc,
+		limiter:       limiter,
+		web:           newWebClient(cfg.WebBaseURL, cfg.SearchBaseURL, hc, customHC, limiter, auth, ua, now),
+		ohg:           ohg,
+		app:           app,
+		commentApp:    commentApp,
+		commentOrigin: commentOrigin,
+		store:         store,
+		cache:         cache,
+		auth:          auth,
+		sourceStore:   sourceStore,
+		sourceClient:  NewSourceClient(limiter, ua, now),
+		now:           now,
+		sidecar:       sidecar,
 	}, nil
 }
 

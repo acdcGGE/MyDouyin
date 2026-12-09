@@ -290,6 +290,10 @@ func (w *ytWeb) destroy() {
 	w.touch()
 }
 
+func (w *ytWeb) warmIdle() bool {
+	return w.v != nil && !w.closed && w.busy == 0 && !(w.inYouTube() && w.a != nil && w.a.yt != nil && w.a.yt.player != nil)
+}
+
 func (w *ytWeb) use() func() {
 	w.a.call(func() { w.busy++; w.touch() })
 	return func() {

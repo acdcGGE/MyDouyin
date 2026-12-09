@@ -228,13 +228,13 @@ type liveService interface {
 
 // liveApp holds all runtime state for MyLive (modeLive).
 type liveApp struct {
-	hub        *livehub.Hub
-	svc        liveService
+	hub         *livehub.Hub
+	svc         liveService
 	follows     *livepkg.FollowStore
 	httpClient  *http.Client
 	mediaClient *http.Client
 	img         *images
-	err        string
+	err         string
 
 	cookieMu       sync.RWMutex
 	huyaCookieStr  string
@@ -267,7 +267,7 @@ type liveApp struct {
 	customName       string
 	nameBox          ui.Handle
 	inputPlatform    livepkg.Platform // "" = auto
-	inputGroup       string        // liveAutoGroupValue = auto
+	inputGroup       string           // liveAutoGroupValue = auto
 	pendingRoomID    string
 	resolving        bool
 	resolveGen       int
@@ -276,7 +276,7 @@ type liveApp struct {
 	searchQuery    string
 	searchBox      ui.Handle
 	platformFilter livepkg.Platform // "" = all
-	groupFilter    string        // "全部" = all
+	groupFilter    string           // "全部" = all
 	onlyLive       bool
 	sortCustom     bool
 	channelList    ui.ListState
@@ -612,6 +612,18 @@ func (a *app) liveEnsureActiveLoaded() {
 				}
 			}
 		}
+	}
+}
+
+func (a *app) liveDetachCellSurfaces() {
+	if a.ml == nil {
+		return
+	}
+	for i := range a.ml.cells {
+		cell := &a.ml.cells[i]
+		cell.menuOpen = ""
+		cell.surface.hide()
+		cell.surface.player = nil
 	}
 }
 
@@ -1733,6 +1745,20 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 				if refBtn.Clicked() {
 					a.liveRefreshStatuses()
 				}
+
+				popBtn := ui.ButtonBase(c.Key("live-popout-win")).Row().Height(24).PaddingX(7).Gap(4).Radius(6).
+					AlignItems(ui.Center).FocusRing(false).Background(pal.pillBg).Border(1, pal.pillBorder).
+					Label(tl("弹出副窗")).Tooltip(tl("弹出到副屏独立窗口（主窗口可全屏刷抖音 / B站）"))
+				if popBtn.Hovered() {
+					popBtn.Background(pal.pillHoverBg)
+				}
+				popBtn.Children(func() {
+					ui.Icon(c, iconExternalWindow).Size(11.5, 11.5).TextColor(pal.accent)
+					ui.Text(c, tl("弹出副窗")).FontSize(11).FontWeight(600).TextColor(pal.text).SingleLine()
+				})
+				if popBtn.Clicked() {
+					a.openSplitWindow(modeLive)
+				}
 			})
 		})
 
@@ -1954,7 +1980,7 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 			a.liveOpenRoomInSlot(l.targetPlaySlot(), rm.Platform, rm.RoomID, rm.Title, rm.Anchor, rm.Cover, subChan.ID)
 		}
 
-		subBtn := ui.ButtonBase(c.Key(key + ":sub")).Size(26, 26).Radius(7).Center().Shrink(0).
+		subBtn := ui.ButtonBase(c.Key(key+":sub")).Size(26, 26).Radius(7).Center().Shrink(0).
 			FocusRing(false).
 			Background(onOff(subbed, pal.accent.Alpha(0.16), pal.pillBg)).
 			Border(1, onOff(subbed, pal.accent.Alpha(0.45), pal.pillBorder)).
@@ -2020,7 +2046,7 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 					l.editingChanID = ""
 				}
 
-				saveBtn := ui.ButtonBase(c.Key("chan-edit-save:"+ch.ID)).Height(26).PaddingX(11).Radius(6).Center().
+				saveBtn := ui.ButtonBase(c.Key("chan-edit-save:" + ch.ID)).Height(26).PaddingX(11).Radius(6).Center().
 					Shrink(0).FocusRing(false).Background(pal.accent).Label(tl("保存"))
 				saveBtn.Children(func() {
 					ui.Text(c, tl("保存")).FontSize(11.5).FontWeight(600).TextColor(white).SingleLine()

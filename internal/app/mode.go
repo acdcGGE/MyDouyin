@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -658,6 +659,7 @@ func (a *app) ensureTV() *tvApp {
 // MyTV mode, keeping the player page on the stack so returning resumes.
 func (a *app) tvSuspend() {
 	if a.tv != nil {
+		a.tvClosePanLogin()
 		a.tv.subDialogOpen = false
 		a.tv.siteMenuOpen = false
 		a.tvCheckpoint(true)
@@ -841,8 +843,14 @@ func (a *app) switchMode(next appMode) {
 	}
 	if !a.split.on || out != a.split.side {
 		a.suspendMode(out)
+	} else if out == modeLive {
+		a.liveDetachCellSurfaces()
 	}
-	if a.split.on { // the players changed panes: each surface places its own afresh, hiding none
+	if a.split.on { // the players changed panes: each surface places its own afresh
+		if a.split.detached {
+			a.mainVideo.hide()
+			a.splitVideo.hide()
+		}
 		a.mainVideo.player, a.splitVideo.player = nil, nil
 	}
 	a.clearDanmakuCanvases()
@@ -864,8 +872,9 @@ func (a *app) switchMode(next appMode) {
 		a.ytWeb.touch() // shorten idle timeout after leaving YouTube
 	}
 	if a.win != nil {
-		a.win.SetTitle(a.windowTitle())
+		a.win.SetTitle(tl(a.windowTitle()))
 	}
+	a.syncSplitWindowTitle()
 	a.enterMode(next)
 	if a.isShortVideo() && len(a.pages) > 0 {
 		a.paused = a.cur().paused
@@ -877,7 +886,43 @@ func (a *app) switchMode(next appMode) {
 		a.redrawerMode(next)
 	}
 	a.saveSettings()
+	a.scheduleHeapTrim()
 	a.redraw()
+}
+
+// releaseIdleWebViews destroys background WebViews that have no active eval,
+// login modal, or pinned layout so hidden windows do not keep WebContent alive.
+func (a *app) releaseIdleWebViews() {
+	if a.web.warmIdle() && (a.sheet == nil || !a.signedIn) {
+		a.web.destroy()
+	}
+	if a.ttWeb.warmIdle() {
+		a.ttWeb.destroy()
+	}
+	if a.ytWeb.warmIdle() {
+		a.ytWeb.destroy()
+	}
+	a.destroyGuestLiveSignerIfIdle()
+}
+
+// scheduleHeapTrim coalesces an asynchronous FreeOSMemory pass after dropping
+// an outgoing mode's bitmaps or hiding the window to the tray. Headless unit
+// tests skip OS scavenging unless heapTrimFn is explicitly set.
+func (a *app) scheduleHeapTrim() {
+	fn := a.heapTrimFn
+	if fn == nil {
+		if a.win == nil {
+			return
+		}
+		fn = debug.FreeOSMemory
+	}
+	if !a.heapTrimBusy.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer a.heapTrimBusy.Store(false)
+		fn()
+	}()
 }
 
 const modeCount = int(modePlugin) + 1
@@ -1518,6 +1563,25 @@ func (a *app) brandSwitcher(c *ui.Context) {
 			}
 		}
 
+		if a.mode == modeLive && !(a.split.on && a.split.detached && a.split.side == modeLive) {
+			pb := ui.ButtonBase(c.Key("brand-live-popout")).Row().Height(30).Padding(0, 9).Gap(5).Radius(8).
+				AlignItems(ui.Center).FocusRing(false).Label(tl("弹出副窗")).
+				Tooltip(tl("弹出到副屏独立窗口（主窗口可全屏刷抖音 / B站）")).Border(1, pal.hairline)
+			pb.Background(onOff(pb.Hovered(), pal.press, pal.hover))
+			pb.Children(func() {
+				ui.Icon(c, iconExternalWindow).Size(13, 13).TextColor(pal.accent)
+				ui.Text(c, tl("弹出副窗")).FontSize(12).FontWeight(600).
+					TextColor(onOff(pb.Hovered(), pal.strong, pal.text)).SingleLine()
+			})
+			if pb.Clicked() {
+				a.openSplitWindow(modeLive)
+			}
+		}
+
+		if a.split.on && a.split.detached {
+			a.brandSplitWindowBadge(c)
+		}
+
 		if showSibs {
 			for _, sib := range sibs {
 				sb := ui.ButtonBase(c.Key("brand-sib:"+sib.String())).Row().Height(30).Padding(0, 8).Gap(5).Radius(8).
@@ -1536,6 +1600,60 @@ func (a *app) brandSwitcher(c *ui.Context) {
 					a.switchMode(sib)
 				}
 			}
+		}
+	})
+}
+
+func (a *app) brandSplitWindowBadge(c *ui.Context) {
+	side := a.split.side
+	badge := ui.ButtonBase(c.Key("brand-split-win")).Row().Height(30).Padding(0, 8, 0, 6).Gap(5).Radius(8).
+		AlignItems(ui.Center).FocusRing(false).Label(tl("副屏窗口")).
+		Tooltip(tl("副屏独立窗口运行中 · 点击管理（聚焦 / 收回分屏 / 关闭副窗）")).
+		Border(1, pal.accent.Alpha(0.45))
+	badge.Background(pal.accent.Alpha(onOff(badge.Hovered() || a.split.badgeMenu, float32(0.2), 0.12)))
+	badge.Children(func() {
+		if side != modeNone {
+			ui.Image(c, a.modeLogo(side)).Size(15, 15)
+		} else {
+			ui.Icon(c, iconExternalWindow).Size(13, 13).TextColor(pal.accent)
+		}
+		ui.Text(c, tl("副窗")).FontSize(12).FontWeight(700).TextColor(pal.accent).SingleLine()
+	})
+	if badge.Clicked() {
+		a.focusSplitWindow()
+		a.split.badgeMenu = !a.split.badgeMenu
+	}
+	ui.PopoverBase(c.Key("brand-split-win-menu"), badge, &a.split.badgeMenu, func(panel ui.Element) {
+		panel.AttachTo(badge, ui.AnchorBottomLeft, ui.AnchorTopLeft).Margin(6, 0, 0, 0).Padding(5).Gap(2).Width(176).Radius(11).
+			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 12, 28, -6, pal.cardShadow).
+			Role(ui.RoleMenu).FocusGroup(ui.Vertical).Label(tl("副屏窗口"))
+		item := func(key string, icon *ui.SVG, text string) bool {
+			b := ui.ButtonBase(c.Key(key)).Role(ui.RoleMenuItem).Row().Height(32).PaddingX(9).Gap(8).Radius(7).
+				AlignItems(ui.Center).FocusRing(false).Label(tl(text))
+			if b.Hovered() || b.FocusVisible() {
+				b.Background(pal.popoverHover)
+			}
+			b.Children(func() {
+				ui.Icon(c, icon).Size(14, 14).TextColor(pal.text)
+				ui.Text(c, tl(text)).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
+			})
+			return b.Clicked()
+		}
+		if item("badge-split-focus", iconExternalWindow, "聚焦副屏窗口") {
+			a.split.badgeMenu = false
+			a.focusSplitWindow()
+		}
+		if side != modeNone && item("badge-split-swap", iconSwap, "与主屏互换") {
+			a.split.badgeMenu = false
+			a.splitSwap()
+		}
+		if item("badge-split-dock", iconPipBack, "收回分屏") {
+			a.split.badgeMenu = false
+			a.dockSplitWindow()
+		}
+		if item("badge-split-close", iconClose, "关闭副窗") {
+			a.split.badgeMenu = false
+			a.splitClose()
 		}
 	})
 }
@@ -1693,12 +1811,37 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 				a.brandMenuOpen = false
 				a.splitOpen()
 			}
-		} else {
+			winSub := "在独立副窗看直播、长视频或小说，主屏保持 100% 宽度"
+			if sideable(a.mode) {
+				winSub = "把当前频道弹出到副屏独立窗口，主屏切换看其他内容"
+			}
+			if action("split-window-open", iconExternalWindow, "副屏独立窗口", winSub, "") {
+				a.brandMenuOpen = false
+				a.openSplitWindow(onOff(sideable(a.mode), a.mode, modeNone))
+			}
+		} else if !a.split.detached {
+			if action("split-window-detach", iconExternalWindow, "弹出独立窗口", "把副栏弹出到独立副窗，主屏恢复 100% 宽度", "") {
+				a.brandMenuOpen = false
+				a.detachSplitWindow()
+			}
 			if sideable(a.mode) && action("split-pin", iconPin, "固定到分屏", "把这里在播的挪到副栏", pinKey) {
 				a.brandMenuOpen = false
 				a.splitPin()
 			}
 			if action("split-close", iconClose, "退出分屏", "副栏停止播放，只留主栏", closeKey) {
+				a.brandMenuOpen = false
+				a.splitClose()
+			}
+		} else {
+			if sideable(a.mode) && action("split-window-send", iconExternalWindow, "发送到副屏窗口", "把当前频道移入副屏独立窗口，主屏回到上一频道", pinKey) {
+				a.brandMenuOpen = false
+				a.openSplitWindow(a.mode)
+			}
+			if action("split-window-dock", iconPipBack, "收回分屏", "把副屏独立窗口收回主窗口并排显示", "") {
+				a.brandMenuOpen = false
+				a.dockSplitWindow()
+			}
+			if action("split-close", iconClose, "关闭副窗", "关闭副屏独立窗口并停止副屏播放", closeKey) {
 				a.brandMenuOpen = false
 				a.splitClose()
 			}
@@ -1711,6 +1854,28 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 	})
 }
 
+func (a *app) brandMenuPopoutButton(c *ui.Context, m appMode, size float32) {
+	if !sideable(m) {
+		return
+	}
+	inSplitWin := a.split.on && a.split.detached && a.split.side == m
+	label := "在副屏窗口打开 " + a.modeTitle(m)
+	b := ui.ButtonBase(c.Key("mode-popout:"+m.String())).Size(size, size).Radius(6).Center().Shrink(0).FocusRing(false).
+		Label(tl(label)).Tooltip(tl("在副屏窗口打开"))
+	switch {
+	case inSplitWin:
+		b.Background(pal.accent.Alpha(onOff(b.Hovered(), float32(0.24), 0.14))).Border(1, pal.accent.Alpha(0.5))
+	case b.Hovered() || b.FocusVisible():
+		b.Background(pal.press).Border(1, pal.hairline)
+	}
+	b.Children(func() {
+		ui.Icon(c, iconExternalWindow).Size(12.5, 12.5).TextColor(onOff(inSplitWin || b.Hovered(), pal.accent, pal.muted))
+	})
+	if b.Clicked() {
+		a.openSplitWindow(m)
+	}
+}
+
 func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx int) {
 	keyText := modeGroupKeyName(groupIdx)
 	if len(g.modes) == 1 {
@@ -1718,24 +1883,35 @@ func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx int) {
 		active := a.mode == m
 		subtitle := a.modeAboutOf(m).sub
 		if a.split.on && m == a.split.side {
-			subtitle = "在副栏播放 · 点这里换到主栏"
+			subtitle = onOff(a.split.detached, "在副屏窗口播放 · 点这里换到主屏", "在副栏播放 · 点这里换到主栏")
 		}
-		b := ui.ButtonBase(c.Key("mode:"+m.String())).Row().MinHeight(50).Padding(9, 10).Gap(10).Radius(10).
-			AlignItems(ui.Center).FocusRing(false).Label(tl("切换到 " + a.modeTitle(m))).Drag(modeDrag{mode: m})
+		row := ui.Row(c.Key("mode-row:"+m.String())).MinHeight(50).Padding(0, 8, 0, 0).Gap(4).Radius(10).AlignItems(ui.Center)
+		_, _, rowOver := row.PointerPosition()
 		switch {
-		case b.Hovered():
-			b.Background(pal.hover)
+		case row.Hovered() || rowOver:
+			row.Background(pal.hover)
 		case active:
-			b.Background(pal.press)
+			row.Background(pal.press)
 		}
-		b.Children(func() {
-			ui.Image(c, a.modeLogo(m)).Size(28, 28)
-			ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Text(c, tl(a.modeTitle(m))).FontSize(13.5).FontWeight(onOff(active, 700, 600)).
-					TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
-				ui.Text(c, tl(subtitle)).FontSize(11.5).TextColor(pal.muted).SingleLine()
+		row.Children(func() {
+			b := ui.ButtonBase(c.Key("mode:"+m.String())).Row().Grow(1).Shrink(1).MinWidth(0).MinHeight(50).Padding(9, 4, 9, 10).Gap(10).Radius(10).
+				AlignItems(ui.Center).FocusRing(false).Label(tl("切换到 " + a.modeTitle(m))).Drag(modeDrag{mode: m})
+			b.Children(func() {
+				ui.Image(c, a.modeLogo(m)).Size(28, 28)
+				ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					ui.Text(c, tl(a.modeTitle(m))).FontSize(13.5).FontWeight(onOff(active, 700, 600)).
+						TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
+					ui.Text(c, tl(subtitle)).FontSize(11.5).TextColor(pal.muted).SingleLine()
+				})
 			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if b.Clicked() {
+				a.switchMode(m)
+			}
+			if b.Dragging() { // the menu and its backdrop go, for the drop targets under them
+				a.brandMenuOpen = false
+			}
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+				a.brandMenuPopoutButton(c, m, 24)
 				if keyText != "" {
 					ui.Text(c, tl(keyText)).FontSize(11).TextColor(pal.faint).SingleLine()
 				}
@@ -1746,12 +1922,6 @@ func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx int) {
 				})
 			})
 		})
-		if b.Clicked() {
-			a.switchMode(m)
-		}
-		if b.Dragging() { // the menu and its backdrop go, for the drop targets under them
-			a.brandMenuOpen = false
-		}
 		return
 	}
 
@@ -1791,7 +1961,7 @@ func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx int) {
 			strip.Children(func() {
 				subtitle := a.modeAboutOf(primary).sub
 				if a.split.on && primary == a.split.side {
-					subtitle = "在副栏播放 · 点这里换到主栏"
+					subtitle = onOff(a.split.detached, "在副屏窗口播放 · 点这里换到主屏", "在副栏播放 · 点这里换到主栏")
 				}
 				pb := ui.ButtonBase(c.Key("mode:"+primary.String())).Row().Grow(1).Shrink(1).MinWidth(0).Height(44).
 					Padding(0, 4).Gap(9).Radius(8).AlignItems(ui.Center).FocusRing(false).
@@ -1862,11 +2032,15 @@ func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx int) {
 					if tb.Dragging() {
 						a.brandMenuOpen = false
 					}
+					a.brandMenuPopoutButton(c, m, 20)
 				}
 			})
 		}
 
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if !hovered {
+				a.brandMenuPopoutButton(c, primary, 24)
+			}
 			if keyText != "" {
 				ui.Text(c, tl(keyText)).FontSize(11).TextColor(pal.faint).SingleLine()
 			}

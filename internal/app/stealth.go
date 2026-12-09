@@ -14,11 +14,13 @@ import (
 // for the pointer to come back to. On for this run alone, so that no
 // launch starts with a window that vanishes.
 type stealth struct {
-	on     bool
-	hid    stealthWindow // the window made invisible, nil while it shows
-	shadow bool          // its shadow before, to give back
-	outAt  time.Time     // when the pointer was first seen out of it, zero while in
-	stop   chan struct{} // ends the look at the pointer every stealthTick
+	on         bool
+	hid        stealthWindow // the window made invisible, nil while it shows
+	shadow     bool          // its shadow before, to give back
+	outAt      time.Time     // when the pointer was first seen out of it, zero while in
+	stop       chan struct{} // ends the look at the pointer every stealthTick
+	resume     func()        // resumes main playback paused by stealth hide
+	sideResume func()        // resumes in-window split playback paused by stealth hide
 
 	acc, keyErr string // its key taken system wide, and why one was not
 }
@@ -114,7 +116,58 @@ func (a *app) stealthStep() {
 	if a.stealth.on && !hold {
 		p = mygo.Screen.CursorScreenPoint()
 	}
-	a.stealth.step(a.stealthTarget(), p, hold, time.Now(), a.shownOpacity)
+	a.stealthApply(a.stealthTarget(), p, hold, time.Now())
+}
+
+// stealthApply runs one stealth state step and syncs playback pause/resume on
+// hide and reveal transitions (#370).
+func (a *app) stealthApply(w stealthWindow, p mygo.Point, hold bool, now time.Time) {
+	wasHid := a.stealth.hid
+	a.stealth.step(w, p, hold, now, a.shownOpacity)
+	nowHid := a.stealth.hid
+	if wasHid == nowHid {
+		return
+	}
+	switch {
+	case wasHid == nil && nowHid != nil:
+		a.stealthPausePlayback(nowHid)
+	case wasHid != nil && nowHid == nil:
+		keepPaused := a.bossHidden || a.inTray || a.quitting || (w != nil && w.IsMinimized())
+		a.stealthRestorePlayback(keepPaused)
+	}
+	a.syncFollowAway()
+	a.redraw()
+}
+
+func (a *app) stealthPausePlayback(hiddenWin stealthWindow) {
+	if a.stealth.resume == nil && (!a.isShortVideo() || (len(a.pages) > 0 && a.cur().plays())) {
+		a.stealth.resume = a.pausePlayback()
+	}
+	if a.stealth.sideResume == nil && a.win != nil && hiddenWin == stealthWindow(a.win) && a.splitWin == nil {
+		if sp, ok := a.sidePlayback(); ok && !sp.paused && sp.vp != nil && sp.vp.Playing() {
+			sp.toggle()
+			a.stealth.sideResume = sp.toggle
+		}
+	}
+}
+
+func (a *app) stealthRestorePlayback(keepPaused bool) {
+	resume, sideResume := a.stealth.resume, a.stealth.sideResume
+	a.stealth.resume, a.stealth.sideResume = nil, nil
+	if keepPaused {
+		if a.bossHidden && a.bossResume == nil && resume != nil {
+			a.bossResume = resume
+		}
+		return
+	}
+	if resume != nil && a.playToggle() == nil {
+		resume()
+	}
+	if sideResume != nil {
+		if sp, ok := a.sidePlayback(); ok && sp.paused {
+			sideResume()
+		}
+	}
 }
 
 // toggleStealth is the player's 隐身 button and its key: on, the pointer
@@ -131,7 +184,7 @@ func (a *app) toggleStealth() {
 		a.toast = "隐身模式已关闭"
 		return
 	}
-	a.toast = "隐身模式已开启：鼠标移出窗口就隐藏，移回来就出现"
+	a.toast = "隐身模式已开启：鼠标移出窗口就隐藏并暂停，移回来就恢复"
 	if a.win == nil { // a test's view
 		return
 	}

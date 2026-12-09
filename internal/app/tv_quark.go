@@ -246,6 +246,10 @@ func (a *app) tvClosePanLogin() {
 		t.panCancel()
 		t.panCancel = nil
 	}
+	if t.panWV != nil {
+		t.panWV.Destroy()
+		t.panWV = nil
+	}
 }
 
 func (a *app) tvSyncCurrentPanCookies() {

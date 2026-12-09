@@ -194,7 +194,8 @@ func (p *streamPlayer) update() {
 		if errors.Is(p.err, errNoPicture) {
 			p.err = nil
 		}
-	} else if p.native && (p.layer == nil || p.layer.Ready() || p.layer.Hidden()) { // no pixels to wait for before mounting or while hidden
+	} else if (p.native && (p.layer == nil || p.layer.Ready() || p.layer.Hidden())) ||
+		(!p.room && p.width == 0 && p.height == 0 && p.audioOnlyAdvancing()) { // no pixels to wait for before mounting, while hidden, or for audio-only playback
 		p.waitFrom = now
 		p.resetByteProgress()
 		if errors.Is(p.err, errNoPicture) {
@@ -206,6 +207,16 @@ func (p *streamPlayer) update() {
 			p.err = errNoPicture
 		}
 	}
+}
+
+func (p *streamPlayer) audioOnlyAdvancing() bool {
+	if p.live == nil {
+		return false
+	}
+	pos := p.live.Position()
+	advancing := p.hasPos && pos != p.lastPos && pos > 0
+	p.lastPos, p.hasPos = pos, true
+	return advancing
 }
 
 // watch fails an engine's player that has played where it shows with no
@@ -259,6 +270,10 @@ func (p *streamPlayer) watchState(now time.Time, ready, buffering, mustAdvance b
 	newPicture := pictures != p.lastPictures
 	p.lastPictures = pictures
 	playing := ready && (advancing || newPicture || !buffering && !mustAdvance)
+	if !p.room && !ready && advancing && pos > 0 {
+		// Audio-only streams never deliver a video frame so ready stays false (#437).
+		playing = true
+	}
 	timeout, stall := noPictureFor, errNoPicture
 	if p.room && ready && !p.engine.Muted() {
 		// MF's audio clock can advance while it presents the same texture.

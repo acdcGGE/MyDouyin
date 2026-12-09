@@ -153,7 +153,7 @@ func (a *app) fqSyncCloudShelf(manual bool) {
 	st.lastAttemptAt = fqShelfNow(f)
 	svc := f.svc
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), fqRequestTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), fqShelfSyncTimeout)
 		defer cancel()
 		res, err := svc.SyncCloudShelf(ctx)
 		a.post(func() {

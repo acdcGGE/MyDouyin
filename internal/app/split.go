@@ -43,6 +43,13 @@ type splitState struct {
 	reveal     bool         // 选集 scrolls to the episode playing as it opens
 	volumeRect ui.Rect      // the side's volume slider as laid out last: one hover target with its button
 	volumeHeld bool         // the side's volume slider is being dragged
+
+	detached  bool   // popped out into independent secondary window a.splitWin (#431)
+	winPinned bool   // always-on-top toggle for a.splitWin
+	winFS     bool   // secondary window fullscreen state when a.splitWin == nil (tests)
+	winBg     string // last background color applied to a.splitWin
+	toast     string // one-shot toast shown inside a.splitWin
+	badgeMenu bool   // main-window top-bar secondary-window badge popover open
 }
 
 // setSide puts m in the side pane. The side bar's menus and its seek drag
@@ -57,7 +64,7 @@ const modeNone appMode = 0xffff
 // splitHorizontal reports whether the main and side panes sit side-by-side
 // (main on the left, side at the window's top-right).
 func (a *app) splitHorizontal() bool {
-	return a.split.on && !a.split.vertical && !a.split.zoomed
+	return a.split.on && !a.split.detached && !a.split.vertical && !a.split.zoomed
 }
 
 // windowTitleBarRight returns the width of OS caption buttons at the window's
@@ -151,7 +158,7 @@ func (a *app) setSideVolume(v float64, muted bool) {
 // c.Size.
 func (a *app) roomSize(c *ui.Context) (float32, float32) {
 	w, h := c.Size()
-	if !a.split.on || a.split.zoomed {
+	if !a.split.on || a.split.detached || a.split.zoomed {
 		return w, h
 	}
 	share := a.split.percent / 100
@@ -168,7 +175,7 @@ func (a *app) roomSize(c *ui.Context) (float32, float32) {
 // of the window, or all of it while the side is 全屏.
 func (a *app) sideRoom(c *ui.Context) (float32, float32) {
 	w, h := c.Size()
-	if a.split.zoomed {
+	if a.split.detached || a.split.zoomed {
 		return w, h
 	}
 	mw, mh := a.roomSize(c)
@@ -222,7 +229,9 @@ func (a *app) splitOpen() {
 	if a.split.on {
 		return
 	}
-	a.split.on, a.split.zoomed, a.split.sideMuted, a.split.sideVolumeSet, a.split.picker.open = true, false, false, false, false
+	a.split.on, a.split.detached, a.split.zoomed = true, false, false
+	a.split.winPinned, a.split.winFS, a.split.badgeMenu = false, false, false
+	a.split.sideMuted, a.split.sideVolumeSet, a.split.picker.open = false, false, false
 	a.split.setSide(modeNone)
 	if _, playing := a.playback(a.mode); playing {
 		a.splitPin()
@@ -232,8 +241,8 @@ func (a *app) splitOpen() {
 }
 
 // splitKey is 分屏's shortcut (#288): it opens 分屏, moves what the main
-// pane plays beside it as 固定到分屏 does, and closes 分屏 when the main
-// pane plays nothing to move.
+// pane plays beside it as 固定到分屏 does, focuses or docks a detached
+// secondary window, and closes 分屏 when the main pane plays nothing to move.
 func (a *app) splitKey() {
 	_, playing := a.playback(a.mode)
 	switch {
@@ -241,6 +250,12 @@ func (a *app) splitKey() {
 		a.splitOpen()
 	case sideable(a.mode) && playing:
 		a.splitPin()
+	case a.split.detached:
+		if a.splitWin != nil && !a.splitWin.IsFocused() {
+			a.focusSplitWindow()
+		} else {
+			a.dockSplitWindow()
+		}
 	default:
 		a.splitClose()
 	}
@@ -257,14 +272,18 @@ func (a *app) splitKeyName() string {
 // splitButton is the long-video player bars' 分屏: this player goes beside
 // the main pane and plays on there.
 func (a *app) splitButton(c *ui.Context) {
-	label := onOff(a.split.on, "固定到分屏", "分屏")
+	label := onOff(a.split.on, onOff(a.split.detached, "发送到副屏窗口", "固定到分屏"), "分屏")
 	keys := a.splitKeyName()
 	if keys != "" {
 		keys = "  " + keys
 	}
 	if iconButton(c.Key("split"), iconLayers, 16, white, label).Tooltip(fmt.Sprintf("%s%s", tl(label), keys)).Clicked() {
 		if a.split.on {
-			a.splitPin()
+			if a.split.detached {
+				a.openSplitWindow(a.mode)
+			} else {
+				a.splitPin()
+			}
 		} else {
 			a.splitOpen()
 		}
@@ -284,6 +303,15 @@ func (a *app) splitPin() {
 		a.toast = a.modeTitle(pin) + " 现在没有在播：先在这里打开视频，再点「固定到分屏」"
 		return
 	}
+	if a.split.detached {
+		a.mainVideo.hide()
+		a.mainVideo.player = nil
+		a.splitVideo.hide()
+		a.splitVideo.player = nil
+	}
+	if pin == modeLive {
+		a.liveDetachCellSurfaces()
+	}
 	leftYT := false
 	if old := a.split.side; old != modeNone && old != pin {
 		a.suspendMode(old)
@@ -299,6 +327,7 @@ func (a *app) splitPin() {
 		back = modeDouyin
 	}
 	a.switchMode(back) // leaves pin alone: it is the side now
+	a.syncSplitWindowTitle()
 }
 
 // splitSetSide puts m beside the main pane, opening it where it was.
@@ -306,6 +335,8 @@ func (a *app) splitSetSide(m appMode) {
 	if !a.split.on || !sideable(m) || m == a.mode || m == a.split.side {
 		return
 	}
+	a.splitVideo.hide()
+	a.splitVideo.player = nil
 	leftYT := false
 	if old := a.split.side; old != modeNone {
 		a.suspendMode(old)
@@ -318,6 +349,7 @@ func (a *app) splitSetSide(m appMode) {
 	}
 	a.enterMode(m)
 	a.setVolume(a.volume, a.muted)
+	a.syncSplitWindowTitle()
 }
 
 // splitSwap brings the side's mode to the main pane and the main's beside
@@ -326,30 +358,42 @@ func (a *app) splitSetSide(m appMode) {
 func (a *app) splitSwap() {
 	if a.split.on && a.split.side != modeNone {
 		if !sideable(a.mode) {
-			a.toast = a.windowTitle() + " 只能放主栏：在这里选好内容后，点「固定到分屏」放回副栏"
+			if a.split.detached {
+				a.toast = a.windowTitle() + " 只能放主窗口：选好内容后点「弹出副窗」即可放回副屏窗口"
+			} else {
+				a.toast = a.windowTitle() + " 只能放主栏：在这里选好内容后，点「固定到分屏」放回副栏"
+			}
 		}
 		a.switchMode(a.split.side)
+		a.syncSplitWindowTitle()
 	}
 }
 
 // splitClose turns 分屏 off, letting the side's player and its stream go.
 func (a *app) splitClose() {
 	if !a.split.on {
+		a.closeSplitWindow()
 		return
 	}
+	wasDetached := a.split.detached
 	side := a.split.side
 	if side != modeNone {
 		a.suspendMode(side) // while it is the side, so its picture goes from the side pane
 	}
-	a.split.on, a.split.zoomed = false, false
+	a.split.on, a.split.zoomed, a.split.detached = false, false, false
+	a.split.winPinned, a.split.winFS, a.split.badgeMenu = false, false, false
 	a.split.setSide(modeNone)
 	if side == modeYouTube && a.mode != modeYouTube {
 		a.ytWeb.touch()
 	}
 	a.splitVideo.hide()
 	a.splitVideo.player = nil
+	a.closeSplitWindow()
 	a.setVolume(a.volume, a.muted)
-	a.redrawerMode(a.mode) // the window's room again
+	if !wasDetached {
+		a.redrawerMode(a.mode) // the window's room again
+	}
+	a.redraw()
 }
 
 // splitSearch, 副栏's 搜索, opens the side's own picker with its search box
@@ -607,15 +651,25 @@ func (a *app) splitView(c *ui.Context, main func()) {
 // sidePane is the side mode's player: whose it is, its title and buttons
 // above, the picture, and play, the episodes and the time below.
 func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) {
+	detached := a.split.detached
 	surface := &a.splitVideo
-	surface.begin(a.win)
+	targetWin := a.win
+	if detached {
+		targetWin = a.splitWin
+	}
+	surface.begin(targetWin)
 	defer surface.end()
 	// The side's picture sits above the window's web views: a main-pane dialog
 	// with one (a login, YouTube's verification) would show the video in its
-	// place (#339). Each modal check is false unless its mode is the main one.
-	surface.off = a.settingsOpen || a.upd.dialogOpen || a.hubUI.open || a.picViewer.open || a.loginOpen ||
-		a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.fqModalOpen() || a.xmModalOpen() || a.pluginModalOpen() || a.liveAuthShowsWebView() ||
-		a.mode == modeYouTube && a.yt != nil && a.yt.verify != nil
+	// place (#339). When detached into a.splitWin, main-window dialogs are in
+	// a.win and never blank a.splitWin's video.
+	if detached {
+		surface.off = false
+	} else {
+		surface.off = a.settingsOpen || a.upd.dialogOpen || a.hubUI.open || a.picViewer.open || a.loginOpen ||
+			a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.fqModalOpen() || a.xmModalOpen() || a.pluginModalOpen() || a.liveAuthShowsWebView() ||
+			a.mode == modeYouTube && a.yt != nil && a.yt.verify != nil
+	}
 	side := a.split.side
 	book := side == modeFanqie // no player: the pane reads, opaque over no picture
 	button := func(icon *ui.SVG, label string) bool {
@@ -626,7 +680,7 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 	// main pane's topBarHeight: it prevents transparent-frame ghosting on
 	// Windows, keeps OS caption buttons legible in light/dark themes, drags the
 	// window, and hosts the window-level controls right beside OS buttons (#204).
-	hasTopBar := a.splitHorizontal() || a.split.zoomed
+	hasTopBar := !detached && (a.splitHorizontal() || a.split.zoomed)
 	bar := c.TitleBar()
 	topH := max(float32(topBarHeight), bar.Bottom)
 	picking := side != modeNone && !book && (a.split.picker.open || !playing)
@@ -660,6 +714,10 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 			ui.Box(c).Height(1).Background(pal.hairline)
 		}
 		ui.Row(c.Key("split-side-bar")).Height(44).PaddingX(10).Gap(4).AlignItems(ui.Center).Background(pal.raised).Children(func() {
+			if detached {
+				a.detachedSideHeader(c, sp, book, sideW)
+				return
+			}
 			a.sideModeSwitcher(c)
 			ui.Text(c, tl(sp.title)).FontSize(12.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if side != modeNone {
@@ -669,6 +727,10 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 				if button(iconShuffle, "交换主副栏") {
 					a.splitSwap()
 				}
+			}
+			if iconButton(c.Key("split-detach"), iconExternalWindow, 16, pal.text, "弹出独立窗口").
+				Tooltip(tl("弹出到独立窗口（可拖到副屏全屏观看）")).Clicked() {
+				a.detachSplitWindow()
 			}
 			if button(onOff(a.split.zoomed, iconShrink, iconExpand), onOff(a.split.zoomed, "退出副栏全屏", "副栏全屏")) {
 				a.split.zoomed = !a.split.zoomed
@@ -685,6 +747,15 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 			return
 		}
 		stage := ui.ButtonBase(c.Key("split-side-stage")).Grow(1).Clip().FocusRing(false).Label(tl("副栏画面"))
+		if !picking {
+			stage.HandleInput(func(ev ui.InputEvent) bool {
+				if d, ok := wheelVolume(ev); ok {
+					a.nudgeSideVolume(d)
+					return true
+				}
+				return false
+			})
+		}
 		stageBg := pal.bg
 		if !picking && playing && sp.vp != nil {
 			stageBg = ui.RGB(0, 0, 0)
@@ -712,6 +783,13 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 		})
 		if stage.Clicked() && !picking && sp.toggle != nil && sp.vp != nil {
 			sp.toggle()
+		}
+		if stage.DoubleClicked() && !picking {
+			if detached {
+				a.toggleSplitWindowFullScreen()
+			} else {
+				a.split.zoomed = !a.split.zoomed
+			}
 		}
 		if !playing {
 			return

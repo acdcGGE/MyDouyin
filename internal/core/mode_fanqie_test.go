@@ -410,3 +410,69 @@ func TestCompanionSyncFanqieSessionAndLosslessShelfMerge(t *testing.T) {
 		t.Fatalf("missing merged books: %+v", byID)
 	}
 }
+
+func TestFanqieShelfFeedLargeMultiBatchSync(t *testing.T) {
+	const totalBooks = 110 // 3 batches: 50, 50, 10
+	var multiCalls, simpleCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("x-tt-agw-login", "1")
+		switch r.URL.Path {
+		case "/api/reader/user/info":
+			_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"id":"889900","name":"番茄书友"}}`)
+		case "/reading/bookapi/bookshelf/info/v:version/":
+			rows := make([]string, totalBooks)
+			for i := 0; i < totalBooks; i++ {
+				rows[i] = fmt.Sprintf(`{"book_id":"%d","book_type":0,"add_shelf_time":%d}`, 7500000000+i, 1796600000+i)
+			}
+			_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"book_shelf_info":[`+strings.Join(rows, ",")+`]}}`)
+		case "/api/bookshelf/multidetail":
+			multiCalls.Add(1)
+			var req struct {
+				Books []struct {
+					BookID string `json:"book_id"`
+				} `json:"books"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			details := make([]string, len(req.Books))
+			for i, b := range req.Books {
+				details[i] = fmt.Sprintf(`{"book_id":%q,"book_name":"电视书%s","author":"作者","thumb_url":"https://img.example.com/%s.jpg"}`, b.BookID, b.BookID[len(b.BookID)-3:], b.BookID)
+			}
+			_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"detail_list":[`+strings.Join(details, ",")+`]}}`)
+		case "/api/book/simple/info":
+			simpleCalls.Add(1)
+			_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"bookList":[]}}`)
+		case "/reading/bookapi/read_history/list/v:version/":
+			_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"has_more":false,"data_list":[]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	old := newFQService
+	newFQService = func(cfg fq.Config) (*fq.Service, error) {
+		cfg.DisableOHG = true
+		cfg.DisableAppChannel = true
+		cfg.QPS, cfg.Burst = 1000, 1000
+		cfg.WebBaseURL, cfg.SearchBaseURL = srv.URL, srv.URL
+		cfg.HTTPClient = srv.Client()
+		return fq.NewService(cfg)
+	}
+	t.Cleanup(func() { newFQService = old })
+
+	c := startCore(t, Config{})
+	if st := call(t, c, "POST", "/api/v1/auth/fanqie/import", []map[string]string{{"name": "sessionid", "value": "valid-sess"}}, nil); st != http.StatusOK {
+		t.Fatalf("import auth: HTTP %d", st)
+	}
+	var shelf FeedPage
+	if st := call(t, c, "GET", "/api/v1/modes/fanqie/feed?channel=shelf", nil, &shelf); st != http.StatusOK {
+		t.Fatalf("shelf feed: HTTP %d", st)
+	}
+	if len(shelf.Items) != totalBooks {
+		t.Fatalf("shelf len = %d, want %d", len(shelf.Items), totalBooks)
+	}
+	if multiCalls.Load() != 3 || simpleCalls.Load() != 0 {
+		t.Fatalf("calls = (multi=%d simple=%d), want (3, 0)", multiCalls.Load(), simpleCalls.Load())
+	}
+}

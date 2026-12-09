@@ -4381,7 +4381,7 @@ var enText = map[string]string{
 	"隐身模式":    "Stealth mode",
 	"关闭隐身模式":  "Turn off stealth mode",
 	"隐身模式已关闭": "Stealth mode is off",
-	"隐身模式已开启：鼠标移出窗口就隐藏，移回来就出现":               "Stealth mode is on: the window vanishes as the pointer leaves it and comes back as the pointer returns",
+	"隐身模式已开启：鼠标移出窗口就隐藏并暂停，移回来就恢复": "Stealth mode is on: the window vanishes and pauses as the pointer leaves it, and resumes as the pointer returns",
 	"开关隐身模式，在别的程序里也能按；隐身时鼠标移回窗口原来的位置也会出现":    "Turns stealth mode on or off, from other apps too. A hidden window also comes back as the pointer returns to where it was",
 	"隐身模式在别的程序里也生效，要带 %s、%s 或 %s，或者用 F1～F12": "Stealth mode's key works in other apps too, so it needs %s, %s or %s, or use F1–F12",
 

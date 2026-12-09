@@ -203,10 +203,46 @@ func TestParseCLI(t *testing.T) {
 		}
 	})
 
+	t.Run("secondary window flags", func(t *testing.T) {
+		for _, tc := range []struct {
+			args     []string
+			wantMode appMode
+			wantQ    string
+		}{
+			{[]string{"--new-window"}, modeNone, ""},
+			{[]string{"--secondary"}, modeNone, ""},
+			{[]string{"--new-window", "live"}, modeLive, ""},
+			{[]string{"--secondary", "bili", "BV1xx411c7mD"}, modeBili, "BV1xx411c7mD"},
+			{[]string{"--new-window=live"}, modeLive, ""},
+			{[]string{"--secondary=hg", "龙王赘婿"}, modeHongguo, "龙王赘婿"},
+			{[]string{"--new-window", "--mode", "fq"}, modeFanqie, ""},
+			{[]string{"live", "--new-window"}, modeLive, ""},
+			{[]string{"bili", "--secondary", "凡人修仙传"}, modeBili, "凡人修仙传"},
+		} {
+			cmd, err := ParseCLI(tc.args)
+			if err != nil || cmd.Kind != cliKindSecondary || cmd.Mode != tc.wantMode || cmd.Query != tc.wantQ {
+				t.Fatalf("ParseCLI(%q) = (%+v, %v), want secondary mode=%v q=%q", tc.args, cmd, err, tc.wantMode, tc.wantQ)
+			}
+		}
+		for _, helpArgs := range [][]string{
+			{"--new-window", "--help"},
+			{"--secondary", "-h"},
+		} {
+			cmd, err := ParseCLI(helpArgs)
+			if err != nil || cmd.Kind != cliKindHelp {
+				t.Fatalf("ParseCLI(%q) = (%+v, %v), want cliKindHelp", helpArgs, cmd, err)
+			}
+		}
+	})
+
 	t.Run("invalid commands and flags fail clearly", func(t *testing.T) {
 		bad := [][]string{
 			{"unknown"},
 			{"--bogus"},
+			{"--new-window", "bogus-mode"},
+			{"--new-window="},
+			{"--secondary="},
+			{"--new-window", "--unknown"},
 			{"hg", "--unknown", "龙王"},
 			{"hg", "--ep"},
 			{"hg", "--ep", "0", "龙王"},
@@ -259,6 +295,9 @@ func TestRunCLI(t *testing.T) {
 		{"--resume=hongguo:123"},
 		{"-psn_0_12345"},
 		{"hg", "龙王赘婿"},
+		{"--new-window"},
+		{"--new-window", "live"},
+		{"--secondary", "bili"},
 		{"pause"},
 	} {
 		out.Reset()
@@ -603,5 +642,37 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 	code, handled = RunCLIWithRegistry([]string{"plugin", "remove", "cinehub"}, persistedReg, &stdout, &stderr)
 	if !handled || code != 0 || !strings.Contains(stdout.String(), "REMOVED cinehub") {
 		t.Fatalf("plugin remove: code=%d handled=%v out=%q err=%q", code, handled, stdout.String(), stderr.String())
+	}
+}
+
+func TestCLISecondInstanceNewWindowForwardsToDetachedSplitWindow(t *testing.T) {
+	a := withRoots(&app{
+		pages:  []*page{stub("推荐", 1)},
+		posted: make(chan func(), 64),
+		volume: 0.8,
+		newBiliService: func(bili.Config) bili.Service {
+			return &stubBiliService{}
+		},
+	})
+
+	var inbox cliInbox
+	inbox.attach(a)
+
+	// Simulate launching MyDouyin.exe a second time with --new-window live (including Windows argv[0]).
+	inbox.push([]string{`C:\Program Files\MyDouyin\MyDouyin.exe`, "--new-window", "live"})
+	waitCLI(t, a, time.Second, func() bool {
+		return a.split.on && a.split.detached && a.split.side == modeLive
+	})
+	if a.mode != modeDouyin {
+		t.Fatalf("main window mode = %v, want modeDouyin untouched on Monitor 1", a.mode)
+	}
+
+	// Forwarding --secondary bili switches the detached secondary window to MyBili while Monitor 1 stays on MyDouyin.
+	inbox.push([]string{"--secondary", "bili"})
+	waitCLI(t, a, time.Second, func() bool {
+		return a.split.on && a.split.detached && a.split.side == modeBili
+	})
+	if a.mode != modeDouyin {
+		t.Fatalf("main window mode after --secondary bili = %v, want modeDouyin", a.mode)
 	}
 }

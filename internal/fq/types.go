@@ -71,6 +71,7 @@ var (
 	ErrPayloadTooLarge    = errors.New("fq: response body exceeds limit")
 	ErrNotShelfBackup     = errors.New("fq: not a shelf backup")
 	ErrSessionExpired     = errors.New("fq: web session expired or invalid")
+	ErrAuthRequired       = errors.New("fq: authentication required")
 	ErrUnavailable        = errors.New("fq: upstream unavailable")
 	ErrReportCooling      = errors.New("fq: cloud progress report cooling down")
 )
@@ -122,9 +123,10 @@ type Config struct {
 	// DisableAppChannel turns off the anonymous fanqie-app chapter channel
 	// (chapter reads fall back to the locked-prone web pages).
 	DisableAppChannel bool
-	// AppAPIOrigin and AppRegisterOrigin override the app API hosts, for tests.
+	// AppAPIOrigin, AppRegisterOrigin, and CommentAPIOrigin override the app API hosts, for tests.
 	AppAPIOrigin      string
 	AppRegisterOrigin string
+	CommentAPIOrigin  string
 }
 
 // DefaultConfig returns a Config populated with recommended production defaults.
@@ -236,28 +238,29 @@ type Directory struct {
 // ChapterContent holds sanitized plain-text paragraphs for a single chapter.
 // Raw HTML never leaves internal/fq.
 type ChapterContent struct {
-	BookID          string    `json:"book_id"`
-	ItemID          string    `json:"item_id"`
-	SourceID        string    `json:"source_id,omitempty"`
-	Title           string    `json:"title"`
-	BookName        string    `json:"book_name,omitempty"`
-	Author          string    `json:"author,omitempty"`
-	Order           int       `json:"order,omitempty"`
-	RealOrder       int       `json:"real_order,omitempty"`
-	PrevItemID      string    `json:"prev_item_id,omitempty"`
-	NextItemID      string    `json:"next_item_id,omitempty"`
-	Paragraphs      []string  `json:"paragraphs"`
-	Locked          bool      `json:"locked,omitempty"`
-	NeedPay         int       `json:"need_pay,omitempty"`
-	PaidPublication bool      `json:"paid_publication,omitempty"`
-	PaidStory       bool      `json:"paid_story,omitempty"`
-	LockReason      string    `json:"lock_reason,omitempty"`
-	FontID          string    `json:"font_id,omitempty"`
-	FontUnmapped    bool      `json:"font_unmapped,omitempty"`
-	RawFontURL      string    `json:"raw_font_url,omitempty"`
-	SourceName      string    `json:"source_name,omitempty"`
-	Cached          bool      `json:"cached,omitempty"`
-	FetchedAt       time.Time `json:"fetched_at,omitempty"`
+	BookID           string    `json:"book_id"`
+	ItemID           string    `json:"item_id"`
+	SourceID         string    `json:"source_id,omitempty"`
+	Title            string    `json:"title"`
+	BookName         string    `json:"book_name,omitempty"`
+	Author           string    `json:"author,omitempty"`
+	Order            int       `json:"order,omitempty"`
+	RealOrder        int       `json:"real_order,omitempty"`
+	PrevItemID       string    `json:"prev_item_id,omitempty"`
+	NextItemID       string    `json:"next_item_id,omitempty"`
+	Paragraphs       []string  `json:"paragraphs"`
+	ParagraphIndices []int     `json:"paragraph_indices,omitempty"`
+	Locked           bool      `json:"locked,omitempty"`
+	NeedPay          int       `json:"need_pay,omitempty"`
+	PaidPublication  bool      `json:"paid_publication,omitempty"`
+	PaidStory        bool      `json:"paid_story,omitempty"`
+	LockReason       string    `json:"lock_reason,omitempty"`
+	FontID           string    `json:"font_id,omitempty"`
+	FontUnmapped     bool      `json:"font_unmapped,omitempty"`
+	RawFontURL       string    `json:"raw_font_url,omitempty"`
+	SourceName       string    `json:"source_name,omitempty"`
+	Cached           bool      `json:"cached,omitempty"`
+	FetchedAt        time.Time `json:"fetched_at,omitempty"`
 }
 
 // RankBoard is a single ranked or curated book list.
@@ -435,4 +438,93 @@ type SidecarStatus struct {
 	StatusCode int    `json:"status_code,omitempty"`
 	LatencyMs  int64  `json:"latency_ms,omitempty"`
 	Error      string `json:"error,omitempty"`
+}
+
+const (
+	// CommentSortHot sorts comments by smart hot ranking (upstream sort=1).
+	CommentSortHot = 1
+	// CommentSortLatest sorts comments newest-first (mapped to upstream sort=3 time_desc).
+	CommentSortLatest = 2
+
+	// BookCommentGroupType and BookCommentType identify book-level reviews (书评).
+	BookCommentGroupType = 1
+	BookCommentType      = 2
+
+	// ParagraphCommentGroupType and ParagraphCommentType identify paragraph/chapter-title comments (段评 / 章评).
+	ParagraphCommentGroupType = 15
+	ParagraphCommentType      = 1
+
+	// TitleParaIndex is Fanqie's idx="10000" heading index for chapter-title comments.
+	TitleParaIndex = 10000
+)
+
+// CommentImage describes an image attached to a Fanqie comment or reply.
+type CommentImage struct {
+	URL      string `json:"url"`
+	ThumbURL string `json:"thumb_url,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
+}
+
+// Comment represents one Fanqie book review, chapter comment, paragraph comment, or floor reply.
+type Comment struct {
+	ID              string         `json:"id"`
+	BookID          string         `json:"book_id,omitempty"`
+	GroupID         string         `json:"group_id,omitempty"`
+	GroupType       int            `json:"group_type,omitempty"`
+	CommentType     int            `json:"comment_type,omitempty"`
+	ParaIndex       int            `json:"para_index,omitempty"`
+	ParaQuote       string         `json:"para_quote,omitempty"`
+	Author          string         `json:"author"`
+	UserID          string         `json:"user_id,omitempty"`
+	AvatarURL       string         `json:"avatar_url,omitempty"`
+	IsAuthor        bool           `json:"is_author,omitempty"`
+	IsVIP           bool           `json:"is_vip,omitempty"`
+	UserBadge       string         `json:"user_badge,omitempty"`
+	AuthorDigg      bool           `json:"author_digg,omitempty"`
+	AuthorPin       bool           `json:"author_pin,omitempty"`
+	Text            string         `json:"text"`
+	Images          []CommentImage `json:"images,omitempty"`
+	CreatedAt       time.Time      `json:"created_at,omitempty"`
+	Likes           int64          `json:"likes"`
+	UserDigg        bool           `json:"user_digg,omitempty"`
+	ReplyCount      int64          `json:"reply_count"`
+	ReplyTo         string         `json:"reply_to,omitempty"`
+	Score           string         `json:"score,omitempty"`
+	ScoreSuffixText string         `json:"score_suffix_text,omitempty"`
+}
+
+// CommentPage holds one paginated slice of Fanqie comments.
+type CommentPage struct {
+	Items      []Comment `json:"items"`
+	Total      int64     `json:"total"`
+	Cursor     string    `json:"cursor,omitempty"`
+	HasMore    bool      `json:"has_more"`
+	Score      string    `json:"score,omitempty"`
+	ScoreCount int64     `json:"score_count,omitempty"`
+	ParaQuote  string    `json:"para_quote,omitempty"`
+}
+
+// ReplyPage holds one paginated slice of nested floor replies (楼中楼).
+type ReplyPage struct {
+	Items   []Comment `json:"items"`
+	Total   int64     `json:"total"`
+	Cursor  string    `json:"cursor,omitempty"`
+	HasMore bool      `json:"has_more"`
+}
+
+// ParagraphCommentMeta summarizes comment count and author participation on one paragraph.
+type ParagraphCommentMeta struct {
+	Count           int  `json:"count"`
+	IsAuthorComment bool `json:"is_author_comment,omitempty"`
+}
+
+// ChapterCommentSummary holds per-paragraph and chapter-title comment counts for one chapter.
+type ChapterCommentSummary struct {
+	BookID     string                       `json:"book_id"`
+	ItemID     string                       `json:"item_id"`
+	Counts     map[int]int                  `json:"counts"`
+	Paragraphs map[int]ParagraphCommentMeta `json:"paragraphs,omitempty"`
+	TitleCount int                          `json:"title_count,omitempty"`
+	TotalCount int                          `json:"total_count"`
 }

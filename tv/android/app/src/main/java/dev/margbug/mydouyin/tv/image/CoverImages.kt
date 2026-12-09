@@ -1,5 +1,6 @@
 package dev.margbug.mydouyin.tv.image
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.ImageDecoder
 import android.os.Build
@@ -43,7 +44,11 @@ object CoverImages {
                 if (Build.VERSION.SDK_INT >= 28) add(HeifDecoder.Factory())
                 add(OkHttpNetworkFetcherFactory(callFactory = { http }))
             }
-            .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.15).build() }
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizeBytes(memoryCacheBytes(context))
+                    .build()
+            }
             .diskCache {
                 DiskCache.Builder()
                     .directory(context.cacheDir.resolve("covers").toOkioPath())
@@ -52,6 +57,25 @@ object CoverImages {
             }
             .crossfade(true)
             .build()
+    }
+
+    /**
+     * Bounds Coil's bitmap cache against the standard per-app `memoryClass` instead of
+     * `largeMemoryClass`: `android:largeHeap="true"` keeps headroom for 4K manifests without
+     * letting `maxSizePercent` inflate cached posters to 60–80 MiB on 2 GB TV boxes.
+     */
+    private fun memoryCacheBytes(context: Context): Long {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memoryClassMb = am?.memoryClass ?: 128
+        val lowRam = am?.isLowRamDevice ?: false
+        return coverMemoryCacheMaxBytes(memoryClassMb, lowRam)
+    }
+
+    internal fun coverMemoryCacheMaxBytes(memoryClassMb: Int, lowRam: Boolean): Long {
+        val raw = (memoryClassMb.coerceAtLeast(0).toLong() * 1024L * 1024L * 15L) / 100L
+        val minBytes = (if (lowRam) 8L else 12L) * 1024L * 1024L
+        val maxBytes = (if (lowRam) 16L else 24L) * 1024L * 1024L
+        return raw.coerceIn(minBytes, maxBytes)
     }
 
     private val ACCEPT = if (Build.VERSION.SDK_INT >= 28) {

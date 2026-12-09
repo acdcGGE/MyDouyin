@@ -38,7 +38,10 @@ type fanqieMode struct {
 	lastCloudSync time.Time
 }
 
-const fqCloudSyncCooldown = 60 * time.Second
+const (
+	fqCloudSyncCooldown = 60 * time.Second
+	fqCloudSyncTimeout  = 30 * time.Second
+)
 
 func newFanqieMode(e *env) (adapter, error) {
 	dir := ""
@@ -123,7 +126,7 @@ func (f *fanqieMode) syncCloudShelf(ctx context.Context, force bool) {
 	}
 	f.syncMu.Unlock()
 
-	sctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	sctx, cancel := context.WithTimeout(ctx, fqCloudSyncTimeout)
 	defer cancel()
 	if _, err := f.svc.SyncCloudShelf(sctx); err == nil {
 		f.syncMu.Lock()

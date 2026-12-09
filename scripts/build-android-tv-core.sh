@@ -112,9 +112,15 @@ build() {
 	mkdir -p "$dir"
 	echo "==> $abi ($goarch, API $API)"
 	# 16 KB pages: Android 15+ devices load only 16 KB-aligned libraries.
+	# Android 6.0+ (API 23+) supports packed dynamic relocations (DT_ANDROID_REL/RELA),
+	# shrinking the ~2.5 MiB .rela.dyn table in Go c-shared DSOs; API 22 keeps classic RELA.
+	local extld="-Wl,-z,max-page-size=16384"
+	if (( API >= 23 )); then
+		extld+=",--pack-dyn-relocs=android"
+	fi
 	CGO_ENABLED=1 GOOS=android GOARCH="$goarch" GOARM="$goarm" CC="$cc" \
 		"$GO" build -trimpath -buildmode=c-shared ${overlay[@]+"${overlay[@]}"} \
-		-ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
+		-ldflags "-s -w -extldflags=$extld" \
 		-o "$so" ./cmd/tvcore
 	rm -f "$dir/libmydouyin_core.h"
 

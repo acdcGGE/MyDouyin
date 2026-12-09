@@ -96,7 +96,7 @@ func (a *app) loadDyDownloads() {
 		return
 	}
 	for _, j := range jobs {
-		if j != nil && j.ID != "" && filepath.IsAbs(j.Dst) && (j.Platform == platformDouyin || j.Platform == platformTikTok || j.Platform == platformHongguo) {
+		if j != nil && j.ID != "" && filepath.IsAbs(j.Dst) && (j.Platform == platformDouyin || j.Platform == platformTikTok || j.Platform == platformHongguo || j.Platform == platformBili) {
 			d.jobs = append(d.jobs, j)
 		}
 	}
@@ -218,6 +218,10 @@ func (a *app) dyClient(platform string) (dyClient, error) {
 func (a *app) runDownload(j *dyDownloadJob) {
 	if j.Platform == platformHongguo {
 		a.hgRunDownload(j)
+		return
+	}
+	if j.Platform == platformBili {
+		a.biliRunDownload(j)
 		return
 	}
 	if j.cancel != nil {

@@ -29,9 +29,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.LockOpen
+import dev.margbug.mydouyin.tv.ui.theme.TvIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -291,7 +289,7 @@ internal fun BoxScope.TouchLockLayer(lock: TouchLock, controlsShown: Boolean, on
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
-                    if (lock.locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen, null,
+                    if (lock.locked) TvIcons.Lock else TvIcons.LockOpen, null,
                     colorFilter = ColorFilter.tint(Color.White), modifier = Modifier.size(24.dp),
                 )
             }

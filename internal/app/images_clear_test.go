@@ -314,3 +314,58 @@ func TestHGOrbitDiscoverAfterSwitchToBili(t *testing.T) {
 		t.Fatalf("late Hongguo Discover started %d cover loads in Bilibili", len(h.img.m))
 	}
 }
+
+func TestTVSuspendClosesPanLoginAndCoalescesHeapTrim(t *testing.T) {
+	t.Parallel()
+	var canceled bool
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	var trims int
+	a := withRoots(&app{
+		mode:           modeTVBox,
+		pages:          []*page{stub("推荐", 1)},
+		posted:         make(chan func(), 16),
+		newBiliService: func(bili.Config) bili.Service { return &stubBiliService{} },
+		heapTrimFn: func() {
+			trims++
+			started <- struct{}{}
+			<-release
+		},
+	})
+	a.tv = &tvApp{
+		img:          newImages(nil, a.post),
+		panLoginOpen: true,
+		panSaving:    true,
+		panCancel:    func() { canceled = true },
+	}
+	seedLoadedImage(t, a.tv.img, "https://tv.test/poster.png", 12, 12)
+
+	a.switchMode(modeBili)
+	<-started
+	if a.tv.panLoginOpen || a.tv.panSaving || !canceled || a.tv.panCancel != nil {
+		t.Fatalf("tv pan login state not torn down on mode switch: open=%v saving=%v canceled=%v", a.tv.panLoginOpen, a.tv.panSaving, canceled)
+	}
+	if len(a.tv.img.m) != 0 || a.tv.img.bytes != 0 {
+		t.Fatalf("a.tv.img not cleared on leaving TVBox: len=%d bytes=%d", len(a.tv.img.m), a.tv.img.bytes)
+	}
+
+	// While the first trim is still running, another switch coalesces instead of spawning a second scavenge.
+	a.switchMode(modeDouyin)
+	close(release)
+	for a.heapTrimBusy.Load() {
+	}
+	if trims != 1 {
+		t.Fatalf("coalesced trims = %d, want 1", trims)
+	}
+}
+
+func TestGuestLiveSignerBusyGuardsIdleDestroy(t *testing.T) {
+	t.Parallel()
+	a := &app{}
+	a.guestSigner.busy = 1
+	a.guestSigner.gen = 7
+	a.destroyGuestLiveSignerIfIdle()
+	if a.guestSigner.gen != 7 {
+		t.Fatalf("destroyGuestLiveSignerIfIdle destroyed busy signer: gen=%d", a.guestSigner.gen)
+	}
+}

@@ -315,6 +315,9 @@ type fqReaderState struct {
 
 	// Session-only auto-reading state (#388)
 	autoRead fqAutoReadState
+
+	// Fanqie App synced comments & paragraph bubbles (#430)
+	comments fqReaderCommentsState
 }
 
 // fqOpenChapter opens itemID of (sourceID, bookID) in the chapter reader.
@@ -370,6 +373,7 @@ func (a *app) fqOpenChapterAt(sourceID, bookID, itemID string, order, targetPara
 			rd.autoRead.pageTrackIdx = 0
 		}
 	}
+	rd.comments.onChapterChanging(sameBook, sameChapter)
 
 	var refreshPara int
 	var refreshRatio float64
@@ -561,6 +565,7 @@ func (a *app) fqOpenChapterAt(sourceID, bookID, itemID string, order, targetPara
 			}
 			a.fqReaderPrefetchNext(f, ch)
 			a.fqTTSOnChapterLoaded(f, rd)
+			a.fqReaderOnChapterLoadedComments(f, rd)
 		})
 	}()
 }
@@ -1277,6 +1282,9 @@ func (a *app) fqReaderOpenTOC() {
 		rd.typoOpen = false
 		rd.bookmarksOpen = false
 		rd.autoRead.panelOpen = false
+		if rd.lastWinW > 0 && rd.lastWinW < fqCommentsDockedMinW {
+			rd.comments.open = false
+		}
 		if toc := fqReaderActiveTOC(f, rd); toc == nil || len(toc.chapters) == 0 {
 			a.fqReaderEnsureTOC(false)
 		} else {
@@ -1320,6 +1328,7 @@ func (a *app) fqReaderOpenBookmarks() {
 		rd.tocOpen = false
 		rd.typoOpen = false
 		rd.autoRead.panelOpen = false
+		rd.comments.open = false
 		rd.reloadBookmarks(f.svc)
 	} else {
 		rd.bmNoteBox.CancelFocus()
@@ -1337,6 +1346,9 @@ func (a *app) fqReaderOpenTypo() {
 		rd.tocOpen = false
 		rd.bookmarksOpen = false
 		rd.autoRead.panelOpen = false
+		if rd.lastWinW > 0 && rd.lastWinW < fqCommentsDockedMinW {
+			rd.comments.open = false
+		}
 	}
 }
 
@@ -1417,8 +1429,16 @@ func (a *app) fqReaderView(c *ui.Context) {
 	lineH := a.fqLineHeightFloat()
 	pageMode := a.fqPageModeValue()
 	paged := pageMode == "paged"
-	pageW := min(float32(a.fqPageWidthValue()), max(280, winW-48))
-	sidePad := max(20, (winW-pageW)/2)
+	drawerW, commentsDocked := fqReaderDrawerWidth(winW)
+	if !rd.comments.open {
+		commentsDocked = false
+	}
+	bodyW := winW
+	if rd.comments.open && commentsDocked {
+		bodyW = max(320, winW-drawerW)
+	}
+	pageW := min(float32(a.fqPageWidthValue()), max(280, bodyW-48))
+	sidePad := max(20, (bodyW-pageW)/2)
 	// Beside, the side pane's own bars hold the window's corners.
 	leftInset := onOff(beside, float32(12), brandBarLeft())
 	rightInset := float32(16)
@@ -1483,6 +1503,8 @@ func (a *app) fqReaderView(c *ui.Context) {
 			}
 			rd.lastObservedY = rd.scroll.Y
 			rd.dirtyProgress = false
+			rd.lastSavedPara = rd.currentParagraphIndex()
+			rd.lastSavedRatio = rd.currentScrollRatio()
 			rd.pendingPara = -1
 			rd.pendingRestoreRatio = -1
 			rd.pendingJumpCenter = false
@@ -1548,7 +1570,14 @@ func (a *app) fqReaderView(c *ui.Context) {
 		if !inputActive && !rd.bookmarksOpen {
 			bindFQ(actFQTOC, true, func() { a.fqReaderOpenTOC() })
 		}
-		drawerBlocking := rd.tocOpen || rd.bookmarksOpen
+		if !inputActive && !a.fqShortcutBound(keyCombo{0, ui.KeyC}) {
+			c.OnWindowShortcut(0, ui.KeyC, func() {
+				if !c.ShortcutRepeated() {
+					a.fqReaderToggleComments()
+				}
+			})
+		}
+		drawerBlocking := rd.tocOpen || rd.bookmarksOpen || (rd.comments.open && !commentsDocked)
 		if !inputActive && !drawerBlocking && rd.chapter != nil {
 			prevChapter := func() {
 				if nb.prevID != "" {
@@ -1648,8 +1677,8 @@ func (a *app) fqReaderView(c *ui.Context) {
 			ui.Box(c).Height(1).Background(rp.hairline)
 			a.fqReaderCloudProgressBanner(c, f, rd, rp, leftInset, rightInset)
 
-			// Main chapter body region.
-			ui.Box(c.Key("fq-reader-stage")).Grow(1).MinHeight(0).Clip().Children(func() {
+			// Main chapter body region (splits side-by-side with comment drawer when winW >= 860).
+			renderStageBody := func() {
 				switch {
 				case rd.loading:
 					ui.Column(c.Key("fq-reader-loading")).Fill().Center().Gap(8).Children(func() {
@@ -1671,8 +1700,16 @@ func (a *app) fqReaderView(c *ui.Context) {
 						a.fqReaderPageEdgeZones(c, rd, rp, nb, sidePad)
 					}
 				}
-				a.fqTTSFloatingBar(c, f, rd, rp, nb, winW)
-			})
+				a.fqTTSFloatingBar(c, f, rd, rp, nb, bodyW)
+			}
+			if rd.comments.open && commentsDocked {
+				ui.Row(c.Key("fq-reader-stage-row")).Grow(1).MinHeight(0).Clip().Children(func() {
+					ui.Box(c.Key("fq-reader-stage")).Grow(1).MinWidth(0).FillHeight().Clip().Children(renderStageBody)
+					a.fqReaderCommentsDockedPane(c, f, rd, rp, drawerW)
+				})
+			} else {
+				ui.Box(c.Key("fq-reader-stage")).Grow(1).MinHeight(0).Clip().Children(renderStageBody)
+			}
 
 			if paged && rd.autoRead.active && rd.autoRead.pageDuration > 0 {
 				fqAutoReadPagedProgressBar(c, rd, rp, paged)
@@ -1689,6 +1726,9 @@ func (a *app) fqReaderView(c *ui.Context) {
 		if rd.bookmarksOpen {
 			a.fqReaderBookmarksDrawer(c, f, rd, rp, winW)
 		}
+		if rd.comments.open && !commentsDocked {
+			a.fqReaderCommentsOverlay(c, f, rd, rp, winW)
+		}
 		if rd.typoOpen {
 			a.fqReaderTypoPopover(c, rd, rp, rightInset)
 		}
@@ -1702,12 +1742,13 @@ func (a *app) fqReaderView(c *ui.Context) {
 }
 
 func (a *app) fqReaderTopBar(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqReaderPalette, winW, leftInset, rightInset float32) {
-	compact := winW < 780
-	showBook := winW >= 680 && rd.chapter != nil && strings.TrimSpace(rd.chapter.BookName) != ""
+	compact := winW < fqCommentsDockedMinW
+	barGap := onOff[float32](winW < 580, 3, 6)
+	showBook := winW >= 720 && rd.chapter != nil && strings.TrimSpace(rd.chapter.BookName) != ""
 	curPara := rd.currentParagraphIndex()
 	_, isBookmarked := rd.bookmarkedParas[curPara]
 
-	ui.Row(c.Key("fq-reader-bar")).Height(topBarHeight).Padding(0, rightInset, 0, leftInset).Gap(6).
+	ui.Row(c.Key("fq-reader-bar")).Height(topBarHeight).Padding(0, rightInset, 0, leftInset).Gap(barGap).
 		AlignItems(ui.Center).Background(rp.chrome).DragWindow().Children(func() {
 		back := fqReaderIconBtn(c.Key("fq-reader-back"), rp, iconBack, 17, false, "返回")
 		if back.Clicked() {
@@ -1753,6 +1794,7 @@ func (a *app) fqReaderTopBar(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRe
 		if fqReaderBarBtn(c.Key("fq-rd-btn-bm"), rp, fqIconBM, "书签", rd.bookmarksOpen, compact).Clicked() {
 			a.fqReaderOpenBookmarks()
 		}
+		a.fqReaderCommentsBarButton(c, f, rd, rp, compact)
 		if fqReaderBarBtn(c.Key("fq-rd-btn-typo"), rp, fqIconAa, "排版", rd.typoOpen, compact).Clicked() {
 			a.fqReaderOpenTypo()
 		}
@@ -1809,6 +1851,7 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 	customFont := rd.fontFamily
 	selectable := !ch.FontUnmapped && !rd.autoRead.active
 	indentOn := !rd.noIndent
+	bubblesAllowed := !f.paraBubblesOff && fqNormSource(rd.sourceID) == fq.BuiltinSourceID && !ch.FontUnmapped
 	paraGap := fontSize * 0.72
 	measuredAny := false
 
@@ -1875,6 +1918,16 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 			}
 			_, paraMarked := rd.bookmarkedParas[i]
 			isTTSPara := ttsHighlighted && i == ttsPara
+			isCommentPara := rd.comments.open && rd.comments.scope == fqCommentScopePara && rd.comments.paraIdx == i
+			var paraMeta fq.ParagraphCommentMeta
+			hasParaBubble := false
+			if bubblesAllowed {
+				paraMeta, hasParaBubble = rd.paragraphCommentMeta(i)
+			}
+			trailingReserve := ""
+			if hasParaBubble {
+				trailingReserve = "\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0"
+			}
 			renderPara := func() {
 				if paraMarked && !isTTSPara {
 					ui.Box(c).Absolute().Left(-12).Top(fontSize * 0.28).Width(3).Height(fontSize * 1.05).
@@ -1885,6 +1938,9 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 					mr := rd.paraMatchRange[i]
 					if mr.hi > mr.lo {
 						spans := fqBuildHighlightSpans(p, rd.matches[mr.lo:mr.hi], mr.lo, rd.matchIdx, indented, rp)
+						if trailingReserve != "" {
+							spans = append(spans, ui.Span{Text: trailingReserve})
+						}
 						el := rawRichText(c, spans...).FontSize(fontSize).LineHeight(lineH).TextColor(rp.text).Label(rawStr(p))
 						if customFont != "" {
 							el.Font(customFont)
@@ -1898,6 +1954,9 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 				shown := p
 				if indented {
 					shown = "\u3000\u3000" + p
+				}
+				if trailingReserve != "" {
+					shown += trailingReserve
 				}
 				el := rawText(c, shown).FontSize(fontSize).LineHeight(lineH).TextColor(rp.text)
 				if customFont != "" {
@@ -1913,10 +1972,27 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 						Background(rp.accent.Alpha(onOff[float32](rp.dark, 0.16, 0.10))).Children(func() {
 						ui.Box(c).Absolute().Left(0).Top(5).Bottom(5).Width(3).Radius(1.5).Background(rp.accent)
 						renderPara()
+						if hasParaBubble {
+							a.fqReaderParaBubble(c, rd, rp, i, paraMeta, 6)
+						}
+					})
+					return
+				}
+				if isCommentPara {
+					ui.Box(c.Key("fq-cm-active-para")).Padding(4, 8, 4, 10).Radius(6).
+						Background(rp.accent.Alpha(onOff[float32](rp.dark, 0.11, 0.065))).Children(func() {
+						ui.Box(c).Absolute().Left(0).Top(4).Bottom(4).Width(2.5).Radius(1.25).Background(rp.accent.Alpha(0.75))
+						renderPara()
+						if hasParaBubble {
+							a.fqReaderParaBubble(c, rd, rp, i, paraMeta, 4)
+						}
 					})
 					return
 				}
 				renderPara()
+				if hasParaBubble {
+					a.fqReaderParaBubble(c, rd, rp, i, paraMeta, 1)
+				}
 			})
 		}
 
@@ -2109,6 +2185,20 @@ func (a *app) fqReaderEndCard(c *ui.Context, rd *fqReaderState, rp fqReaderPalet
 			if tocBtn.Clicked() {
 				a.fqReaderOpenTOC()
 			}
+
+			if fqNormSource(rd.sourceID) == fq.BuiltinSourceID {
+				cmBtn := ui.ButtonBase(c.Key("fq-end-comments")).Row().Height(36).PaddingX(16).Gap(6).Radius(10).
+					Center().FocusRing(false).Border(1, rp.hairline).Label(tl("查看本章评论"))
+				cmBtn.Background(onOff(cmBtn.Hovered(), rp.hover, rp.chrome))
+				cmBtn.Children(func() {
+					ui.Icon(c, fqIconComment).Size(13.5, 13.5).TextColor(rp.muted)
+					ui.Text(c, tl("查看本章评论")).FontSize(13).FontWeight(500).TextColor(rp.text).SingleLine()
+				})
+				if cmBtn.Clicked() {
+					rd.comments.open = true
+					a.fqReaderSelectCommentScope(fqCommentScopeChapter)
+				}
+			}
 		})
 	})
 }
@@ -2237,6 +2327,9 @@ func (a *app) fqReaderTypoPopover(c *ui.Context, rd *fqReaderState, rp fqReaderP
 				a.fqLineHeightPct = fqDefaultLineHeightPct
 				a.fqPageWidth = fqDefaultPageWidth
 				rd.noIndent = false
+				if a.fq != nil {
+					a.fq.paraBubblesOff = false
+				}
 			}
 		})
 
@@ -2284,6 +2377,8 @@ func (a *app) fqReaderTypoPopover(c *ui.Context, rd *fqReaderState, rp fqReaderP
 				rd.noIndent = !rd.noIndent
 			}
 		})
+
+		a.fqReaderParaBubbleToggleRow(c, a.fq, rp)
 
 		ui.Box(c).Height(1).Background(rp.hairline)
 
@@ -3042,6 +3137,9 @@ func (a *app) fqReaderEscape() bool {
 	case rd.tocOpen:
 		rd.tocOpen = false
 		return true
+	case rd.comments.open:
+		rd.comments.open = false
+		return true
 	default:
 		return false
 	}
@@ -3064,6 +3162,9 @@ func (a *app) fqReaderSaveLocalProgress() {
 	}
 	paraIdx := rd.currentParagraphIndex()
 	ratio := rd.currentScrollRatio()
+	if !rd.dirtyProgress && f.progressSync.openBaselineBookID == rd.bookID && f.progressSync.openReopenedUnchanged {
+		return
+	}
 	if !rd.dirtyProgress && paraIdx == rd.lastSavedPara && math.Abs(ratio-rd.lastSavedRatio) < 0.005 {
 		return
 	}
@@ -3089,7 +3190,7 @@ func (a *app) fqReaderHasOverlay() bool {
 		return false
 	}
 	rd := &a.fq.reader
-	return rd.searchOpen || rd.typoOpen || rd.autoRead.panelOpen || rd.bookmarksOpen || rd.tocOpen
+	return rd.searchOpen || rd.typoOpen || rd.autoRead.panelOpen || rd.bookmarksOpen || rd.tocOpen || rd.comments.open
 }
 
 // fqReaderInputFocused reports whether a reader text input currently holds focus.

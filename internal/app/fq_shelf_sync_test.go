@@ -5,6 +5,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -371,5 +372,59 @@ func TestFQShelfSyncCustomSourceAndLoggedOutLocalOnly(t *testing.T) {
 	}
 	if f.shelfSync.inFlightWrite != 0 || cloudReqs.Load() != 0 {
 		t.Fatalf("custom source actions fired cloud requests: inFlight=%d reqs=%d", f.shelfSync.inFlightWrite, cloudReqs.Load())
+	}
+}
+
+func TestFQShelfSyncPartialHydrationRendersBooksAndWarning(t *testing.T) {
+	var multiCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("x-tt-agw-login", "1")
+		switch r.URL.Path {
+		case "/reading/bookapi/bookshelf/info/v:version/":
+			rows := make([]string, 55)
+			for i := 0; i < 55; i++ {
+				rows[i] = fmt.Sprintf(`{"book_id":"%d","book_type":0,"add_shelf_time":1796697462}`, 7000000010+i)
+			}
+			_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"book_shelf_info":[`+strings.Join(rows, ",")+`]}}`)
+		case "/api/bookshelf/multidetail":
+			if multiCalls.Add(1) == 1 {
+				_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"detail_list":[{"book_id":"7000000010","book_name":"十日终焉","author":"杀虫队队员","thumb_url":"https://img.example.com/1.jpg"}]}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"code":5001,"message":"batch2 error","data":{}}`)
+		case "/api/book/simple/info":
+			_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"bookList":[]}}`)
+		case "/reading/bookapi/read_history/list/v:version/":
+			_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"data_list":[],"has_more":false}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	a, tt := newFQTestApp(t, srv)
+	f := a.ensureFQ()
+	if _, err := f.svc.SetAuthCookieString("sessionid=sess-ok"); err != nil {
+		t.Fatal(err)
+	}
+	f.reloadLocal()
+
+	a.switchMode(modeFanqie)
+	tt.Frame()
+	waitFQ(t, a, tt, func() bool { return !a.fq.shelfSync.syncing && !a.fq.shelfSync.lastSyncAt.IsZero() }, "partial hydration cloud shelf sync")
+
+	if a.fq.shelfSync.err != "" {
+		t.Fatalf("partial hydration should warn instead of failing sync: err=%q", a.fq.shelfSync.err)
+	}
+	if !strings.Contains(a.fq.shelfSync.warning, "multidetail:") {
+		t.Fatalf("expected multidetail warning, got %q", a.fq.shelfSync.warning)
+	}
+	if got := len(f.svc.ListShelf()); got != 55 {
+		t.Fatalf("ListShelf len = %d, want 55", got)
+	}
+	joined := strings.Join(tt.Texts(), "\n")
+	if !tt.HasText("十日终焉") || !strings.Contains(joined, "云书架部分元数据加载失败：") {
+		t.Fatalf("expected synced book and warning banner; texts=%q", tt.Texts())
 	}
 }

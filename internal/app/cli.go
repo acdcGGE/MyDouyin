@@ -29,6 +29,7 @@ const (
 	cliKindHelp
 	cliKindVersion
 	cliKindMode
+	cliKindSecondary
 	cliKindHubSearch
 	cliKindControl
 	cliKindPluginList
@@ -135,6 +136,7 @@ func CLIUsage() string {
   mydouyin xm [关键词...]            切到喜马拉雅并搜索（支持别名 ximalaya、xmly、/xm）
   mydouyin dp [关键词...]            切到懂片帝并搜索（支持别名 dongpian、mydongpian、/dp）
   mydouyin --mode <模式|插件ID> [词]  按模式或插件 ID / 别名打开并搜索
+  mydouyin --new-window [模式] [词]   在独立副屏窗口打开指定模式（别名 --secondary，支持双屏同看）
   mydouyin search <关键词...>        打开引力场跨平台全局搜索（别名 hub）
 
 插件市场与管理:
@@ -160,6 +162,7 @@ func CLIUsage() string {
   mydouyin hg --ep 5 龙王赘婿
   mydouyin hg -s 龙王赘婿
   mydouyin bili BV1xx411c7mD
+  mydouyin --new-window live
   mydouyin search 凡人修仙传
   mydouyin pause
 
@@ -438,6 +441,8 @@ func ParseCLIWithRegistry(args []string, reg *plugin.Registry) (CLICommand, erro
 		return CLICommand{Kind: cliKindVersion}, nil
 	case "plugin", "plugins":
 		return parseCLIPluginArgs(rest)
+	case "--new-window", "--secondary":
+		return parseCLISecondaryArgs(rest, reg)
 	case "-m", "--mode":
 		if len(rest) == 0 || strings.TrimSpace(rest[0]) == "" {
 			return CLICommand{}, errors.New("--mode 需要指定模式或插件名称")
@@ -472,6 +477,15 @@ func ParseCLIWithRegistry(args []string, reg *plugin.Registry) (CLICommand, erro
 			return CLICommand{}, fmt.Errorf("未知模式或插件: %s", rawMode)
 		}
 		return parseCLIModeArgs(mode, rest)
+	}
+	for _, prefix := range []string{"--new-window=", "--secondary="} {
+		if rawMode, ok := strings.CutPrefix(lower, prefix); ok {
+			rawOriginal := strings.TrimSpace(sub[len(prefix):])
+			if rawMode = strings.TrimSpace(rawMode); rawMode == "" {
+				return CLICommand{}, fmt.Errorf("%s 需要指定模式或插件名称", strings.TrimSuffix(prefix, "="))
+			}
+			return parseCLISecondaryArgs(append([]string{rawOriginal}, rest...), reg)
+		}
 	}
 
 	if ctrl, ok := parseCLIControl(lower); ok {
@@ -692,6 +706,10 @@ func parseCLIModeArgs(mode appMode, rest []string) (CLICommand, error) {
 			if tok == "-h" || tok == "--help" {
 				return CLICommand{Kind: cliKindHelp}, nil
 			}
+			if tok == "--new-window" || tok == "--secondary" {
+				cmd.Kind = cliKindSecondary
+				continue
+			}
 			if mode == modeHongguo {
 				if tok == "-s" || tok == "--search" {
 					cmd.SearchOnly = true
@@ -739,6 +757,71 @@ func parseCLIModeArgs(mode appMode, rest []string) (CLICommand, error) {
 	return cmd, nil
 }
 
+func parseCLISecondaryArgs(rest []string, reg *plugin.Registry) (CLICommand, error) {
+	if len(rest) == 0 {
+		return CLICommand{Kind: cliKindSecondary, Mode: modeNone}, nil
+	}
+	first := strings.TrimSpace(rest[0])
+	lower := strings.ToLower(first)
+	switch lower {
+	case "-h", "--help", "help":
+		return CLICommand{Kind: cliKindHelp}, nil
+	case "-m", "--mode":
+		if len(rest) < 2 || strings.TrimSpace(rest[1]) == "" {
+			return CLICommand{}, errors.New("--mode 需要指定模式或插件名称")
+		}
+		if rest[1] == "-h" || rest[1] == "--help" {
+			return CLICommand{Kind: cliKindHelp}, nil
+		}
+		mode, ok := parseCLIModeWithRegistry(strings.ToLower(strings.TrimSpace(rest[1])), reg)
+		if !ok {
+			return CLICommand{}, fmt.Errorf("未知模式或插件: %s", rest[1])
+		}
+		cmd, err := parseCLIModeArgs(mode, rest[2:])
+		if err != nil {
+			return CLICommand{}, err
+		}
+		if cmd.Kind == cliKindMode {
+			cmd.Kind = cliKindSecondary
+		}
+		return cmd, nil
+	}
+	if strings.HasPrefix(first, "-") {
+		return CLICommand{}, fmt.Errorf("未知选项: %s", first)
+	}
+	mode, ok := parseCLIModeWithRegistry(lower, reg)
+	if !ok {
+		return CLICommand{}, fmt.Errorf("未知模式或插件: %s", first)
+	}
+	cmd, err := parseCLIModeArgs(mode, rest[1:])
+	if err != nil {
+		return CLICommand{}, err
+	}
+	if cmd.Kind == cliKindMode {
+		cmd.Kind = cliKindSecondary
+	}
+	return cmd, nil
+}
+
+func stripSecondInstanceProgramArg(args []string) []string {
+	if len(args) == 0 {
+		return args
+	}
+	first := strings.TrimSpace(args[0])
+	if !strings.ContainsAny(first, `/\`) && !strings.HasSuffix(strings.ToLower(first), ".exe") {
+		return args
+	}
+	name := first
+	if idx := strings.LastIndexAny(first, `/\`); idx >= 0 {
+		name = first[idx+1:]
+	}
+	base := strings.ToLower(strings.TrimSuffix(name, ".exe"))
+	if base == "mydouyin" || base == "douyin" {
+		return args[1:]
+	}
+	return args
+}
+
 func parsePositiveEp(raw string) (int, error) {
 	n, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil || n <= 0 {
@@ -764,6 +847,7 @@ func (a *app) applyLaunchCLI(args []string) {
 // handleSecondInstance runs arguments forwarded from a second process over
 // mygo's single-instance socket.
 func (a *app) handleSecondInstance(args []string) {
+	args = stripSecondInstanceProgramArg(args)
 	cmd, err := ParseCLIWithRegistry(args, a.ensurePluginRegistry())
 	if err != nil {
 		log.Printf("cli: ignore second-instance args %q: %v", args, err)
@@ -784,6 +868,12 @@ func (a *app) executeCLI(cmd CLICommand, fromSecondInstance bool) {
 			a.cliBringToFront()
 		}
 		a.cliRunMode(cmd)
+		a.redraw()
+	case cliKindSecondary:
+		if fromSecondInstance && (a.inTray || a.bossHidden) {
+			a.cliBringToFront()
+		}
+		a.cliRunSecondary(cmd)
 		a.redraw()
 	case cliKindHubSearch:
 		if fromSecondInstance {
@@ -820,6 +910,22 @@ func (a *app) cliBringToFront() {
 	mygo.App.Focus()
 	a.win.Focus()
 	a.win.Invalidate()
+}
+
+func (a *app) cliRunSecondary(cmd CLICommand) {
+	a.hubUI.open = false
+	a.openSplitWindow(cmd.Mode)
+	if cmd.Query == "" || !a.split.on || a.split.side == modeNone {
+		return
+	}
+	if a.split.side == modeFanqie {
+		a.fqSearch(cmd.Query)
+		return
+	}
+	a.split.picker.open = true
+	a.split.picker.mode = a.split.side
+	a.split.picker.query = cmd.Query
+	a.splitPickerSearch()
 }
 
 func (a *app) cliRunMode(cmd CLICommand) {

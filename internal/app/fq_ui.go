@@ -173,6 +173,9 @@ func (a *app) fqView(c *ui.Context) {
 				}
 			})
 		})
+		if top := f.top(); top != nil && top.kind == fqPageDetail && top.detail != nil && top.detail.reviewsOpen {
+			a.fqDetailReviewsOverlay(c, f, top.detail)
+		}
 	})
 }
 
@@ -1055,6 +1058,10 @@ func (a *app) fqDetailHero(c *ui.Context, f *fqApp, d *fqDetailState, sum fq.Boo
 					shelfIcon := onOff(inShelf, iconCheck, fqIconPlus)
 					if fqActionPill(c, "fq-detail-shelf", shelfIcon, shelfLabel, inShelf).Clicked() {
 						a.fqToggleShelf(sum, chTotal)
+					}
+
+					if fqActionPill(c, "fq-detail-reviews", fqIconComment, "书评", d.reviewsOpen).Clicked() {
+						a.fqOpenDetailReviews(d)
 					}
 
 					a.fqDetailBatchActions(c, f, d, sum)

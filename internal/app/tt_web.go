@@ -160,6 +160,10 @@ func (w *ttWeb) destroy() {
 	w.touch()
 }
 
+func (w *ttWeb) warmIdle() bool {
+	return w.v != nil && !w.closed && w.busy == 0 && !w.layout
+}
+
 func (w *ttWeb) use() func() {
 	w.a.call(func() { w.busy++; w.touch() })
 	return func() {

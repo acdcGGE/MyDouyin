@@ -71,6 +71,7 @@ type guestLiveSigner struct {
 	wv     *mygo.WebView
 	idle   *time.Timer
 	gen    int
+	busy   int
 	closed bool
 }
 
@@ -82,10 +83,15 @@ func (a *app) touchGuestLiveSignerLocked() {
 	gen := a.guestSigner.gen
 	a.guestSigner.idle = time.AfterFunc(45*time.Second, func() {
 		a.post(func() {
-			if a.guestSigner.gen == gen && a.guestSigner.wv != nil {
-				a.guestSigner.wv.Destroy()
-				a.guestSigner.wv = nil
+			if a.guestSigner.gen != gen || a.guestSigner.wv == nil {
+				return
 			}
+			if a.guestSigner.busy > 0 {
+				a.touchGuestLiveSignerLocked()
+				return
+			}
+			a.guestSigner.wv.Destroy()
+			a.guestSigner.wv = nil
 		})
 	})
 }
@@ -102,6 +108,12 @@ func (a *app) destroyGuestLiveSigner() {
 	}
 }
 
+func (a *app) destroyGuestLiveSignerIfIdle() {
+	if a.guestSigner.wv != nil && a.guestSigner.busy == 0 {
+		a.destroyGuestLiveSigner()
+	}
+}
+
 // signGuestLiveStub reuses a mounted 2x2 idle-expiring WebView at
 // https://live.douyin.com/robots.txt with webmssdk.es5.js to compute
 // frontierSign({"X-MS-STUB": stub})["X-Bogus"] without spawning new WebViews
@@ -114,8 +126,9 @@ func (a *app) signGuestLiveStub(ctx context.Context, stub string) (string, error
 	defer a.guestSigner.mu.Unlock()
 
 	var (
-		page *mygo.Page
-		err  error
+		page   *mygo.Page
+		err    error
+		pinned bool
 	)
 	a.call(func() {
 		if a.win == nil || a.guestSigner.closed || ctx.Err() != nil {
@@ -136,9 +149,19 @@ func (a *app) signGuestLiveStub(ctx context.Context, stub string) (string, error
 			p.SetAudioMuted(true)
 			p.LoadHTML(liveFrontierSignPage, "https://live.douyin.com/robots.txt")
 		}
+		a.guestSigner.busy++
+		pinned = true
 		a.touchGuestLiveSignerLocked()
 		page = a.guestSigner.wv.Page()
 	})
+	if pinned {
+		defer a.call(func() {
+			a.guestSigner.busy--
+			if !a.guestSigner.closed && a.guestSigner.wv != nil {
+				a.touchGuestLiveSignerLocked()
+			}
+		})
+	}
 	if err != nil {
 		return "", err
 	}

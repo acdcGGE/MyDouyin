@@ -1383,3 +1383,218 @@ func TestStreamProxyCENCPreflightIdleDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestFetchFastFailsUnhealthyRedirectHostAndAvoidsIt(t *testing.T) {
+	oldHop, oldTTL := redirectHopTimeout, redirectBadTTL
+	redirectHopTimeout = 120 * time.Millisecond
+	redirectBadTTL = time.Minute
+	defaultRedirectHealth.reset()
+	t.Cleanup(func() {
+		redirectHopTimeout = oldHop
+		redirectBadTTL = oldTTL
+		defaultRedirectHealth.reset()
+	})
+
+	var deadHits atomic.Int32
+	deadCDN := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deadHits.Add(1)
+		<-r.Context().Done()
+	}))
+	defer deadCDN.Close()
+
+	var originHits atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if originHits.Add(1)%2 == 1 {
+			http.Redirect(w, r, deadCDN.URL+"/clip", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		_, _ = io.WriteString(w, "healthy-body")
+	}))
+	defer origin.Close()
+
+	client := origin.Client()
+
+	// First request hits deadCDN once, times out at redirectHopTimeout, marks it bad,
+	// and retries immediately to succeed from origin.
+	t0 := time.Now()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, origin.URL+"/video", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := fetch(client, req)
+	if err != nil {
+		t.Fatalf("first fetch failed: %v", err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(got) != "healthy-body" {
+		t.Fatalf("first fetch body = %q, want healthy-body", got)
+	}
+	if elapsed := time.Since(t0); elapsed > 2*time.Second {
+		t.Fatalf("first fetch took %v, expected fast redirect hop timeout", elapsed)
+	}
+	if deadHits.Load() != 1 {
+		t.Fatalf("deadCDN hits after first fetch = %d, want 1", deadHits.Load())
+	}
+
+	// Subsequent requests redirected to deadCDN must reject it in 0 ms without
+	// dialing deadCDN again, retrying immediately until healthy.
+	for i := range 4 {
+		t1 := time.Now()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, origin.URL+"/video", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := fetch(client, req)
+		if err != nil {
+			t.Fatalf("fetch #%d failed: %v", i+2, err)
+		}
+		got, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if string(got) != "healthy-body" {
+			t.Fatalf("fetch #%d body = %q, want healthy-body", i+2, got)
+		}
+		if elapsed := time.Since(t1); elapsed > 200*time.Millisecond {
+			t.Fatalf("fetch #%d took %v, expected instant unhealthy-redirect skip", i+2, elapsed)
+		}
+	}
+	if got := deadHits.Load(); got != 1 {
+		t.Fatalf("deadCDN received %d total requests, want 1 (should stay avoided)", got)
+	}
+}
+
+func TestFetchSelfHealsRecoveredSingleTargetRedirect(t *testing.T) {
+	oldHop, oldTTL := redirectHopTimeout, redirectBadTTL
+	redirectHopTimeout = 100 * time.Millisecond
+	redirectBadTTL = time.Minute
+	defaultRedirectHealth.reset()
+	t.Cleanup(func() {
+		redirectHopTimeout = oldHop
+		redirectBadTTL = oldTTL
+		defaultRedirectHealth.reset()
+	})
+
+	var healthy atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !healthy.Load() {
+			<-r.Context().Done()
+			return
+		}
+		_, _ = io.WriteString(w, "recovered")
+	}))
+	defer target.Close()
+
+	var originHits atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		originHits.Add(1)
+		http.Redirect(w, r, target.URL+"/asset", http.StatusFound)
+	}))
+	defer origin.Close()
+
+	// First fetch fails because target hangs, marking target unhealthy.
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, origin.URL+"/start", nil)
+	if resp, err := fetch(origin.Client(), req); err == nil {
+		resp.Body.Close()
+		t.Fatal("expected initial fetch to fail while target is hung")
+	}
+
+	// Target recovers. Next fetch must probe target once after fast-skips and heal it.
+	healthy.Store(true)
+	req2, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, origin.URL+"/start", nil)
+	resp, err := fetch(origin.Client(), req2)
+	if err != nil {
+		t.Fatalf("fetch after target recovery failed: %v", err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(got) != "recovered" {
+		t.Fatalf("recovered body = %q, want recovered", got)
+	}
+
+	// Third fetch should hit origin only once because target is no longer marked bad.
+	before := originHits.Load()
+	req3, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, origin.URL+"/start", nil)
+	resp3, err := fetch(origin.Client(), req3)
+	if err != nil {
+		t.Fatalf("third fetch failed: %v", err)
+	}
+	resp3.Body.Close()
+	if delta := originHits.Load() - before; delta != 1 {
+		t.Fatalf("origin hits after heal = %d, want 1", delta)
+	}
+}
+
+func TestStreamProxyFallbackToOriginSourceOnPinnedRedirectFailure(t *testing.T) {
+	oldHop, oldTTL := redirectHopTimeout, redirectBadTTL
+	redirectHopTimeout = 100 * time.Millisecond
+	redirectBadTTL = time.Minute
+	defaultRedirectHealth.reset()
+	t.Cleanup(func() {
+		redirectHopTimeout = oldHop
+		redirectBadTTL = oldTTL
+		defaultRedirectHealth.reset()
+	})
+
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 32<<10) // 512 KiB (> vodHeadCacheSize)
+
+	deadCDN := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer deadCDN.Close()
+
+	healthyCDN := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "clip.mp4", time.Time{}, bytes.NewReader(payload))
+	}))
+	defer healthyCDN.Close()
+
+	var pinnedFail atomic.Bool
+	pinnedCDN := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if pinnedFail.Load() {
+			http.Redirect(w, r, deadCDN.URL+"/clip", http.StatusFound)
+			return
+		}
+		http.ServeContent(w, r, "clip.mp4", time.Time{}, bytes.NewReader(payload))
+	}))
+	defer pinnedCDN.Close()
+
+	var originCalls atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if originCalls.Add(1) == 1 {
+			http.Redirect(w, r, pinnedCDN.URL+"/v1", http.StatusFound)
+			return
+		}
+		http.Redirect(w, r, healthyCDN.URL+"/v2", http.StatusFound)
+	}))
+	defer origin.Close()
+
+	pu, rel, err := localProxy.registerOptions(t.Context(), origin.URL+"/aweme/v1/play/?video_id=1", StreamOptions{
+		Client: origin.Client(),
+	}, true)
+	if err != nil {
+		t.Fatalf("registerOptions failed: %v", err)
+	}
+	defer rel()
+
+	// Drop headRest so the tail Range request must hit upstream.
+	route := localProxy.routeOf(pu)
+	route.dropHeadRest()
+	// Now pinnedCDN always redirects to deadCDN.
+	pinnedFail.Store(true)
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, pu, nil)
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", vodHeadCacheSize+1024, vodHeadCacheSize+2047))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("tail range request failed: %v", err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	want := payload[vodHeadCacheSize+1024 : vodHeadCacheSize+2048]
+	if resp.StatusCode != http.StatusPartialContent || !bytes.Equal(got, want) {
+		t.Fatalf("tail range status=%d len=%d match=%v", resp.StatusCode, len(got), bytes.Equal(got, want))
+	}
+	if cur := route.currentSource(); !strings.HasPrefix(cur, healthyCDN.URL) {
+		t.Fatalf("route source after fallback = %q, want prefix %q", cur, healthyCDN.URL)
+	}
+}

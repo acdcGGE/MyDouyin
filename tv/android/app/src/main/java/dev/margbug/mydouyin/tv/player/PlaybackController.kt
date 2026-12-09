@@ -309,7 +309,10 @@ class PlaybackController(
         val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
         val load = DefaultLoadControl.Builder()
             // Small buffers: 1.5–2 GB boxes share memory with the Go core and the poster wall.
+            // Cap allocator bytes at 16 MiB so 30 s of high-bitrate 4K does not buffer 100+ MiB.
             .setBufferDurationsMs(12_000, 30_000, 1_500, 2_500)
+            .setTargetBufferBytes(16 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         return ExoPlayer.Builder(context, renderers)
             .setLoadControl(load)

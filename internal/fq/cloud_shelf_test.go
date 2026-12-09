@@ -718,3 +718,453 @@ func TestStoreMergeCloudShelf(t *testing.T) {
 		t.Fatalf("reloaded shelf len = %d, want 4 (1001,1005,1006,ext-42)", len(reloaded.ListShelf()))
 	}
 }
+
+func TestCloudShelfSkipsSimpleInfoWhenCompleteOrSubsetOnly(t *testing.T) {
+	t.Run("complete multidetail skips simple/info", func(t *testing.T) {
+		var multiCalls, simpleCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("x-tt-agw-login", "1")
+			switch r.URL.Path {
+			case "/reading/bookapi/bookshelf/info/v:version/":
+				_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"book_shelf_info":[`+
+					`{"book_id":"7100000001","book_type":0,"add_shelf_time":1796600001},`+
+					`{"book_id":"7100000002","book_type":0,"add_shelf_time":1796600002}`+
+					`]}}`)
+			case "/api/bookshelf/multidetail":
+				multiCalls.Add(1)
+				_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"detail_list":[`+
+					`{"book_id":"7100000001","book_name":"完整书一","author":"作者一","thumb_url":"https://img.example.com/1.jpg","serial_count":"100"},`+
+					`{"book_id":"7100000002","book_name":"完整书二","author":"作者二","thumb_url":"https://img.example.com/2.jpg","serial_count":"200"}`+
+					`]}}`)
+			case "/api/book/simple/info":
+				simpleCalls.Add(1)
+				_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"bookList":[]}}`)
+			case "/reading/bookapi/read_history/list/v:version/":
+				_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"data_list":[],"has_more":false}}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		svc := newTestCloudService(t, srv, nil)
+		if _, err := svc.SetAuthCookieString("sessionid=valid-sess"); err != nil {
+			t.Fatal(err)
+		}
+		res, err := svc.SyncCloudShelf(context.Background())
+		if err != nil {
+			t.Fatalf("SyncCloudShelf: %v", err)
+		}
+		if res.Added != 2 || len(res.Warnings) != 0 {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if multiCalls.Load() != 1 || simpleCalls.Load() != 0 {
+			t.Fatalf("calls = (multi=%d simple=%d), want (1, 0)", multiCalls.Load(), simpleCalls.Load())
+		}
+	})
+
+	t.Run("partial multidetail queries simple/info only for missing IDs", func(t *testing.T) {
+		var simpleReqIDs []string
+		var simpleCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("x-tt-agw-login", "1")
+			switch r.URL.Path {
+			case "/reading/bookapi/bookshelf/info/v:version/":
+				_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"book_shelf_info":[`+
+					`{"book_id":"7100000001","book_type":0},`+
+					`{"book_id":"7100000002","book_type":0},`+
+					`{"book_id":"7100000003","book_type":0},`+
+					`{"book_id":"7100000004","book_type":0}`+
+					`]}}`)
+			case "/api/bookshelf/multidetail":
+				_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"detail_list":[`+
+					`{"book_id":"7100000001","book_name":"完整书","author":"完整作者","thumb_url":"https://img.example.com/1.jpg"},`+
+					`{"book_id":"7100000002","book_name":"缺作者","thumb_url":"https://img.example.com/2.jpg"},`+
+					`{"book_id":"7100000003","book_name":"缺封面","author":"作者三"}`+
+					`]}}`)
+			case "/api/book/simple/info":
+				simpleCalls.Add(1)
+				var req struct {
+					BookIDs []string `json:"book_ids"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				simpleReqIDs = append([]string(nil), req.BookIDs...)
+				_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"bookList":[`+
+					`{"book_id":"7100000002","author":"补齐作者二"},`+
+					`{"book_id":"7100000003","thumb_url":"https://img.example.com/3.jpg"},`+
+					`{"book_id":"7100000004","book_name":"补齐书四","author":"补齐作者四","thumb_url":"https://img.example.com/4.jpg"}`+
+					`]}}`)
+			case "/reading/bookapi/read_history/list/v:version/":
+				_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"data_list":[],"has_more":false}}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		svc := newTestCloudService(t, srv, nil)
+		if _, err := svc.SetAuthCookieString("sessionid=valid-sess"); err != nil {
+			t.Fatal(err)
+		}
+		res, err := svc.SyncCloudShelf(context.Background())
+		if err != nil {
+			t.Fatalf("SyncCloudShelf: %v", err)
+		}
+		if res.Added != 4 || len(res.Warnings) != 0 {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if simpleCalls.Load() != 1 {
+			t.Fatalf("simpleCalls = %d, want 1", simpleCalls.Load())
+		}
+		if strings.Join(simpleReqIDs, ",") != "7100000002,7100000003,7100000004" {
+			t.Fatalf("simple/info requested IDs = %v, want [7100000002 7100000003 7100000004]", simpleReqIDs)
+		}
+		it2, _ := svc.GetShelfItem(BuiltinSourceID, "7100000002")
+		it3, _ := svc.GetShelfItem(BuiltinSourceID, "7100000003")
+		it4, _ := svc.GetShelfItem(BuiltinSourceID, "7100000004")
+		if it2.Author != "补齐作者二" || it3.CoverURL != "https://img.example.com/3.jpg" || it4.Title != "补齐书四" {
+			t.Fatalf("hydrated items mismatch: %+v / %+v / %+v", it2, it3, it4)
+		}
+
+		// Subsequent sync skips simple/info because all 4 books now have complete local metadata.
+		simpleCalls.Store(0)
+		if _, err := svc.SyncCloudShelf(context.Background()); err != nil {
+			t.Fatalf("second SyncCloudShelf: %v", err)
+		}
+		if simpleCalls.Load() != 0 {
+			t.Fatalf("expected 0 simple/info calls on cached re-sync, got %d", simpleCalls.Load())
+		}
+	})
+}
+
+func TestCloudShelfBatchTimeoutAndParentDeadlinePreserveShelf(t *testing.T) {
+	makeShelfJSON := func(n int) string {
+		rows := make([]string, n)
+		for i := 0; i < n; i++ {
+			rows[i] = fmt.Sprintf(`{"book_id":"%d","book_type":0,"add_shelf_time":1796600000}`, 7200000000+i)
+		}
+		return `{"code":0,"message":"SUCCESS","data":{"book_shelf_info":[` + strings.Join(rows, ",") + `]}}`
+	}
+
+	t.Run("per-batch timeout records warning and continues remaining batches", func(t *testing.T) {
+		origTimeout := cloudShelfBatchTimeout
+		cloudShelfBatchTimeout = 80 * time.Millisecond
+		t.Cleanup(func() { cloudShelfBatchTimeout = origTimeout })
+
+		var multiCalls, simpleCalls atomic.Int32
+		done := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("x-tt-agw-login", "1")
+			switch r.URL.Path {
+			case "/reading/bookapi/bookshelf/info/v:version/":
+				_, _ = io.WriteString(w, makeShelfJSON(150))
+			case "/api/bookshelf/multidetail":
+				call := multiCalls.Add(1)
+				if call == 2 {
+					select {
+					case <-r.Context().Done():
+					case <-done:
+					}
+					return
+				}
+				var req struct {
+					Books []struct {
+						BookID string `json:"book_id"`
+					} `json:"books"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				details := make([]string, len(req.Books))
+				for i, b := range req.Books {
+					details[i] = fmt.Sprintf(`{"book_id":%q,"book_name":"书%s","author":"作者","thumb_url":"https://img.example.com/%s.jpg"}`, b.BookID, b.BookID[len(b.BookID)-3:], b.BookID)
+				}
+				_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"detail_list":[`+strings.Join(details, ",")+`]}}`)
+			case "/api/book/simple/info":
+				simpleCalls.Add(1)
+				var req struct {
+					BookIDs []string `json:"book_ids"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				list := make([]string, len(req.BookIDs))
+				for i, id := range req.BookIDs {
+					list[i] = fmt.Sprintf(`{"book_id":%q,"book_name":"兜底%s","author":"兜底作者","thumb_url":"https://img.example.com/s-%s.jpg"}`, id, id[len(id)-3:], id)
+				}
+				_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"bookList":[`+strings.Join(list, ",")+`]}}`)
+			case "/reading/bookapi/read_history/list/v:version/":
+				_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"data_list":[],"has_more":false}}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		defer close(done)
+
+		svc := newTestCloudService(t, srv, nil)
+		if _, err := svc.SetAuthCookieString("sessionid=valid-sess"); err != nil {
+			t.Fatal(err)
+		}
+		res, err := svc.SyncCloudShelf(context.Background())
+		if err != nil {
+			t.Fatalf("SyncCloudShelf should survive single batch timeout, got err: %v", err)
+		}
+		if res.Added != 150 || res.Total != 150 {
+			t.Fatalf("unexpected sync counts: %+v", res)
+		}
+		if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "multidetail:") {
+			t.Fatalf("expected 1 multidetail timeout warning, got %v", res.Warnings)
+		}
+		if multiCalls.Load() != 3 || simpleCalls.Load() != 1 {
+			t.Fatalf("calls = (multi=%d simple=%d), want (3, 1)", multiCalls.Load(), simpleCalls.Load())
+		}
+		if got := len(svc.ListShelf()); got != 150 {
+			t.Fatalf("ListShelf len = %d, want 150", got)
+		}
+		b1, _ := svc.GetShelfItem(BuiltinSourceID, "7200000000")
+		b2, _ := svc.GetShelfItem(BuiltinSourceID, "7200000050")
+		b3, _ := svc.GetShelfItem(BuiltinSourceID, "7200000100")
+		if b1.Title != "书000" || b2.Title != "兜底050" || b3.Title != "书100" {
+			t.Fatalf("unexpected hydrated titles across batches: %q / %q / %q", b1.Title, b2.Title, b3.Title)
+		}
+	})
+
+	t.Run("parent deadline exceeded after bookshelf/info still persists shelf with warning", func(t *testing.T) {
+		var multiCalls atomic.Int32
+		done := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("x-tt-agw-login", "1")
+			switch r.URL.Path {
+			case "/reading/bookapi/bookshelf/info/v:version/":
+				_, _ = io.WriteString(w, makeShelfJSON(150))
+			case "/api/bookshelf/multidetail":
+				call := multiCalls.Add(1)
+				if call >= 2 {
+					select {
+					case <-r.Context().Done():
+					case <-done:
+					}
+					return
+				}
+				var req struct {
+					Books []struct {
+						BookID string `json:"book_id"`
+					} `json:"books"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				details := make([]string, len(req.Books))
+				for i, b := range req.Books {
+					details[i] = fmt.Sprintf(`{"book_id":%q,"book_name":"首批%s","author":"作者","thumb_url":"https://img.example.com/%s.jpg"}`, b.BookID, b.BookID[len(b.BookID)-3:], b.BookID)
+				}
+				_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"detail_list":[`+strings.Join(details, ",")+`]}}`)
+			case "/reading/bookapi/read_history/list/v:version/":
+				_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"data_list":[],"has_more":false}}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		defer close(done)
+
+		svc := newTestCloudService(t, srv, nil)
+		if _, err := svc.SetAuthCookieString("sessionid=valid-sess"); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+		defer cancel()
+
+		res, err := svc.SyncCloudShelf(ctx)
+		if err != nil {
+			t.Fatalf("SyncCloudShelf should persist fetched shelf on post-info deadline, got err: %v", err)
+		}
+		if res.Added != 150 || res.Total != 150 {
+			t.Fatalf("unexpected sync counts: %+v", res)
+		}
+		if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "multidetail:") {
+			t.Fatalf("expected 1 multidetail deadline warning, got %v", res.Warnings)
+		}
+		if multiCalls.Load() != 2 {
+			t.Fatalf("expected hydration to stop after parent deadline on batch 2, got %d calls", multiCalls.Load())
+		}
+		if got := len(svc.ListShelf()); got != 150 {
+			t.Fatalf("ListShelf len = %d, want 150", got)
+		}
+		b1, ok1 := svc.GetShelfItem(BuiltinSourceID, "7200000000")
+		b3, ok3 := svc.GetShelfItem(BuiltinSourceID, "7200000149")
+		if !ok1 || b1.Title != "首批000" || !ok3 || !b3.InShelf {
+			t.Fatalf("expected batch 1 hydrated and batch 3 persisted: b1=(%v %+v) b3=(%v %+v)", ok1, b1, ok3, b3)
+		}
+	})
+}
+
+func TestCloudShelfAbortOnSessionExpiredAndContextCanceled(t *testing.T) {
+	makeTwoBatchShelf := func() string {
+		rows := make([]string, 60)
+		for i := 0; i < 60; i++ {
+			rows[i] = fmt.Sprintf(`{"book_id":"%d","book_type":0}`, 7300000000+i)
+		}
+		return `{"code":0,"message":"SUCCESS","data":{"book_shelf_info":[` + strings.Join(rows, ",") + `]}}`
+	}
+
+	t.Run("session expired on later batch aborts without persisting", func(t *testing.T) {
+		var multiCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/reading/bookapi/bookshelf/info/v:version/":
+				w.Header().Set("x-tt-agw-login", "1")
+				_, _ = io.WriteString(w, makeTwoBatchShelf())
+			case "/api/bookshelf/multidetail":
+				if multiCalls.Add(1) == 1 {
+					w.Header().Set("x-tt-agw-login", "1")
+					_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"detail_list":[{"book_id":"7300000000","book_name":"书0","author":"作者","thumb_url":"https://img.example.com/0.jpg"}]}}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"code":-1,"message":"请先登录","data":{}}`)
+			case "/api/book/simple/info":
+				w.Header().Set("x-tt-agw-login", "1")
+				_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"bookList":[]}}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		svc := newTestCloudService(t, srv, nil)
+		if _, err := svc.AddToShelf(ShelfItem{BookID: "7999999999", SourceID: BuiltinSourceID, Title: "原有本地书"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SetAuthCookieString("sessionid=valid-sess"); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := svc.SyncCloudShelf(context.Background())
+		if !errors.Is(err, ErrSessionExpired) {
+			t.Fatalf("err = %v, want ErrSessionExpired", err)
+		}
+		if !svc.AuthStatus().Expired {
+			t.Fatal("expected auth marked expired")
+		}
+		if shelf := svc.ListShelf(); len(shelf) != 1 || shelf[0].BookID != "7999999999" {
+			t.Fatalf("local shelf mutated on ErrSessionExpired: %+v", shelf)
+		}
+	})
+
+	t.Run("explicit context.Canceled aborts without persisting", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var multiCalls atomic.Int32
+		done := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("x-tt-agw-login", "1")
+			switch r.URL.Path {
+			case "/reading/bookapi/bookshelf/info/v:version/":
+				_, _ = io.WriteString(w, makeTwoBatchShelf())
+			case "/api/bookshelf/multidetail":
+				if multiCalls.Add(1) == 1 {
+					var req struct {
+						Books []struct {
+							BookID string `json:"book_id"`
+						} `json:"books"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					details := make([]string, len(req.Books))
+					for i, b := range req.Books {
+						details[i] = fmt.Sprintf(`{"book_id":%q,"book_name":"书","author":"作者","thumb_url":"https://img.example.com/%s.jpg"}`, b.BookID, b.BookID)
+					}
+					_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"detail_list":[`+strings.Join(details, ",")+`]}}`)
+					return
+				}
+				cancel()
+				select {
+				case <-r.Context().Done():
+				case <-done:
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		defer close(done)
+
+		svc := newTestCloudService(t, srv, nil)
+		if _, err := svc.AddToShelf(ShelfItem{BookID: "7999999999", SourceID: BuiltinSourceID, Title: "原有本地书"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SetAuthCookieString("sessionid=valid-sess"); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := svc.SyncCloudShelf(ctx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if shelf := svc.ListShelf(); len(shelf) != 1 || shelf[0].BookID != "7999999999" {
+			t.Fatalf("local shelf mutated on context.Canceled: %+v", shelf)
+		}
+	})
+}
+
+func TestCloudShelfLargeBookshelfSync(t *testing.T) {
+	const totalBooks = 260 // 6 batches: 50, 50, 50, 50, 50, 10
+	var multiCalls, simpleCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("x-tt-agw-login", "1")
+		switch r.URL.Path {
+		case "/reading/bookapi/bookshelf/info/v:version/":
+			rows := make([]string, totalBooks)
+			for i := 0; i < totalBooks; i++ {
+				rows[i] = fmt.Sprintf(`{"book_id":"%d","book_type":0,"add_shelf_time":%d}`, 7400000000+i, 1796600000+i)
+			}
+			_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"book_shelf_info":[`+strings.Join(rows, ",")+`]}}`)
+		case "/api/bookshelf/multidetail":
+			multiCalls.Add(1)
+			var req struct {
+				Books []struct {
+					BookID string `json:"book_id"`
+				} `json:"books"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			details := make([]string, len(req.Books))
+			for i, b := range req.Books {
+				details[i] = fmt.Sprintf(`{"book_id":%q,"book_name":"大书架%s","author":"作者%s","thumb_url":"https://img.example.com/%s.jpg","serial_count":"88"}`, b.BookID, b.BookID[len(b.BookID)-3:], b.BookID[len(b.BookID)-3:], b.BookID)
+			}
+			_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"detail_list":[`+strings.Join(details, ",")+`]}}`)
+		case "/api/book/simple/info":
+			simpleCalls.Add(1)
+			_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"bookList":[]}}`)
+		case "/reading/bookapi/read_history/list/v:version/":
+			_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"data_list":[],"has_more":false}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	svc := newTestCloudService(t, srv, nil)
+	if _, err := svc.SetAuthCookieString("sessionid=valid-sess"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := svc.SyncCloudShelf(context.Background())
+	if err != nil {
+		t.Fatalf("SyncCloudShelf large shelf: %v", err)
+	}
+	if res.Added != totalBooks || res.Total != totalBooks || len(res.Warnings) != 0 {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if multiCalls.Load() != 6 || simpleCalls.Load() != 0 {
+		t.Fatalf("calls = (multi=%d simple=%d), want (6, 0)", multiCalls.Load(), simpleCalls.Load())
+	}
+	if got := len(svc.ListShelf()); got != totalBooks {
+		t.Fatalf("ListShelf len = %d, want %d", got, totalBooks)
+	}
+	first, ok1 := svc.GetShelfItem(BuiltinSourceID, "7400000000")
+	last, ok2 := svc.GetShelfItem(BuiltinSourceID, "7400000259")
+	if !ok1 || first.Title != "大书架000" || first.Author != "作者000" || !ok2 || last.Title != "大书架259" || last.Author != "作者259" {
+		t.Fatalf("boundary items mismatch: first=(%v %+v) last=(%v %+v)", ok1, first, ok2, last)
+	}
+}

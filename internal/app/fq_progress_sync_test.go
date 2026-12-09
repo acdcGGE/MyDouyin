@@ -632,7 +632,7 @@ func TestFQProgressSyncCrossDeviceShelfUpdateAndNoReopenClobber(t *testing.T) {
 		ch298ID = "7300000000000422298"
 		ch405ID = "7300000000000422405"
 	)
-	base := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	base := time.Now().UTC().Truncate(time.Second)
 	localTS := base.Add(-2 * time.Hour)
 	mobileTS := base.Add(-5 * time.Minute)
 	paras298 := makeFQParagraphs(24, "旧章二九八")
@@ -742,6 +742,9 @@ func TestFQProgressSyncCrossDeviceShelfUpdateAndNoReopenClobber(t *testing.T) {
 	}
 	a.fqPop()
 	tt.Frame()
+	if saved, ok := f.svc.GetShelfItem(fq.BuiltinSourceID, bookID); !ok || !saved.LocalReadAt.Equal(localTS) {
+		t.Fatalf("closing untouched reopened ch298 clobbered LocalReadAt: got %v, want %v", saved.LocalReadAt, localTS)
+	}
 	mu.Lock()
 	staleUploads := append([]string(nil), uploadedItems...)
 	mu.Unlock()

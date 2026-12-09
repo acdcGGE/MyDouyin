@@ -447,7 +447,7 @@ func (a *app) visibleSideModeGroups() []modeGroup {
 
 func (a *app) sideModeState(m appMode) (beside, inMain, idle bool, sub string) {
 	beside, inMain = m == a.split.side, m == a.mode
-	mainPlaying := inMain && a.movable(m)
+	mainPlaying := inMain && (a.movable(m) || a.split.detached)
 	book := m == modeFanqie
 	sub = a.modeAboutOf(m).sub
 	switch {
@@ -465,7 +465,11 @@ func (a *app) sideModeState(m appMode) (beside, inMain, idle bool, sub string) {
 func (a *app) pickSideMode(m appMode, inMain bool) {
 	a.split.menu = sideMenuNone
 	if inMain {
-		a.splitPin()
+		if a.split.detached {
+			a.openSplitWindow(m)
+		} else {
+			a.splitPin()
+		}
 		return
 	}
 	a.splitSetSide(m)

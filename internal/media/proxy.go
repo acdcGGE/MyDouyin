@@ -106,6 +106,7 @@ const (
 type proxyRoute struct {
 	addr          string       // host:port the route's player reaches the proxy at
 	requests      atomic.Int32 // the route's requests the proxy got, as logMFPlaybackFailure tells
+	originSource  string       // original registered URL before redirect pinning
 	source        string
 	sourceHost    string
 	sourcePrivate bool
@@ -317,6 +318,62 @@ var (
 	dashInitMax       = 45 * time.Second
 )
 
+func (r *proxyRoute) currentSource() string {
+	r.mu.Lock()
+	s := r.source
+	r.mu.Unlock()
+	return s
+}
+
+func (r *proxyRoute) setSource(u string) {
+	if u == "" {
+		return
+	}
+	r.mu.Lock()
+	r.source = u
+	r.mu.Unlock()
+}
+
+// fetchRoot sends an upstream request for the route's current pinned source.
+// If that fails (or returns 403/410/5xx) and the route was originally pinned
+// via a redirector (such as Douyin's aweme/v1/play), it falls back to
+// originSource once to re-roll a healthy CDN edge and re-pins the new target.
+func (r *proxyRoute) fetchRoot(ctx context.Context, method string, extra http.Header) (*http.Response, error) {
+	send := func(target string, dropValidators bool) (*http.Response, error) {
+		upReq, err := http.NewRequestWithContext(ctx, method, target, nil)
+		if err != nil {
+			return nil, err
+		}
+		r.applyHeaders(upReq.Header, upReq.URL)
+		for k, vals := range extra {
+			if dropValidators && (strings.EqualFold(k, "If-Range") || strings.EqualFold(k, "If-None-Match") || strings.EqualFold(k, "If-Modified-Since")) {
+				continue
+			}
+			for _, v := range vals {
+				upReq.Header.Set(k, v)
+			}
+		}
+		return fetch(r.client, upReq)
+	}
+	cur := r.currentSource()
+	resp, err := send(cur, false)
+	badStatus := err == nil && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusGone || isRetryableUpstreamStatus(resp.StatusCode))
+	if (err != nil || badStatus) && r.originSource != "" && r.originSource != cur && ctx.Err() == nil {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		resp2, err2 := send(r.originSource, true)
+		if err2 == nil {
+			if resp2.StatusCode >= 200 && resp2.StatusCode < 300 && resp2.Request != nil && resp2.Request.URL != nil {
+				r.setSource(resp2.Request.URL.String())
+			}
+			return resp2, nil
+		}
+		return nil, err2
+	}
+	return resp, err
+}
+
 func (r *proxyRoute) setPlayerURL(u string) {
 	if r == nil || u == "" {
 		return
@@ -453,9 +510,77 @@ var upstreamIdle = 15 * time.Second
 // before any response body byte is written to the player (#392).
 const proxyRetryMax = 2
 
-var proxyRetryDelay = 300 * time.Millisecond
+var (
+	proxyRetryDelay       = 300 * time.Millisecond
+	redirectHopTimeout    = 3 * time.Second
+	redirectBadTTL        = 3 * time.Minute
+	maxBadRedirectRetries = 6
+)
 
-var errUpstreamIdle = errors.New("media: the stream stopped sending")
+var (
+	errUpstreamIdle    = errors.New("media: the stream stopped sending")
+	errBadRedirectHost = errors.New("media: unhealthy redirect host")
+)
+
+const redirectBadMaxEntries = 256
+
+type redirectHealth struct {
+	mu  sync.Mutex
+	bad map[string]time.Time
+}
+
+var defaultRedirectHealth = &redirectHealth{bad: make(map[string]time.Time)}
+
+func (h *redirectHealth) isBad(host string, now time.Time) bool {
+	if host == "" {
+		return false
+	}
+	h.mu.Lock()
+	until, ok := h.bad[host]
+	if ok && !now.Before(until) {
+		delete(h.bad, host)
+		ok = false
+	}
+	h.mu.Unlock()
+	return ok
+}
+
+func (h *redirectHealth) markBad(host string, now time.Time) {
+	if host == "" {
+		return
+	}
+	h.mu.Lock()
+	if h.bad == nil {
+		h.bad = make(map[string]time.Time)
+	}
+	if len(h.bad) >= redirectBadMaxEntries {
+		for k, until := range h.bad {
+			if !now.Before(until) {
+				delete(h.bad, k)
+			}
+		}
+		if len(h.bad) >= redirectBadMaxEntries {
+			clear(h.bad)
+		}
+	}
+	h.bad[host] = now.Add(redirectBadTTL)
+	h.mu.Unlock()
+}
+
+func (h *redirectHealth) markGood(host string) {
+	if host == "" {
+		return
+	}
+	h.mu.Lock()
+	delete(h.bad, host)
+	h.mu.Unlock()
+}
+
+func (h *redirectHealth) reset() {
+	h.mu.Lock()
+	clear(h.bad)
+	h.mu.Unlock()
+}
 
 func isRetryableUpstreamStatus(code int) bool {
 	return code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
@@ -464,34 +589,151 @@ func isRetryableUpstreamStatus(code int) bool {
 // fetch sends req through client; a read of the response's body fails
 // once it waited upstreamIdle for bytes. Idempotent GET/HEAD requests with no
 // body retry up to proxyRetryMax times on transient network errors or
-// 502/503/504 while req.Context() remains active.
+// 502/503/504 while req.Context() remains active, and fast-fail / avoid
+// cross-host redirect targets that time out or fail to connect.
 func fetch(client *http.Client, req *http.Request) (*http.Response, error) {
-	maxAttempts := 1
-	if req.Body == nil && (req.Method == http.MethodGet || req.Method == http.MethodHead) {
-		maxAttempts += proxyRetryMax
+	idempotent := req.Body == nil && (req.Method == http.MethodGet || req.Method == http.MethodHead)
+	maxNetAttempts := 1
+	if idempotent {
+		maxNetAttempts += proxyRetryMax
 	}
 	baseCtx := req.Context()
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	netAttempts := 0
+	badRedirectSkips := 0
+	probedBadRedirect := false
+	avoidBadRedirect := idempotent
+	var lastErr error
+
+	for {
 		ctx, cancel := context.WithCancel(baseCtx)
-		resp, err := client.Do(req.Clone(ctx))
-		retryable := false
-		if err != nil {
-			cancel()
-			retryable = baseCtx.Err() == nil
-		} else if isRetryableUpstreamStatus(resp.StatusCode) && attempt+1 < maxAttempts && baseCtx.Err() == nil {
+		var (
+			hopMu          sync.Mutex
+			hopTimer       *time.Timer
+			headersDone    bool
+			hopTimedOut    bool
+			redirectedHost string
+		)
+		reqClient := client
+		if idempotent {
+			c := *client
+			origCheck := client.CheckRedirect
+			c.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+				if origCheck != nil {
+					if err := origCheck(next, via); err != nil {
+						return err
+					}
+				} else if len(via) >= 10 {
+					return errors.New("stopped after 10 redirects")
+				}
+				prev := via[len(via)-1]
+				if next.URL != nil && prev.URL != nil && !strings.EqualFold(next.URL.Host, prev.URL.Host) {
+					host := strings.ToLower(next.URL.Host)
+					hopMu.Lock()
+					redirectedHost = host
+					if avoidBadRedirect && defaultRedirectHealth.isBad(host, time.Now()) {
+						hopMu.Unlock()
+						return errBadRedirectHost
+					}
+					if hopTimer != nil {
+						hopTimer.Stop()
+					}
+					if redirectHopTimeout > 0 && !headersDone {
+						hopTimer = time.AfterFunc(redirectHopTimeout, func() {
+							hopMu.Lock()
+							if !headersDone {
+								hopTimedOut = true
+								cancel()
+							}
+							hopMu.Unlock()
+						})
+					}
+					hopMu.Unlock()
+				}
+				return nil
+			}
+			reqClient = &c
+		}
+
+		resp, err := reqClient.Do(req.Clone(ctx))
+
+		hopMu.Lock()
+		headersDone = true
+		if hopTimer != nil {
+			hopTimer.Stop()
+		}
+		timedOut := hopTimedOut
+		rHost := redirectedHost
+		hopMu.Unlock()
+
+		if err == nil && timedOut {
 			_ = resp.Body.Close()
+			resp = nil
+			err = context.DeadlineExceeded
+		}
+		if err != nil {
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
 			cancel()
-			retryable = true
+			if errors.Is(err, errBadRedirectHost) {
+				lastErr = err
+				if baseCtx.Err() != nil {
+					return nil, baseCtx.Err()
+				}
+				badRedirectSkips++
+				if badRedirectSkips < maxBadRedirectRetries {
+					continue
+				}
+				if !probedBadRedirect {
+					probedBadRedirect = true
+					avoidBadRedirect = false
+					continue
+				}
+				return nil, lastErr
+			}
+			if timedOut {
+				err = context.DeadlineExceeded
+			}
+			lastErr = err
+			if rHost != "" && baseCtx.Err() == nil {
+				defaultRedirectHealth.markBad(rHost, time.Now())
+				if probedBadRedirect {
+					return nil, lastErr
+				}
+				netAttempts++
+				if netAttempts < maxNetAttempts {
+					continue
+				}
+				return nil, lastErr
+			}
+			netAttempts++
+			if baseCtx.Err() != nil || netAttempts >= maxNetAttempts {
+				return nil, lastErr
+			}
 		} else {
-			b := &idleBody{body: resp.Body, cancel: cancel}
-			b.timer = time.AfterFunc(upstreamIdle, b.expire)
-			b.timer.Stop()
-			resp.Body = b
-			return resp, nil
+			if rHost != "" {
+				if isRetryableUpstreamStatus(resp.StatusCode) {
+					defaultRedirectHealth.markBad(rHost, time.Now())
+				} else if resp.StatusCode < 500 {
+					defaultRedirectHealth.markGood(rHost)
+				}
+			}
+			if isRetryableUpstreamStatus(resp.StatusCode) && netAttempts+1 < maxNetAttempts && baseCtx.Err() == nil {
+				_ = resp.Body.Close()
+				cancel()
+				netAttempts++
+				if rHost != "" {
+					continue
+				}
+			} else {
+				b := &idleBody{body: resp.Body, cancel: cancel}
+				b.timer = time.AfterFunc(upstreamIdle, b.expire)
+				b.timer.Stop()
+				resp.Body = b
+				return resp, nil
+			}
 		}
-		if !retryable || attempt+1 >= maxAttempts {
-			return nil, err
-		}
+
 		timer := time.NewTimer(proxyRetryDelay)
 		select {
 		case <-baseCtx.Done():
@@ -500,7 +742,6 @@ func fetch(client *http.Client, req *http.Request) (*http.Response, error) {
 		case <-timer.C:
 		}
 	}
-	return nil, baseCtx.Err()
 }
 
 // PrewarmConnection issues a lightweight HEAD request through the proxy's
@@ -528,7 +769,7 @@ func PrewarmConnection(ctx context.Context, rawURL string, opts StreamOptions) e
 	if opts.Client != nil {
 		client = opts.Client
 	}
-	resp, err := client.Do(req)
+	resp, err := fetch(client, req)
 	if err != nil {
 		return err
 	}
@@ -899,6 +1140,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 	routeCtx, routeCancel := context.WithCancel(context.Background())
 	route := &proxyRoute{
 		addr:          addr,
+		originSource:  source,
 		source:        source,
 		sourceHost:    sourceHost,
 		sourcePrivate: sourcePrivate,
@@ -1156,7 +1398,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 									body = body2
 									trimmed = strings.TrimSpace(string(body2))
 									playlistURL = resp2.Request.URL
-									route.source = resp2.Request.URL.String()
+									route.setSource(resp2.Request.URL.String())
 								}
 							}
 							resp2.Body.Close()
@@ -1212,7 +1454,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 					route.headRanges = true
 					// Follow any redirect target so subsequent tail reads hit the final CDN node directly.
 					if finalURL := resp.Request.URL.String(); finalURL != "" {
-						route.source = finalURL
+						route.setSource(finalURL)
 					}
 					if int64(len(head)) < total && wholeResponse(resp) && detach() {
 						route.headRest = resp.Body
@@ -1252,7 +1494,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				// A deadline of its own: a netdisk MKV's Tracks and Cues can
 				// take more than what the preflight's has left.
 				mkvCtx, mkvCancel := context.WithTimeout(ctx, mkvProbeTimeout)
-				plan, merr := newMKVPlanWithAudio(mkvCtx, routeCtx, client, route.source, hdrs, route.headData, route.headTotal, opts.AudioTrack)
+				plan, merr := newMKVPlanWithAudio(mkvCtx, routeCtx, client, route.currentSource(), hdrs, route.headData, route.headTotal, opts.AudioTrack)
 				mkvCancel()
 				if errors.Is(merr, ErrNeedsExternalPlayer) {
 					route.dropHeadRest()
@@ -1455,7 +1697,7 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		VideoDiagf("proxy %s range=%q cachedHead=false", r.Method, r.Header.Get("Range"))
-		target = route.source
+		target = route.currentSource()
 		if r.Method == http.MethodGet {
 			route.mu.Lock()
 			body, ct, at := route.cachedBody, route.cachedType, route.cachedAt
@@ -1562,19 +1804,30 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if method != http.MethodHead {
 		method = http.MethodGet
 	}
-	upReq, err := http.NewRequestWithContext(reqCtx, method, target, nil)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	route.applyHeaders(upReq.Header, upReq.URL)
-	for _, h := range []string{"Range", "If-Range", "If-Modified-Since", "If-None-Match"} {
-		if v := r.Header.Get(h); v != "" {
-			upReq.Header.Set(h, v)
+	var resp *http.Response
+	if isRoot {
+		extra := http.Header{}
+		for _, h := range []string{"Range", "If-Range", "If-Modified-Since", "If-None-Match"} {
+			if v := r.Header.Get(h); v != "" {
+				extra.Set(h, v)
+			}
 		}
+		resp, err = route.fetchRoot(reqCtx, method, extra)
+	} else {
+		var upReq *http.Request
+		upReq, err = http.NewRequestWithContext(reqCtx, method, target, nil)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		route.applyHeaders(upReq.Header, upReq.URL)
+		for _, h := range []string{"Range", "If-Range", "If-Modified-Since", "If-None-Match"} {
+			if v := r.Header.Get(h); v != "" {
+				upReq.Header.Set(h, v)
+			}
+		}
+		resp, err = fetch(route.client, upReq)
 	}
-
-	resp, err := fetch(route.client, upReq)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -1978,15 +2231,9 @@ func (p *streamProxy) serveCachedHead(w http.ResponseWriter, r *http.Request, ro
 	stop := context.AfterFunc(route.ctx, cancel)
 	defer stop()
 
-	upReq, err := http.NewRequestWithContext(reqCtx, http.MethodGet, route.source, nil)
-	if err != nil {
-		return true
-	}
-	for k, v := range route.headers {
-		upReq.Header.Set(k, v)
-	}
-	upReq.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", pos, end))
-	resp, err := fetch(route.client, upReq)
+	resp, err := route.fetchRoot(reqCtx, http.MethodGet, http.Header{
+		"Range": {fmt.Sprintf("bytes=%d-%d", pos, end)},
+	})
 	if err != nil {
 		return true
 	}
@@ -2102,20 +2349,9 @@ func (p *streamProxy) serveVODCached(
 		holeEnd := route.vodCache.nextHoleEnd(pos, end)
 		reqCtx, cancel := context.WithCancel(r.Context())
 		stop := context.AfterFunc(route.ctx, cancel)
-		upReq, err := http.NewRequestWithContext(reqCtx, http.MethodGet, route.source, nil)
-		if err != nil {
-			stop()
-			cancel()
-			if !headersSent {
-				http.Error(w, err.Error(), http.StatusBadGateway)
-			}
-			return true
-		}
-		for k, v := range route.headers {
-			upReq.Header.Set(k, v)
-		}
-		upReq.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", pos, holeEnd))
-		resp, err := fetch(route.client, upReq)
+		resp, err := route.fetchRoot(reqCtx, http.MethodGet, http.Header{
+			"Range": {fmt.Sprintf("bytes=%d-%d", pos, holeEnd)},
+		})
 		if err != nil {
 			stop()
 			cancel()

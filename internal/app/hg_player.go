@@ -907,6 +907,7 @@ func (a *app) hgPlayEpisode(idx int) {
 	a.ensureEmojis()
 
 	a.hgLoadEpisodeStream(hp, ep, cachedPB, warm, warmURL, resume, hgPlaybackStart{})
+	a.syncFollowAway()
 	a.hgLoadCommentFeed(hp.epComments, false)
 	if hp.drawerOpen && hp.drawerTab == hgDrawerTabComments && hp.commentTab == hgCommentTabSeries {
 		a.hgEnsureActiveComments(hp)
@@ -1412,6 +1413,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			} else {
 				hp.playMedia(a.sound(modeHongguo))
 			}
+			a.syncFollowAway()
 			if h.hist != nil && hp.series.ID != "" {
 				dur := hp.duration()
 				if dur > 0 && ep.Duration <= 0 {
@@ -1525,6 +1527,7 @@ func (a *app) hgTogglePlay() {
 		a.hgSeek(hp, 0)
 		hp.paused = false
 		hp.playMedia(a.sound(modeHongguo))
+		a.syncFollowAway()
 		return
 	}
 	hp.paused = !hp.paused
@@ -1536,6 +1539,7 @@ func (a *app) hgTogglePlay() {
 		volumeNow.Store(a.loudness())
 		hp.playMedia(a.sound(modeHongguo))
 	}
+	a.syncFollowAway()
 }
 
 func (a *app) hgStepEpisode(delta int) {

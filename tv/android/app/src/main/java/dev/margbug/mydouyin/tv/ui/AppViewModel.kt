@@ -1868,8 +1868,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun trimMemory(level: Int) {
         CoreRuntime.trimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) imageLoader?.memoryCache?.clear()
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) prefetched.clear()
+        val plan = planMemoryTrim(level)
+        if (plan.clearPrefetched) prefetched.clear()
+        when (plan.imageCache) {
+            ImageTrimAction.NONE -> Unit
+            ImageTrimAction.HALF -> imageLoader?.memoryCache?.let { mc -> mc.trimToSize(mc.size / 2) }
+            ImageTrimAction.CLEAR -> imageLoader?.memoryCache?.clear()
+        }
+        if (plan.evictInactiveModes || plan.evictInactiveChannels) {
+            val activeKey = channelId?.let { feedKey(mode, it) }
+            val evict = feedKeysToEvict(
+                keys = feeds.keys,
+                activeMode = mode,
+                activeFeedKey = activeKey,
+                playingFeedKey = playbackQueue?.feedKey,
+                evictInactiveChannels = plan.evictInactiveChannels,
+            )
+            evict.forEach(feeds::remove)
+        }
     }
 
     override fun onCleared() {
@@ -1888,4 +1904,59 @@ internal fun modeSupportsQrLogin(mode: Mode, info: ModeInfo? = null): Boolean {
         return info?.capabilities?.any { it.equals("qr_auth", ignoreCase = true) } == true
     }
     return true
+}
+
+internal enum class ImageTrimAction { NONE, HALF, CLEAR }
+
+internal data class MemoryTrimPlan(
+    val imageCache: ImageTrimAction,
+    val clearPrefetched: Boolean,
+    val evictInactiveModes: Boolean,
+    val evictInactiveChannels: Boolean,
+)
+
+/**
+ * Maps Android `ComponentCallbacks2` levels to concrete cache drops. Note that foreground pressure
+ * constants (`TRIM_MEMORY_RUNNING_LOW = 10`, `TRIM_MEMORY_RUNNING_CRITICAL = 15`) sit numerically
+ * below `TRIM_MEMORY_UI_HIDDEN = 20`, so a plain `>= UI_HIDDEN` check misses foreground OOM pressure.
+ */
+@Suppress("DEPRECATION")
+internal fun planMemoryTrim(level: Int): MemoryTrimPlan = when {
+    level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> MemoryTrimPlan(
+        imageCache = ImageTrimAction.CLEAR,
+        clearPrefetched = true,
+        evictInactiveModes = true,
+        evictInactiveChannels = true,
+    )
+    level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> MemoryTrimPlan(
+        imageCache = ImageTrimAction.HALF,
+        clearPrefetched = true,
+        evictInactiveModes = true,
+        evictInactiveChannels = false,
+    )
+    else -> MemoryTrimPlan(
+        imageCache = ImageTrimAction.NONE,
+        clearPrefetched = false,
+        evictInactiveModes = false,
+        evictInactiveChannels = false,
+    )
+}
+
+internal fun feedKeysToEvict(
+    keys: Set<String>,
+    activeMode: Mode,
+    activeFeedKey: String?,
+    playingFeedKey: String?,
+    evictInactiveChannels: Boolean,
+): List<String> {
+    val activePrefix = "${activeMode.id}/"
+    return keys.filter { key ->
+        if (key == activeFeedKey || key == playingFeedKey) {
+            false
+        } else if (evictInactiveChannels) {
+            true
+        } else {
+            !key.startsWith(activePrefix)
+        }
+    }
 }

@@ -28,6 +28,7 @@ const (
 	// which triggers elevated -352 risk-control responses on Bilibili Web APIs.
 	DefaultUA          = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 	defaultBaseURL     = "https://api.bilibili.com"
+	defaultAppBaseURL  = "https://app.bilibili.com"
 	defaultLiveBaseURL = "https://api.live.bilibili.com"
 	defaultSugURL      = "https://s.search.bilibili.com"
 	defaultReferer     = "https://www.bilibili.com/"
@@ -60,6 +61,7 @@ type Client struct {
 	http        *http.Client
 	mediaHTTP   *http.Client
 	baseURL     string
+	appBaseURL  string
 	liveBaseURL string
 	suggestURL  string
 	passportURL string
@@ -134,11 +136,20 @@ func New(cfg Config) *Client {
 	if liveBase == "" {
 		liveBase = defaultLiveBaseURL
 	}
+	appBase := strings.TrimRight(strings.TrimSpace(cfg.AppBaseURL), "/")
+	if appBase == "" {
+		if strings.TrimSpace(cfg.BaseURL) != "" {
+			appBase = base
+		} else {
+			appBase = defaultAppBaseURL
+		}
+	}
 	c := &Client{
 		cfg:         cfg,
 		http:        hc,
 		mediaHTTP:   mediaHC,
 		baseURL:     base,
+		appBaseURL:  appBase,
 		liveBaseURL: liveBase,
 		suggestURL:  sug,
 		passportURL: passport,
@@ -1835,6 +1846,7 @@ type rawVideo struct {
 	Duration   flexInt64     `json:"duration"`
 	PubDate    flexInt64     `json:"pubdate"`
 	Desc       string        `json:"desc"`
+	TID        flexInt64     `json:"tid"`
 	TName      string        `json:"tname"`
 	Owner      rawAuthor     `json:"owner"`
 	Author     rawAuthor     `json:"author"` // region/feed/rcmd uses "author" instead of "owner"
@@ -1901,6 +1913,7 @@ func (r rawVideo) toVideo() Video {
 			Share:    int64(r.Stat.Share),
 		},
 		Desc:       strings.TrimSpace(r.Desc),
+		TID:        int(r.TID),
 		TName:      strings.TrimSpace(r.TName),
 		RcmdReason: reason,
 		PayBadge:   r.payBadge(),

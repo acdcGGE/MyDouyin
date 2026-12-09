@@ -319,8 +319,9 @@ func (a *app) syncWindowButtons() {
 // app is read and changed on the main thread: by the view, and by goroutines through post.
 type app struct {
 	win                 *mygo.Window
+	splitWin            *mygo.Window // 分屏 popped out into an independent secondary window (#431)
 	mainVideo, pipVideo nativeSurface
-	splitVideo          nativeSurface // 分屏's side pane, in the main window (split.go)
+	splitVideo          nativeSurface // 分屏's side pane, in the main window or splitWin (split.go)
 	split               splitState
 	videoRotation       videoRotation
 	captureMu           sync.Mutex
@@ -492,12 +493,17 @@ type app struct {
 	minimizeToTray, trayKeepsPlaying bool
 	inTray                           bool          // the window is hidden in the tray (hideToTray)
 	awayStop                         chan struct{} // ends following the video while no frame does (followAway)
+	awayMainMin, awayMainOff         bool          // main window minimized or unfocused (may be occluded)
+	awaySideMin, awaySideOff         bool          // detached secondary window minimized or unfocused
 	// closeToTray keeps the app in the tray when the window closes (#33);
 	// quitting is set once a quit is under way, which closes it all the same.
 	closeToTray bool
 	quitting    bool
 	uiScale     float32 // 界面大小, one of uiScales; 0 for 100% (#37)
 	tray        *mygo.Tray
+
+	heapTrimBusy atomic.Bool
+	heapTrimFn   func() // nil uses debug.FreeOSMemory when a.win != nil
 
 	screenLocked bool
 	screenLocks  uint64
@@ -2592,11 +2598,11 @@ func (a *app) escape() {
 		a.edge = modeDock{}
 		return
 	}
-	if a.split.on && a.split.menu != sideMenuNone { // the side bar's menu, before the side's full screen
+	if a.split.on && !a.split.detached && a.split.menu != sideMenuNone { // the side bar's menu, before the side's full screen
 		a.split.menu = sideMenuNone
 		return
 	}
-	if a.split.zoomed {
+	if !a.split.detached && a.split.zoomed {
 		a.split.zoomed = false
 		return
 	}
@@ -2977,6 +2983,9 @@ func (a *app) post(fn func()) {
 		fn()
 		if a.pip != nil {
 			a.pip.Invalidate()
+		}
+		if a.splitWin != nil {
+			a.splitWin.Invalidate()
 		}
 	})
 }
@@ -4009,6 +4018,7 @@ func (a *app) sync() {
 	}
 	a.syncClip()
 	a.syncPhotos(p)
+	a.syncFollowAway()
 }
 
 // syncAwake keeps the computer from sleeping while the video shown plays,
@@ -4160,15 +4170,94 @@ func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 // minimizedTick is how often a minimized window follows its video.
 const minimizedTick = 250 * time.Millisecond
 
-// followWhileMinimized follows the feed's video while w is minimized, as
-// its stage does each frame, which a minimized window builds none of
-// (#153): the sound Windows plays apart from the picture keeps with it and
-// starts again as it loops, rather than falling silent until the window
-// shows and seeking there, and 连播 moves on as the video ends, not as
-// the window shows again. A window in the tray is followed too (hideToTray).
+// followWhileMinimized follows active playback while w is minimized or
+// unfocused (occluded behind another app), as its stage does each frame,
+// which an unseen window builds none of (#153, #439, #440): the sound
+// Windows plays apart from the picture keeps with it and starts again as it
+// loops, and 连播 / 下一集 advances on time rather than waiting for the
+// window to return. A window in the tray is followed too (hideToTray).
 func (a *app) followWhileMinimized(w *mygo.Window) {
-	w.OnMinimize(func() { a.followAway(true) })
-	w.OnRestore(func() { a.followAway(a.inTray) })
+	isMain := w == a.win
+	setMin := func(on bool) {
+		if isMain {
+			a.awayMainMin = on
+		} else {
+			a.awaySideMin = on
+		}
+		a.syncFollowAway()
+	}
+	setBlur := func(on bool) {
+		if isMain {
+			a.awayMainOff = on
+		} else {
+			a.awaySideOff = on
+		}
+		a.syncFollowAway()
+	}
+	w.OnMinimize(func() { setMin(true) })
+	w.OnRestore(func() { setMin(false) })
+	w.OnBlur(func() { setBlur(true) })
+	w.OnFocus(func() { setBlur(false) })
+	w.OnClosed(func() {
+		if isMain {
+			a.awayMainMin, a.awayMainOff = false, false
+			a.followAway(false)
+		} else {
+			a.awaySideMin, a.awaySideOff = false, false
+			a.syncFollowAway()
+		}
+	})
+}
+
+// windowAway reports whether any open app window may not be rendering UI
+// frames (hidden in tray, minimized, or unfocused/occluded).
+func (a *app) windowAway() bool {
+	if a.inTray || a.awayMainMin || a.awayMainOff {
+		return true
+	}
+	if a.win != nil && a.win.IsMinimized() {
+		return true
+	}
+	if a.splitWin != nil && (a.awaySideMin || a.awaySideOff || a.splitWin.IsMinimized()) {
+		return true
+	}
+	return false
+}
+
+// awayPlaybackActive reports whether any player is actively playing (or
+// loading its next episode/video) and needs periodic background ticks.
+func (a *app) awayPlaybackActive() bool {
+	if sp, ok := a.sidePlayback(); ok && !sp.paused {
+		return true
+	}
+	switch {
+	case a.isShortVideo():
+		return !a.paused && len(a.pages) > 0 && a.cur().plays()
+	case a.hgPlaying():
+		return a.hg.player != nil && !a.hg.player.paused && !a.hg.player.finished
+	case a.biliPlaying():
+		return a.bili.player != nil && !a.bili.player.paused && !a.bili.player.finished
+	case a.biliLivePlaying():
+		return a.bili.live != nil && !a.bili.live.paused
+	case a.ytPlaying():
+		return a.yt.player != nil && !a.yt.player.paused && !a.yt.player.finished
+	case a.rrPlaying():
+		return a.rr.player != nil && !a.rr.player.paused && !a.rr.player.finished
+	case a.tvPlaying() || a.tvLivePlaying():
+		return a.tv.player != nil && !a.tv.player.paused && !a.tv.player.finished
+	case a.pluginPlaying():
+		p := a.activePlugin()
+		return p != nil && p.player != nil && !p.player.paused && !p.player.finished
+	case a.mode == modeXimalaya:
+		return a.xmPlaying()
+	}
+	return false
+}
+
+// syncFollowAway runs the background tick loop only while a window is away
+// and playback is active, stopping cleanly once focused or paused.
+func (a *app) syncFollowAway() {
+	a.followAway(a.windowAway() && a.awayPlaybackActive())
 }
 
 // followAway starts following the video with no frame to do it, or stops.
@@ -4200,32 +4289,48 @@ func (a *app) followAway(on bool) {
 // feed 连播 once it looped, and in 红果 the next episode once one ended. Hongguo's Source Reader and TVBox play their
 // sound apart too.
 func (a *app) followVideo() {
+	if !a.awayPlaybackActive() {
+		a.syncFollowAway()
+		return
+	}
 	follow := func(vp videoPlayer) {
 		if s, ok := vp.(*streamPlayer); ok {
 			s.update()
 		}
 	}
+	if sp, ok := a.sidePlayback(); ok && !sp.paused && sp.tick != nil {
+		sp.tick()
+	}
 	switch {
 	case a.hgPlaying():
-		if hp := a.hg.player; hp != nil {
+		if hp := a.hg.player; hp != nil && !hp.paused {
 			follow(hp.pl.vp)
-			a.hgTick(hp, hp.at(), hp.duration()) // 下一集 as one ends, with 小窗 playing it (#177)
+			a.hgTick(hp, hp.at(), hp.duration()) // 下一集 as one ends, with 小窗 playing it (#177, #439)
 		}
 	case a.biliPlaying():
-		if bp := a.bili.player; bp != nil {
+		if bp := a.bili.player; bp != nil && !bp.paused {
 			follow(bp.pl.vp)
 			a.biliTick(bp, bp.at(), bp.duration()) // the next part, episode or 合集 video, and the progress, with 小窗 playing it (#297)
 		}
 	case a.biliLivePlaying():
-		if lp := a.bili.live; lp != nil {
+		if lp := a.bili.live; lp != nil && !lp.paused {
 			follow(lp.pl.vp)
 		}
+	case a.ytPlaying():
+		if yp := a.yt.player; yp != nil && !yp.paused {
+			follow(yp.pl.vp)
+		}
+	case a.rrPlaying():
+		if rp := a.rr.player; rp != nil && !rp.paused {
+			follow(rp.pl.vp)
+			a.rrTick(rp, rp.at(), rp.duration())
+		}
 	case a.tvPlaying():
-		if tp := a.tv.player; tp != nil {
+		if tp := a.tv.player; tp != nil && !tp.paused {
 			follow(tp.pl.vp)
 		}
 	case a.pluginPlaying():
-		if p := a.activePlugin(); p != nil && p.player != nil {
+		if p := a.activePlugin(); p != nil && p.player != nil && !p.player.paused {
 			pl := p.player
 			follow(pl.pl.vp)
 			a.pluginTick(p, pl, pl.at(), pl.duration())
@@ -4837,6 +4942,7 @@ func Run() error {
 			}
 			a.closeAISubSession()
 			a.setPip(false)
+			a.closeSplitWindow()
 			if err := a.flushSettings(); err != nil {
 				log.Printf("settings: %v", err)
 			}

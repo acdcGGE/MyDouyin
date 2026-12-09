@@ -452,19 +452,14 @@ func (s *mp4Split) fetchBlock(block *mp4Block, from, end int64) {
 }
 
 func (r *proxyRoute) openMP4Range(ctx context.Context, from, end int64) (io.ReadCloser, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.source, nil)
-	if err != nil {
-		return nil, err
+	extra := http.Header{
+		"Accept-Encoding": {"identity"},
+		"Range":           {fmt.Sprintf("bytes=%d-%d", from, end)},
 	}
-	for k, v := range r.headers {
-		req.Header.Set(k, v)
-	}
-	req.Header.Set("Accept-Encoding", "identity")
-	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, end))
 	if r.headETag != "" && !strings.HasPrefix(r.headETag, "W/") {
-		req.Header.Set("If-Range", r.headETag)
+		extra.Set("If-Range", r.headETag)
 	}
-	resp, err := fetch(r.client, req)
+	resp, err := r.fetchRoot(ctx, http.MethodGet, extra)
 	if err != nil {
 		return nil, err
 	}

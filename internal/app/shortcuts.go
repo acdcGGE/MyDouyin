@@ -802,7 +802,7 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 		}
 		a.fwd.held = false
 	}
-	if blocked || (a.fqBeside() && a.split.zoomed) {
+	if blocked || (a.fqBeside() && !a.split.detached && a.split.zoomed) {
 		return
 	}
 	if a.mode == modeBili && !pip && a.bili != nil && a.bili.top() != nil {
@@ -903,7 +903,7 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 // playPause is what the 播放/暂停 keys do in the player showing, nil without
 // one that takes them now.
 func (a *app) playPause(blocked, shortVideoBlocked bool) func() {
-	if a.fqBeside() && a.split.zoomed {
+	if a.fqBeside() && !a.split.detached && a.split.zoomed {
 		return nil
 	}
 	switch {

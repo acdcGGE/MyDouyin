@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"html"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -44,17 +45,35 @@ type appNovelData struct {
 	ChapterWordCount flexInt    `json:"chapter_word_number"`
 }
 
-var appParagraphRe = regexp.MustCompile(`(?s)<p\b[^>]*>(.*?)</p>`)
+var appParagraphRe = regexp.MustCompile(`(?s)<p\b([^>]*)>(.*?)</p>`)
+var appParaIdxAttrRe = regexp.MustCompile(`\bidx="(\d+)"`)
 var appTagRe = regexp.MustCompile(`<[^>]+>`)
 
 // appMarkupToText flattens the decrypted markup into paragraphs, mirroring
 // openfanqie's markupToText: <p> blocks first, plain text split as fallback.
 func appMarkupToText(markup string) []string {
+	paras, _ := appMarkupToParagraphs(markup)
+	return paras
+}
+
+func appMarkupToParagraphs(markup string) ([]string, []int) {
 	var paragraphs []string
+	var indices []int
+	hasExplicitIdx := false
+	seq := 0
 	for _, m := range appParagraphRe.FindAllStringSubmatch(markup, -1) {
-		text := strings.TrimSpace(html.UnescapeString(appTagRe.ReplaceAllString(m[1], "")))
+		idx := seq
+		seq++
+		if sub := appParaIdxAttrRe.FindStringSubmatch(m[1]); len(sub) == 2 {
+			if n, err := strconv.Atoi(sub[1]); err == nil && n >= 0 {
+				idx = n
+				hasExplicitIdx = true
+			}
+		}
+		text := strings.TrimSpace(html.UnescapeString(appTagRe.ReplaceAllString(m[2], "")))
 		if text != "" {
 			paragraphs = append(paragraphs, text)
+			indices = append(indices, idx)
 		}
 	}
 	if len(paragraphs) == 0 {
@@ -65,8 +84,12 @@ func appMarkupToText(markup string) []string {
 				paragraphs = append(paragraphs, line)
 			}
 		}
+		return paragraphs, nil
 	}
-	return paragraphs
+	if !hasExplicitIdx {
+		return paragraphs, nil
+	}
+	return paragraphs, indices
 }
 
 // fetchChapterRaw performs one reader/full round trip including key
@@ -129,7 +152,7 @@ func (c *appClient) Chapter(ctx context.Context, bookID, itemID string) (*Chapte
 		_ = json.Unmarshal(raw.NovelData, &nd)
 	}
 	needPay := nd.NeedPay.Int()
-	paras := appMarkupToText(markup)
+	paras, paraIndices := appMarkupToParagraphs(markup)
 
 	// 匿名设备读付费章节时服务端只发试读段：按 web 通道同一套锁分类走。
 	paidStory := nd.IsPaidStory.Bool()
@@ -144,23 +167,24 @@ func (c *appClient) Chapter(ctx context.Context, bookID, itemID string) (*Chapte
 	_, lockReason := classifyChapterLock(locked, needPay, paidPublication, paidStory)
 
 	return &ChapterContent{
-		BookID:          firstNonEmpty(nd.BookID.String(), bookID),
-		ItemID:          firstNonEmpty(nd.ItemID.String(), itemID),
-		SourceID:        BuiltinSourceID,
-		Title:           firstNonEmpty(strings.TrimSpace(raw.Title), strings.TrimSpace(nd.Title)),
-		BookName:        nd.BookName,
-		Author:          nd.Author,
-		Order:           nd.Order.Int(),
-		RealOrder:       nd.RealChapterOrder.Int(),
-		PrevItemID:      strings.TrimSpace(nd.PreItemID.String()),
-		NextItemID:      strings.TrimSpace(nd.NextItemID.String()),
-		Paragraphs:      paras,
-		Locked:          locked,
-		NeedPay:         needPay,
-		PaidPublication: paidPublication,
-		PaidStory:       paidStory,
-		LockReason:      lockReason,
-		SourceName:      SourceApp,
-		FetchedAt:       c.now().UTC(),
+		BookID:           firstNonEmpty(nd.BookID.String(), bookID),
+		ItemID:           firstNonEmpty(nd.ItemID.String(), itemID),
+		SourceID:         BuiltinSourceID,
+		Title:            firstNonEmpty(strings.TrimSpace(raw.Title), strings.TrimSpace(nd.Title)),
+		BookName:         nd.BookName,
+		Author:           nd.Author,
+		Order:            nd.Order.Int(),
+		RealOrder:        nd.RealChapterOrder.Int(),
+		PrevItemID:       strings.TrimSpace(nd.PreItemID.String()),
+		NextItemID:       strings.TrimSpace(nd.NextItemID.String()),
+		Paragraphs:       paras,
+		ParagraphIndices: paraIndices,
+		Locked:           locked,
+		NeedPay:          needPay,
+		PaidPublication:  paidPublication,
+		PaidStory:        paidStory,
+		LockReason:       lockReason,
+		SourceName:       SourceApp,
+		FetchedAt:        c.now().UTC(),
 	}, nil
 }

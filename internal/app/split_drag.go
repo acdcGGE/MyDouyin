@@ -106,6 +106,9 @@ func (a *app) splitSwapIn(m appMode) {
 		return // its toast says why; switchMode would leave the main pane's mode on both sides
 	}
 	out := a.mode
+	if out == modeLive {
+		a.liveDetachCellSurfaces()
+	}
 	if !a.split.on {
 		a.split.on, a.split.zoomed = true, false
 		a.split.setSide(modeNone)
@@ -121,13 +124,14 @@ func (a *app) splitSwapIn(m appMode) {
 		a.ytWeb.touch()
 	}
 	a.switchMode(m) // leaves out alone: it is the side now
+	a.syncSplitWindowTitle()
 }
 
-// modeDropZone, while a mode is dragged over the window with 分屏 off, is
-// the window's right side taking it, to open 分屏 with it there. It shows
-// only while the drag lasts, so it takes no click or scroll.
+// modeDropZone, while a mode is dragged over the window with 分屏 off (or
+// popped out into the detached secondary window), is the window's right side
+// taking it, to open 分屏 or update the secondary window with it there.
 func (a *app) modeDropZone(c *ui.Context) {
-	if !a.dragTrack.on || a.split.on {
+	if !a.dragTrack.on || (a.split.on && !a.split.detached) {
 		return
 	}
 	w, _ := c.Size()
@@ -149,7 +153,11 @@ func (a *app) dropHint(c *ui.Context, m appMode, t palette, over bool) {
 	title := a.modeTitle(m)
 	head := "拖到这里开启分屏 · " + title
 	if a.split.on {
-		head = "放到副栏 · " + title
+		if a.split.detached {
+			head = "放到副屏窗口 · " + title
+		} else {
+			head = "放到副栏 · " + title
+		}
 	}
 	ink := onOff(takes, t.accent, t.muted)
 	fill, edge := float32(0.78), float32(0.45)
