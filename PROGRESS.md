@@ -221,7 +221,7 @@
   - **整书节流缓存、TXT 导出与阅读快捷键（`30dbde1`）**：新增 `internal/fq/batch.go` 与 `internal/app/fq_batch.go`（默认 `1.0s + 0~600ms` 抖动、每 20 章休 6s、可随时取消、连错 5 次熔断、跳过锁定与已缓存章节、原子 `.part` 导出 UTF-8 TXT）；在 `shortcuts.go` 新增 `scopeFanqie` 与 8 项可自定义阅读快捷键（默认 `[`、`]`、`PageUp`、`PageDown`、`G`、`B`、`R`、`Cmd+F`），并修复副栏放大时 `playerKeys`/`playPause` 抢键及关闭查找栏后焦点残留。
   - **文档（`9a02581`）**：新增透明底 `docs/fanqie-icon.png`，更新 `README.md` 与 `README.en.md` 至八模式。
 - **已知局限与未验证项**：
-  - **#355 官方听书音色**：`ego-browser` 核查确认 `fanqienovel.com` 网页端无官方听书/TTS 接口（`BookShelf.js` 直接显示「浏览器暂不支持听书」）；官方服务端音色待后续协议抓包或 Sidecar 扩展。Linux 系统离线 TTS 返回 `ErrUnavailable`（可改配 OpenAI 兼容服务）。
+  - **#355 官方听书音色**：`ego-browser` 核查确认 `fanqienovel.com` 网页端无官方听书/TTS 接口（`BookShelf.js` 直接显示「浏览器暂不支持听书」）；官方服务端音色待后续协议抓包或 Sidecar 扩展。Linux 系统离线 TTS 已支持 `espeak-ng`（需自行安装，缺失时提示安装命令），也可改配 OpenAI 兼容服务。
   - **#354 云书架实测缺口**：`ego-browser` 禁用 CDP `Network.getCookies`，未能枚举 HttpOnly Cookie，需用 Go 侧仅带 `allowedFanqieCookies` 的真实登录态复测一次；实测 `multidetail` 与 `simple/info` 均省略 `author`，新同步书籍在打开详情/目录前不显示作者；云端阅读进度（`/api/reader/book/progress`）与分组/置顶字段未纳入本次范围（测试账号为空书架/空进度）。若官网后续启用 `x-secsdk-csrf-token`，需补 `HEAD /ttwid/check/` 握手（`csrf_session_id` 已入白名单）。
   - **出版物付费判定**：`app_reader.go` 仍保守将 `sale_type == "publication"` 判为 `paidPublication = true`；网页探测发现 `三体I`（`7475670062314032152`）在 `bookPayInfo["0"]` 为 VIP 而在 `bookPayInfo["1967"]` 免费。
   - **目录回退缓存**：`app_catalog.go` 失败回退写入 `fanqie-web` 快照后，`Service.Directory` 下次仍跳过 24h TTL 重试 App 通道。
