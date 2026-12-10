@@ -590,9 +590,10 @@ func (a *app) tvSubForm(c *ui.Context, t *tvApp, key, submit string, boxes *tvSu
 			})
 			label := onOff(t.subSubmitting, "导入中…", submit)
 			if tvPrimaryButton(c, key+"-submit", label, 36) && !t.subSubmitting {
-				a.tvAddSubscriptionOrText(t.subName, t.subURL)
+				a.tvAddSubscriptionOrTextWithUA(t.subName, t.subURL, t.subUA)
 			}
 		})
+		tvField(c, key+"-ua", &t.subUA, &boxes.ua, "自定义 User-Agent（可选，直播源需要时填写）")
 		if t.subErr != "" {
 			ui.Text(c, tl(t.subErr)).FontSize(12).TextColor(tvErrColor).MaxLines(3)
 		}
@@ -2140,27 +2141,60 @@ func tvAddCard(c *ui.Context, key, title, desc string, action, body func()) {
 
 func (a *app) tvSubRow(c *ui.Context, t *tvApp, s tvbox.Subscription) {
 	active := s.ID == t.activeSubID
-	row := ui.Row(c.Key("tv-sub:"+s.ID)).Padding(10, 8, 10, 12).Gap(10).Radius(10).AlignItems(ui.Center).
-		Background(onOff(active, pal.accent.Alpha(0.08), pal.raised)).Border(1, onOff(active, pal.accent.Alpha(0.35), pal.cardBorder))
-	row.Children(func() {
-		ui.Box(c).Size(16, 16).Center().Shrink(0).Children(func() {
-			if active {
-				ui.Icon(c, iconCheck).Size(15, 15).TextColor(pal.accent)
+	editing := t.editUASubID == s.ID
+	ui.Column(c.Key("tv-sub-wrap:" + s.ID)).Gap(6).AlignItems(ui.Stretch).Children(func() {
+		row := ui.Row(c.Key("tv-sub:"+s.ID)).Padding(10, 8, 10, 12).Gap(10).Radius(10).AlignItems(ui.Center).
+			Background(onOff(active, pal.accent.Alpha(0.08), pal.raised)).Border(1, onOff(active, pal.accent.Alpha(0.35), pal.cardBorder))
+		row.Children(func() {
+			ui.Box(c).Size(16, 16).Center().Shrink(0).Children(func() {
+				if active {
+					ui.Icon(c, iconCheck).Size(15, 15).TextColor(pal.accent)
+				}
+			})
+			ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
+					ui.Text(c, tl(tvFirst(s.Name, "未命名订阅"))).FontSize(13.5).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0)
+					if s.UserAgent != "" {
+						tvProtoBadge(c, "UA")
+					}
+				})
+				ui.Text(c, tl(s.URL)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+			})
+			if a.rrPill(c, "tv-sub-ua:"+s.ID, onOff(s.UserAgent != "", "编辑 UA", "设置 UA"), editing) {
+				if editing {
+					t.editUASubID, t.editUA = "", ""
+				} else {
+					t.editUASubID, t.editUA = s.ID, s.UserAgent
+				}
+			}
+			if !active {
+				if ui.Button(c.Key("tv-sub-use:"+s.ID), tl("使用")).Clicked() {
+					a.tvActivateSub(s)
+				}
+			} else if refreshIconButton(c.Key("tv-sub-refresh:"+s.ID), 14, pal.muted, "刷新订阅").Clicked() {
+				a.tvRefreshConfig()
+			}
+			if iconButton(c.Key("tv-sub-del:"+s.ID), iconClose, 13, pal.muted, "删除订阅").Clicked() {
+				if editing {
+					t.editUASubID, t.editUA = "", ""
+				}
+				a.tvRemoveSubscription(s.ID)
 			}
 		})
-		ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, tl(tvFirst(s.Name, "未命名订阅"))).FontSize(13.5).FontWeight(600).TextColor(pal.text).SingleLine()
-			ui.Text(c, tl(s.URL)).FontSize(11.5).TextColor(pal.faint).SingleLine()
-		})
-		if !active {
-			if ui.Button(c.Key("tv-sub-use:"+s.ID), tl("使用")).Clicked() {
-				a.tvActivateSub(s)
-			}
-		} else if refreshIconButton(c.Key("tv-sub-refresh:"+s.ID), 14, pal.muted, "刷新订阅").Clicked() {
-			a.tvRefreshConfig()
-		}
-		if iconButton(c.Key("tv-sub-del:"+s.ID), iconClose, 13, pal.muted, "删除订阅").Clicked() {
-			a.tvRemoveSubscription(s.ID)
+		if editing {
+			ui.Row(c.Key("tv-sub-ua-editor:"+s.ID)).Gap(6).Padding(8, 10).Radius(10).AlignItems(ui.Center).
+				Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+				tvField(c, "tv-sub-ua-input-"+s.ID, &t.editUA, &t.editUABox, "自定义 User-Agent（留空使用默认）").Grow(1)
+				if tvPrimaryButton(c, "tv-sub-ua-save:"+s.ID, "保存", 32) {
+					a.tvUpdateSubscriptionUA(s.ID, t.editUA)
+				}
+				if s.UserAgent != "" && a.rrPill(c, "tv-sub-ua-clear:"+s.ID, "清除", false) {
+					a.tvUpdateSubscriptionUA(s.ID, "")
+				}
+				if a.rrPill(c, "tv-sub-ua-cancel:"+s.ID, "取消", false) {
+					t.editUASubID, t.editUA = "", ""
+				}
+			})
 		}
 	})
 }

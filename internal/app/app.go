@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -210,6 +211,7 @@ type page struct {
 	grid         bool
 	playing      bool   // a grid page playing its idx
 	liveOnly     bool   // dedicated 直播 page: never filtered by skipLive
+	allowLive    bool   // keep live rooms even when skipLive is on (e.g. 观看历史)
 	sheetAway    *sheet // the panel the live room at idx put away: the next video opens it again (#29)
 	gridList     ui.ListState
 	idx          int
@@ -230,8 +232,10 @@ type page struct {
 	from    *page
 	fromGen int
 
-	user  *dy.User  // an author's page: their profile atop the videos, once loaded
-	users []dy.User // a search's: the accounts found, atop the videos
+	user       *dy.User   // an author's page: their profile atop the videos, once loaded
+	users      []dy.User  // a search's: the accounts found, atop the videos
+	searchLive []dy.Video // a search's: live rooms found alongside accounts/videos
+	searchTab  string     // per-page search tab override ("live" for 直播, "" follows a.searchVideos)
 
 	// verifyPath is the read the app's page asks to pass Douyin's
 	// verification when next is held back for it (dy.ErrVerify), a search's;
@@ -297,6 +301,7 @@ func (a *app) setClear(on bool) {
 	a.clear = on
 	if on {
 		a.chaptersOpen = false
+		a.scaleOpen = false
 		a.stageHUD.activeAt = time.Time{}
 	}
 }
@@ -410,13 +415,16 @@ type app struct {
 	tab      int           // 精选's tab shown, a dy.Tabs ID
 	tabPages map[int]*page // 精选's tabs opened, kept as they were scrolled
 
-	notes  *notes // the notifications open beside the page, or nil
-	unread int
-	hot    []dy.Hot // the hot search list, under the search box
-	sugs   []string // what Douyin suggests for sugFor, under the search box
-	sugFor string
-	sugSeq int  // the search box's changes, the last of which a suggestion waits for
-	dms    *dms // the direct messages open beside the page, or nil
+	notes           *notes // the notifications open beside the page, or nil
+	unread          int
+	rawUnread       int      // last raw /notice/count/ total from Douyin for this account (#461)
+	notesOpened     bool     // whether the user already opened notifications in this account generation
+	notesReadSynced bool     // whether openNotes' post-read Unread() already updated rawUnread
+	hot             []dy.Hot // the hot search list, under the search box
+	sugs            []string // what Douyin suggests for sugFor, under the search box
+	sugFor          string
+	sugSeq          int  // the search box's changes, the last of which a suggestion waits for
+	dms             *dms // the direct messages open beside the page, or nil
 
 	mentionSeq int // invalidates a pending mention lookup on another click or navigation
 
@@ -432,6 +440,7 @@ type app struct {
 	autoNext       bool               // 连播: the next video once one ends, rather than again
 	reverseNext    bool               // 倒序连播: in an author's works or a 合集, 连播 goes up the list (#229)
 	followLatest   bool               // 关注 sorted 最新: the newest videos first, not Douyin's order (#227)
+	followFilter   string             // 关注 filter: "" (全部), "live" (直播中), "video" (视频)
 	searchVideos   bool               // 抖音 searches 视频 only, not 综合 (#358)
 	blurAction     string             // 切走窗口时, one of blurActions (#220)
 	biliRight      [2]biliRightAction // a right click and a right double click on MyBili's picture (#361)
@@ -481,6 +490,8 @@ type app struct {
 	volumeOpen     bool
 	chaptersOpen   bool
 	chaptersReveal bool
+	scaleOpen      bool
+	dyScale        dyScaleMode
 	volumeRect     ui.Rect      // the volume slider's box as laid out last, so the speaker and it hover as one
 	volumeHeld     bool         // the volume slider pressed: it stays open while the drag strays
 	pip            *mygo.Window // 小窗, which shows the current video over other windows
@@ -538,6 +549,9 @@ type app struct {
 	// 播放时隐藏侧栏: while a video plays the dock waits past the window's
 	// left edge, and the page takes its room (dockAway, #331).
 	dockAwayWhilePlaying bool
+	// softwareRender opts Windows into MYGO_GPU=0 (CPU + GDI) on launch when
+	// D3D11 flip-model swapchains clash with HDR/OSD hooks (#457).
+	softwareRender bool
 
 	stageHUD stageHUD // Stage HUD (controls, caption, rail, cursor) auto-hide state (ui.go).
 
@@ -600,12 +614,13 @@ type app struct {
 	upd      updates // checking for new versions and installing them (update.go)
 
 	// sendWatched tells Douyin a video was watched; a test puts its own (watched.go).
-	sendWatched func(id, authorUID string, awemeType int) error
-	watched     []dy.Video // watched, not yet told
-	telling     []dy.Video // the batch being told, nil when none
-	watchTimer  *time.Timer
-	historyWait int    // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
-	historyFind string // what is typed in 观看历史's search field (#61)
+	sendWatched   func(id, authorUID string, awemeType int) error
+	watched       []dy.Video // watched, not yet told
+	telling       []dy.Video // the batch being told, nil when none
+	watchTimer    *time.Timer
+	historyWait   int    // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
+	historyFind   string // what is typed in 观看历史's search field (#61)
+	historyFilter string // 观看历史 filter: "" (全部), "live" (直播), "video" (视频)
 
 	settingsOpen             bool            // the settings dialog (settings.go)
 	settingsPage             settingsPage    // the page of it shown
@@ -677,6 +692,7 @@ type app struct {
 	plugins             map[string]*pluginApp
 	pluginLogos         map[string]cachedPluginLogo
 	pluginMarketURLs    []string
+	pluginAutoUpdate    bool
 	pluginMarketItems   []plugin.MarketItem
 	pluginMarketSeeded  bool
 	pluginMarketLoading bool
@@ -782,16 +798,18 @@ type app struct {
 	acctBusy bool    // the client's login is being read or changed
 	acctGen  int     // counts the accounts used: what one before asked for lands nowhere
 
-	feedSeen map[string][]string // per account session, the IDs 推荐 showed (feed_seen.go); nil until read
+	feedSeen   map[string][]string        // per account session, the IDs 推荐 showed (feed_seen.go); nil until read
+	noticeSeen map[string]noticeSeenEntry // per account sec_uid, last viewed notice watermark (notice_seen.go); nil until read
 }
 
 // notes is the notifications, loaded a page at a time.
 type notes struct {
-	items    []dy.Notice
-	next     dy.Pager[dy.Notice]
-	fetching bool
-	done     bool
-	msg      string
+	items     []dy.Notice
+	next      dy.Pager[dy.Notice]
+	firstPage bool
+	fetching  bool
+	done      bool
+	msg       string
 }
 
 // dms is the inbox, and the chat open in it, -1 for the list. works are
@@ -864,7 +882,13 @@ func (a *app) openDMs() {
 // openNotes shows the notifications, in the place of the comments.
 func (a *app) openNotes() {
 	a.sheet, a.dms, a.unread = nil, nil, 0
-	a.notes = &notes{next: a.c.Notices()}
+	a.notesOpened = true
+	a.markNoticesSeen(a.currentAccountID(), a.rawUnread, nil)
+	if a.c == nil {
+		a.notes = &notes{done: true}
+		return
+	}
+	a.notes = &notes{next: a.c.NoticesRead(), firstPage: true}
 	a.moreNotes()
 }
 
@@ -874,16 +898,35 @@ func (a *app) moreNotes() {
 		return
 	}
 	n.fetching = true
+	firstPage := n.firstPage
+	gen := a.acctGen
 	go func() {
 		ns, err := n.next()
+		var postUnread int
+		var postUnreadOK bool
+		if err == nil && firstPage && a.c != nil {
+			if u, uerr := a.c.Unread(); uerr == nil {
+				postUnread, postUnreadOK = u, true
+			}
+		}
 		a.post(func() {
 			n.fetching = false
 			if err != nil {
 				n.msg = err.Error()
 				return
 			}
+			n.firstPage = false
 			n.msg, n.done = "", len(ns) == 0
 			n.items = append(n.items, ns...)
+			if firstPage && a.acctGen == gen {
+				baseline := a.rawUnread
+				if postUnreadOK {
+					baseline = postUnread
+					a.rawUnread = postUnread
+					a.notesReadSynced = true
+				}
+				a.markNoticesSeen(a.currentAccountID(), baseline, ns)
+			}
 		})
 	}()
 }
@@ -950,7 +993,7 @@ func (a *app) findInHistory(query string) {
 	if h == nil || h.restart == nil || len(words) == 0 {
 		return
 	}
-	q := &page{title: "观看历史里的「" + strings.Join(strings.Fields(query), " ") + "」", grid: true, covers: h.covers}
+	q := &page{title: "观看历史里的「" + strings.Join(strings.Fields(query), " ") + "」", grid: true, allowLive: true, covers: h.covers}
 	q.next = historyMatches(h.restart(), words, func(n int) {
 		a.post(func() {
 			if q.fetching {
@@ -1833,14 +1876,20 @@ func (a *app) showMain() {
 	}
 }
 
+// mainWindowOpacity returns the opacity applied to the main window (1 - seeThrough),
+// regardless of whether always-on-top is enabled (#485).
+func (a *app) mainWindowOpacity() float64 {
+	return 1 - a.seeThrough
+}
+
 // syncAlwaysOnTop applies the main window's always-on-top state without
-// changing workspace visibility (stays on the current macOS Space).
-// A pinned window is as see-through as the user set, an unpinned one opaque.
+// changing workspace visibility (stays on the current macOS Space), and keeps
+// window opacity synced regardless of whether the window is pinned (#485).
 func (a *app) syncAlwaysOnTop() {
 	if a.win != nil {
 		a.win.SetAlwaysOnTop(a.alwaysOnTop)
 		if !a.stealth.hides(a.win) { // 隐身模式 gives it back as it shows
-			a.win.SetOpacity(1 - onOff(a.alwaysOnTop, a.seeThrough, 0))
+			a.win.SetOpacity(a.mainWindowOpacity())
 		}
 	}
 	if a.pip != nil && !a.stealth.hides(a.pip) {
@@ -1860,21 +1909,17 @@ func seeThroughLabel(v float64) string {
 	return fmt.Sprintf("透明度 %d%%", int(math.Round(v*100)))
 }
 
-// setSeeThrough makes the windows on top v see-through, in tenths, for
-// watching over other work (#15), as the keys, the pin button's menu and
-// the settings' slider do.
+// setSeeThrough makes the windows v see-through, in tenths, for watching over
+// other work (#15, #485), as the keys, the pin button's menu and the settings'
+// slider do.
 func (a *app) setSeeThrough(v float64) {
 	a.seeThrough = min(maxSeeThrough, max(0, math.Round(v*10)/10))
 	a.syncAlwaysOnTop()
 }
 
-// pickSeeThrough sets it from the keys or the pin button's menu, and out of
-// 小窗 pins the main window if it is to be see-through, as one under the
-// others has no use for it.
+// pickSeeThrough sets opacity from the keyboard shortcuts without forcing
+// always-on-top (#485).
 func (a *app) pickSeeThrough(v float64) {
-	if a.pip == nil && v > 0.05 {
-		a.alwaysOnTop = true
-	}
 	a.setSeeThrough(v)
 	a.toast = seeThroughLabel(a.seeThrough)
 }
@@ -2751,8 +2796,8 @@ func (a *app) escape() {
 		a.pluginEscape()
 		return
 	}
-	if a.dmSettingsOpen || a.subtitleOpen || a.qualityOpen || a.speedOpen || a.volumeOpen || a.chaptersOpen || a.moreOpen || a.shareOpen {
-		a.dmSettingsOpen, a.subtitleOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen, a.moreOpen, a.shareOpen = false, false, false, false, false, false, false, false
+	if a.dmSettingsOpen || a.subtitleOpen || a.qualityOpen || a.speedOpen || a.volumeOpen || a.chaptersOpen || a.scaleOpen || a.moreOpen || a.shareOpen {
+		a.dmSettingsOpen, a.subtitleOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen, a.scaleOpen, a.moreOpen, a.shareOpen = false, false, false, false, false, false, false, false, false
 		return
 	}
 	if chat := a.liveChat; chat != nil && chat.gifts.open {
@@ -2820,7 +2865,7 @@ func (p *page) isLiveOnly() bool {
 
 // skipsLive reports whether live rooms should be filtered out of p.
 func (a *app) skipsLive(p *page) bool {
-	return a.skipLive && p != nil && !p.isLiveOnly()
+	return a.skipLive && p != nil && !p.isLiveOnly() && !p.allowLive
 }
 
 // skipsAds reports whether Douyin's ads should be filtered out of p: 推荐's
@@ -3209,6 +3254,7 @@ func (a *app) open(p *page) {
 	a.pages = append(a.pages, p)
 	a.sheet = nil
 	a.chaptersOpen = false
+	a.scaleOpen = false
 	a.paused = false
 	a.fill()
 }
@@ -3218,14 +3264,31 @@ func (a *app) open(p *page) {
 const followHold = 12
 
 // followPage is 关注, its videos from feed: in Douyin's order, or the newest
-// first while it is sorted 最新 (#227).
+// first while it is sorted 最新 (#227), and filterable by 全部 / 直播中 / 视频.
 func (a *app) followPage(feed func() dy.Pager[dy.Video]) *page {
 	p := &page{title: "关注", grid: true}
 	p.restart = func() dy.Pager[dy.Video] {
-		if a.followLatest {
-			return dy.NewestFirst(feed(), followHold)
+		switch a.followFilter {
+		case dyFilterLive:
+			p.liveOnly = true
+			p.covers = liveCovers
+			return a.followLivePager()
+		case dyFilterVideo:
+			p.liveOnly = false
+			p.covers = 0
+			base := feed()
+			if a.followLatest {
+				base = dy.NewestFirst(base, followHold)
+			}
+			return filterNonLivePager(base)
+		default:
+			p.liveOnly = false
+			p.covers = 0
+			if a.followLatest {
+				return dy.NewestFirst(feed(), followHold)
+			}
+			return feed()
 		}
-		return feed()
 	}
 	p.next = p.restart()
 	return p
@@ -3243,10 +3306,18 @@ func (a *app) setFollowLatest(on bool) {
 }
 
 // searchPage is what Douyin finds for q: 综合, as Douyin's own search page
-// opens, or 视频 only while the select atop it says so (#358).
+// opens, or 视频 / 直播 while the select atop it says so (#358, #467).
 func (a *app) searchPage(q string) *page {
 	p := &page{title: "搜索：" + q, grid: true, query: q}
 	p.restart = func() dy.Pager[dy.Video] {
+		if p.searchTab == "live" {
+			p.liveOnly = true
+			p.covers = liveCovers
+			p.verifyPath = dy.SearchLiveVerifyPath(q)
+			return a.c.SearchLive(q)
+		}
+		p.liveOnly = false
+		p.covers = 0
 		if a.searchVideos {
 			p.verifyPath = dy.SearchVerifyPath(q)
 			return a.c.Search(q)
@@ -3369,11 +3440,18 @@ func (a *app) play(p *page, i int) {
 // shortcut: loads every account followed at once; page it on scroll if lists of thousands matter.
 func (a *app) loadAccount() {
 	gen := a.acctGen
+	seenSnap := maps.Clone(a.ensureNoticeSeen())
 	go func() {
 		me, err := a.c.Self()
 		var us []dy.User
 		later, _ := a.c.WatchLater()() // the first page, enough to mark most
-		unread, _ := a.c.Unread()
+		rawUnread, unreadErr := a.c.Unread()
+		var topNotices []dy.Notice
+		if unreadErr == nil && me.ID != "" && rawUnread > 0 {
+			if entry, ok := seenSnap[me.ID]; ok && entry.Seen && rawUnread <= entry.UnreadBaseline && (entry.LatestTime > 0 || entry.LatestID != "") {
+				topNotices, _ = a.c.Notices()()
+			}
+		}
 		if err == nil {
 			us, err = allUsers(a.c.Following(me.ID))
 		}
@@ -3396,18 +3474,39 @@ func (a *app) loadAccount() {
 					}
 					posts := list("作品", func() dy.Pager[dy.Video] { return a.c.MyPosts(me.ID) })
 					posts.authorID = me.ID
+					hist := list("观看历史", a.douyinHistoryPager)
+					hist.allowLive = true
 					a.dySnap.mine = map[string]*page{
 						"作品":   posts,
 						"喜欢":   list("喜欢", func() dy.Pager[dy.Video] { return a.c.Liked(me.ID) }),
 						"收藏":   list("收藏", a.c.Collected),
-						"观看历史": list("观看历史", a.c.History),
+						"观看历史": hist,
 						"稍后再看": list("稍后再看", a.c.WatchLater),
 					}
 					a.dySnap.mineTab = "作品"
 				}
 				return
 			}
-			a.me, a.unread = me, unread
+			a.me = me
+			if unreadErr == nil && !a.notesReadSynced {
+				a.rawUnread = rawUnread
+			}
+			if a.notesOpened {
+				a.unread = 0
+				if me.ID != "" && (a.notesReadSynced || unreadErr == nil) {
+					baseline := rawUnread
+					if a.notesReadSynced {
+						baseline = a.rawUnread
+					}
+					seenNotices := topNotices
+					if a.notes != nil && len(a.notes.items) > 0 {
+						seenNotices = a.notes.items
+					}
+					a.markNoticesSeen(me.ID, baseline, seenNotices)
+				}
+			} else if unreadErr == nil {
+				a.unread = a.applyLoadedUnread(me.ID, rawUnread, topNotices)
+			}
 			if me.ID != "" {
 				a.resumeWatched(me.ID)
 			}
@@ -3423,11 +3522,13 @@ func (a *app) loadAccount() {
 				}
 				posts := list("作品", func() dy.Pager[dy.Video] { return a.c.MyPosts(me.ID) })
 				posts.authorID = me.ID
+				hist := list("观看历史", a.douyinHistoryPager)
+				hist.allowLive = true
 				a.mine = map[string]*page{
 					"作品":   posts,
 					"喜欢":   list("喜欢", func() dy.Pager[dy.Video] { return a.c.Liked(me.ID) }),
 					"收藏":   list("收藏", a.c.Collected),
-					"观看历史": list("观看历史", a.c.History),
+					"观看历史": hist,
 					"稍后再看": list("稍后再看", a.c.WatchLater),
 				}
 				a.mineTab = "作品"
@@ -3441,6 +3542,7 @@ func (a *app) loadAccount() {
 func (a *app) back() {
 	a.mentionSeq++
 	a.chaptersOpen = false
+	a.scaleOpen = false
 	if p := a.cur(); p.grid && p.playing {
 		p.paused = a.paused
 		if p.idx < len(p.list) {
@@ -3617,6 +3719,10 @@ func (a *app) prepare(s *slot) {
 			if err == nil {
 				s.lastAt, s.resume = 0, 0
 				s.seekTarget, s.seeking = resume, resume > 0 && s.live != nil
+				if s.v.Live != nil && !s.reported && !a.isTikTok() {
+					s.reported = true
+					a.recordDouyinLiveWatch(s.v)
+				}
 			}
 			if s.live != nil && s.v.Live == nil {
 				s.live.SetSpeed(a.rate())
@@ -3654,7 +3760,7 @@ var qualityRank = map[string]int{"4K": 5, "2K": 4, "1080P": 3, "720P": 2, "540P"
 // else the best below it, as 1080P for 4K where the video has none, else
 // Douyin's pick (智能), which has no name. The bar shows its name.
 func videoQuality(v dy.Video, quality string) dy.Quality {
-	pick := dy.Quality{URL: v.PlayURL}
+	pick := dy.Quality{URL: v.PlayURL, BackupURLs: v.PlayBackupURLs}
 	if quality == "" || quality == "智能" {
 		return pick
 	}
@@ -3852,7 +3958,9 @@ func (a *app) build(ctx context.Context, v dy.Video, quality string, resume time
 		}
 		return players{}, lastErr
 	}
-	url, opts := videoQuality(v, quality).URL, a.vodOptions(v)
+	vq := videoQuality(v, quality)
+	url, opts := vq.URL, a.vodOptions(v)
+	opts.FallbackSources = vq.BackupURLs
 	// A native player shows AVPlayerLayer, TikTok's too: a stream opened
 	// with pixels for it would keep a BGRA pool it never reads.
 	var stream *media.Live
@@ -4147,6 +4255,7 @@ func (a *app) stepVideo(p *page, d int, now time.Time) {
 func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 	a.lastNav = now
 	a.chaptersOpen = false
+	a.scaleOpen = false
 	prev := a.sheet
 	if prev == nil {
 		prev = p.sheetAway
@@ -4469,7 +4578,13 @@ func (a *app) search(q string) {
 			a.hub.RecordSearch(q, a.shortVideoSource())
 		}
 		if !a.isTikTok() && len(a.pages) > 0 && a.cur().isLiveOnly() {
-			a.open(&page{title: "直播搜索：" + q, next: a.c.SearchLive(q), grid: true, liveOnly: true, covers: liveCovers, verifyPath: dy.SearchLiveVerifyPath(q)})
+			p := a.searchPage(q)
+			p.title = "直播搜索：" + q
+			p.searchTab = "live"
+			p.liveOnly = true
+			p.covers = liveCovers
+			p.next = p.restart()
+			a.open(p)
 			return
 		}
 		if a.isTikTok() && a.tt != nil {
@@ -4485,8 +4600,17 @@ func (a *app) search(q string) {
 		p := a.searchPage(q)
 		a.open(p)
 		go func() {
-			if us, err := a.c.SearchUsers(q); err == nil {
+			us, err := a.c.SearchUsers(q)
+			if err == nil {
 				a.post(func() { p.users = us })
+			}
+			// Run SearchLive sequentially after SearchUsers (only when SearchUsers
+			// did not hit verify/login) so live streamers also appear in desktop
+			// search without tripping Douyin's anti-bot fan-out limit (#459, #467).
+			if err == nil || (!errors.Is(err, dy.ErrVerify) && !errors.Is(err, dy.ErrNeedLogin)) {
+				if rooms, lerr := a.c.SearchLive(q)(); lerr == nil && len(rooms) > 0 {
+					a.post(func() { p.searchLive = rooms })
+				}
 			}
 		}()
 	}
@@ -4765,6 +4889,7 @@ func (a *app) startDouyinServices() {
 
 // Run opens the window and blocks until it closes.
 func Run() error {
+	initPortablePaths()
 	// One runs: two would share the login, and Douyin's scripts in each page
 	// renew the device's signing keys, which Douyin then holds the other's
 	// writes against, answering 用户未登录 and ending the session (2026-11-17,
@@ -4776,11 +4901,23 @@ func Run() error {
 	var cliQueue cliInbox
 	mygo.App.OnSecondInstance(func(args []string, _ string) { cliQueue.push(args) })
 	startLog(logDir()) // after the lock: a second instance would rotate the first's log
-	c, err := dy.New()
+	var (
+		c   *dy.Client
+		err error
+	)
+	if cfgRoot := portableConfigRoot(); cfgRoot != "" {
+		tr := &http.Transport{}
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+			tr = dt.Clone()
+		}
+		c, err = dy.NewAt(filepath.Join(cfgRoot, "Douyin"), tr)
+	} else {
+		c, err = dy.New()
+	}
 	if err != nil {
 		return err
 	}
-	cache, err := os.UserCacheDir()
+	cache, err := appUserCacheDir()
 	if err != nil {
 		return err
 	}
@@ -4827,12 +4964,15 @@ func Run() error {
 	a.ytWeb.a = a
 	c.SetWeb(&a.web)
 	a.loadSettings(settingsFile())
+	if applySoftwareRenderEnv(runtime.GOOS, a.softwareRender) {
+		log.Print("douyin: software UI rendering enabled (MYGO_GPU=0)")
+	}
 	a.loadDyDownloads()
 	a.loadLocalVideos()
 	a.pages = []*page{a.launchRoot()}
 	a.follow.next = a.follow.restart() // in the order the settings keep
 	a.openHubLog()
-	a.setCompanion(a.comp.on, false)
+	a.setCompanionMode(a.comp.effectiveMode(), false)
 	os.RemoveAll(a.dir) // leftovers of a crashed run
 	if os.Getenv("DY_LIVE_WRITE") != "" {
 		mygo.App.SetActivationPolicy(mygo.ActivationPolicyProhibited)
@@ -5005,6 +5145,7 @@ func Run() error {
 		a.applyLaunchCLI(os.Args[1:])
 		cliQueue.attach(a)
 		a.watchUpdates()
+		a.watchPluginUpdates()
 		if f := stallFile(); f != "" {
 			go watchMainThread(context.Background(), func(fn func()) { go mygo.RunOnMain(fn) }, f, mainStallAfter)
 		}

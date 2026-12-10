@@ -75,6 +75,7 @@ type Subscription struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	URL       string    `json:"url"`
+	UserAgent string    `json:"userAgent,omitempty"`
 	AddedAt   time.Time `json:"addedAt"`
 	UpdatedAt time.Time `json:"updatedAt,omitempty"`
 }
@@ -484,6 +485,12 @@ type Service interface {
 	FetchSubtitle(ctx context.Context, track SubtitleTrack, headers map[string]string) ([]SubtitleCue, error)
 	MediaClient() *http.Client
 	LiveMediaClient() *http.Client
+}
+
+// SubscriptionLoader extends Service with per-subscription options (such as a
+// custom User-Agent) when fetching and resolving a subscription.
+type SubscriptionLoader interface {
+	LoadSubscription(ctx context.Context, sub Subscription, depotURL string) (*LoadedConfig, error)
 }
 
 // CineService extends Service with metadata discovery (Douban/TMDB), native

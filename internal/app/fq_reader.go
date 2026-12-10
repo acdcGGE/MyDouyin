@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ const (
 	fqLineHeightStepPct    = 5
 	fqPageWidthStep        = 40
 	fqMinPageStepPx        = 120
+	fqParaBubbleGutter     = float32(64)
 )
 
 var (
@@ -39,6 +41,14 @@ var (
 
 	fqRegisteredFontsMu sync.Mutex
 	fqRegisteredFonts   = map[string]bool{}
+
+	fqPercentLabels = func() [101]string {
+		var out [101]string
+		for i := range out {
+			out[i] = fmt.Sprintf("%d%%", i)
+		}
+		return out
+	}()
 )
 
 // fqReaderThemeMeta defines the 5 paper theme swatches shown inside the reader's
@@ -240,14 +250,26 @@ type fqReaderState struct {
 	preparedItemID   string
 	preparedParaLen  int
 	trimmedParas     []string
+	indentedParas    []string
+	scrollKey        string
 	chapterWordCount int
+	chapterWordLabel string
+
+	// Cached chrome labels (avoid per-frame fmt.Sprintf allocations during scroll)
+	cachedOrder      int
+	cachedTotalChaps int
+	cachedOrderLabel string
+	cachedPageCur    int
+	cachedPageTotal  int
+	cachedPageLabel  string
 
 	// Scroll & paged layout state
-	scroll       ui.ScrollState
-	prevScrollY  float32
-	paraY        []float32
-	paraMeasured bool
-	layoutDone   bool
+	scroll         ui.ScrollState
+	prevScrollY    float32
+	paraY          []float32
+	paraMeasured   bool
+	paraYMonotonic bool
+	layoutDone     bool
 	viewportH    float32
 	pageIdx      int
 	totalPages   int
@@ -397,12 +419,16 @@ func (a *app) fqOpenChapterAt(sourceID, bookID, itemID string, order, targetPara
 	rd.preparedItemID = ""
 	rd.preparedParaLen = 0
 	rd.trimmedParas = rd.trimmedParas[:0]
+	rd.indentedParas = rd.indentedParas[:0]
+	rd.scrollKey = ""
 	rd.chapterWordCount = 0
+	rd.chapterWordLabel = ""
 
 	rd.scroll = ui.ScrollState{}
 	rd.prevScrollY = 0
 	rd.paraY = rd.paraY[:0]
 	rd.paraMeasured = false
+	rd.paraYMonotonic = false
 	rd.layoutDone = false
 	rd.pageIdx = 0
 	rd.totalPages = 1
@@ -700,7 +726,10 @@ func (rd *fqReaderState) prepareChapter(ch *fq.ChapterContent) {
 		rd.preparedItemID = ""
 		rd.preparedParaLen = 0
 		rd.trimmedParas = rd.trimmedParas[:0]
+		rd.indentedParas = rd.indentedParas[:0]
+		rd.scrollKey = ""
 		rd.chapterWordCount = 0
+		rd.chapterWordLabel = ""
 		return
 	}
 	n := len(ch.Paragraphs)
@@ -709,10 +738,20 @@ func (rd *fqReaderState) prepareChapter(ch *fq.ChapterContent) {
 	} else {
 		rd.trimmedParas = rd.trimmedParas[:n]
 	}
+	if cap(rd.indentedParas) < n {
+		rd.indentedParas = make([]string, n)
+	} else {
+		rd.indentedParas = rd.indentedParas[:n]
+	}
 	words := 0
 	for i, raw := range ch.Paragraphs {
 		t := strings.TrimSpace(raw)
 		rd.trimmedParas[i] = t
+		if t != "" && fqNeedsIndent(t) {
+			rd.indentedParas[i] = "\u3000\u3000" + t
+		} else {
+			rd.indentedParas[i] = t
+		}
 		for _, r := range t {
 			if !unicode.IsSpace(r) {
 				words++
@@ -728,9 +767,43 @@ func (rd *fqReaderState) prepareChapter(ch *fq.ChapterContent) {
 		rd.paraY[i] = -1
 	}
 	rd.paraMeasured = false
+	rd.paraYMonotonic = false
+	rd.scrollKey = "fq-reader-scroll:" + ch.ItemID
 	rd.chapterWordCount = words
+	if words > 0 {
+		rd.chapterWordLabel = fmt.Sprintf("%d 字", words)
+	} else {
+		rd.chapterWordLabel = ""
+	}
 	rd.preparedItemID = ch.ItemID
 	rd.preparedParaLen = n
+}
+
+func (rd *fqReaderState) chapterOrderLabel(order, total int) string {
+	if order <= 0 {
+		return ""
+	}
+	if rd.cachedOrder == order && rd.cachedTotalChaps == total && rd.cachedOrderLabel != "" {
+		return rd.cachedOrderLabel
+	}
+	rd.cachedOrder = order
+	rd.cachedTotalChaps = total
+	if total > 0 {
+		rd.cachedOrderLabel = fmt.Sprintf("第 %d / %d 章", order, total)
+	} else {
+		rd.cachedOrderLabel = fmt.Sprintf("第 %d 章", order)
+	}
+	return rd.cachedOrderLabel
+}
+
+func (rd *fqReaderState) pageProgressLabel(cur, total int) string {
+	if rd.cachedPageCur == cur && rd.cachedPageTotal == total && rd.cachedPageLabel != "" {
+		return rd.cachedPageLabel
+	}
+	rd.cachedPageCur = cur
+	rd.cachedPageTotal = total
+	rd.cachedPageLabel = fmt.Sprintf("第 %d / %d 页", cur, total)
+	return rd.cachedPageLabel
 }
 
 func (a *app) fqReaderEnsureTOC(refresh bool) {
@@ -1037,19 +1110,26 @@ func (rd *fqReaderState) currentParagraphIndex() int {
 	n := len(rd.chapter.Paragraphs)
 	if rd.paraMeasured && len(rd.paraY) == n {
 		probe := rd.scroll.Y + 24
-		best := -1
-		for i, y := range rd.paraY {
-			if y < 0 {
-				continue
+		if rd.paraYMonotonic {
+			idx := sort.Search(n, func(i int) bool { return rd.paraY[i] > probe }) - 1
+			if idx >= 0 {
+				return idx
 			}
-			if y <= probe {
-				best = i
-			} else if best >= 0 {
-				break
+		} else {
+			best := -1
+			for i, y := range rd.paraY {
+				if y < 0 {
+					continue
+				}
+				if y <= probe {
+					best = i
+				} else if best >= 0 {
+					break
+				}
 			}
-		}
-		if best >= 0 {
-			return best
+			if best >= 0 {
+				return best
+			}
 		}
 	}
 	if rd.scroll.MaxY <= 0.5 {
@@ -1407,7 +1487,7 @@ func (a *app) fqReaderOpenTOC() {
 		rd.typoOpen = false
 		rd.bookmarksOpen = false
 		rd.autoRead.panelOpen = false
-		if rd.lastWinW > 0 && rd.lastWinW < fqCommentsDockedMinW {
+		if a.fqCommentsLayoutValue() == fqCommentsLayoutModal || (rd.lastWinW > 0 && rd.lastWinW < fqCommentsDockedMinW) {
 			rd.comments.open = false
 		}
 		if toc := fqReaderActiveTOC(f, rd); toc == nil || len(toc.chapters) == 0 {
@@ -1471,7 +1551,7 @@ func (a *app) fqReaderOpenTypo() {
 		rd.tocOpen = false
 		rd.bookmarksOpen = false
 		rd.autoRead.panelOpen = false
-		if rd.lastWinW > 0 && rd.lastWinW < fqCommentsDockedMinW {
+		if a.fqCommentsLayoutValue() == fqCommentsLayoutModal || (rd.lastWinW > 0 && rd.lastWinW < fqCommentsDockedMinW) {
 			rd.comments.open = false
 		}
 	}
@@ -1487,6 +1567,9 @@ func (a *app) fqReaderOpenSearch() {
 	rd.searchFocusPending = true
 	rd.typoOpen = false
 	rd.autoRead.panelOpen = false
+	if a.fqCommentsLayoutValue() == fqCommentsLayoutModal {
+		rd.comments.open = false
+	}
 }
 
 func fqNeedsIndent(trimmed string) bool {
@@ -1554,8 +1637,9 @@ func (a *app) fqReaderView(c *ui.Context) {
 	lineH := a.fqLineHeightFloat()
 	pageMode := a.fqPageModeValue()
 	paged := pageMode == "paged"
+	commentsModal := a.fqCommentsLayoutValue() == fqCommentsLayoutModal
 	drawerW, commentsDocked := fqReaderDrawerWidth(winW)
-	if !rd.comments.open {
+	if !rd.comments.open || commentsModal {
 		commentsDocked = false
 	}
 	bodyW := winW
@@ -1695,12 +1779,9 @@ func (a *app) fqReaderView(c *ui.Context) {
 		if !inputActive && !rd.bookmarksOpen {
 			bindFQ(actFQTOC, true, func() { a.fqReaderOpenTOC() })
 		}
-		if !inputActive && !a.fqShortcutBound(keyCombo{0, ui.KeyC}) {
-			c.OnWindowShortcut(0, ui.KeyC, func() {
-				if !c.ShortcutRepeated() {
-					a.fqReaderToggleComments()
-				}
-			})
+		if !inputActive {
+			bindFQ(actFQComments, true, func() { a.fqReaderToggleComments() })
+			bindFQ(actFQParaBubbles, true, func() { a.fqReaderToggleParaBubbles(true) })
 		}
 		drawerBlocking := rd.tocOpen || rd.bookmarksOpen || (rd.comments.open && !commentsDocked)
 		if !inputActive && !drawerBlocking && rd.chapter != nil {
@@ -1852,7 +1933,11 @@ func (a *app) fqReaderView(c *ui.Context) {
 			a.fqReaderBookmarksDrawer(c, f, rd, rp, winW)
 		}
 		if rd.comments.open && !commentsDocked {
-			a.fqReaderCommentsOverlay(c, f, rd, rp, winW)
+			if commentsModal {
+				a.fqReaderCommentsModal(c, f, rd, rp, winW, winH)
+			} else {
+				a.fqReaderCommentsOverlay(c, f, rd, rp, winW)
+			}
 		}
 		if rd.typoOpen {
 			a.fqReaderTypoPopover(c, rd, rp, rightInset)
@@ -1943,9 +2028,23 @@ func fqShouldAutoAdvanceScroll(ev ui.InputEvent, rd *fqReaderState, nextID strin
 func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqReaderPalette, nb fqNeighborInfo, sidePad, fontSize, lineH float32, paged bool) {
 	ch := rd.chapter
 	prevScrollY := rd.prevScrollY
+	a.fqSyncParaBubbles(f)
+	bubblesAllowed := !f.paraBubblesOff && fqNormSource(rd.sourceID) == fq.BuiltinSourceID && !ch.FontUnmapped
+	// Reserve a fixed right gutter for paragraph comment bubbles from frame 0
+	// whenever bubbles are enabled, so async ChapterCommentSummary arrival
+	// never mutates paragraph text strings or wrap widths (#480).
+	bubbleGutter := float32(0)
+	if bubblesAllowed {
+		bubbleGutter = fqParaBubbleGutter
+	}
+	extraRight := min(bubbleGutter, max(float32(0), sidePad-20))
 
-	sc := ui.Scroll(c.Key("fq-reader-scroll:"+ch.ItemID)).Fill().TrackScroll(&rd.scroll).
-		AlignItems(ui.Stretch).Padding(0, sidePad, 0, sidePad)
+	scrollKey := rd.scrollKey
+	if scrollKey == "" {
+		scrollKey = "fq-reader-scroll:" + ch.ItemID
+	}
+	sc := ui.Scroll(c.Key(scrollKey)).Fill().TrackScroll(&rd.scroll).
+		AlignItems(ui.Stretch).Padding(0, sidePad-extraRight, 0, sidePad)
 	if paged {
 		sc.Scrollbars(false)
 	} else {
@@ -1976,20 +2075,18 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 	customFont := rd.fontFamily
 	selectable := !ch.FontUnmapped && !rd.autoRead.active
 	indentOn := !rd.noIndent
-	bubblesAllowed := !f.paraBubblesOff && fqNormSource(rd.sourceID) == fq.BuiltinSourceID && !ch.FontUnmapped
 	paraGap := fontSize * 0.72
+	bubbleBottom := max(float32(1), paraGap-2)
+	bubbleMinY := rd.scroll.Y - rd.viewportH
+	bubbleMaxY := rd.scroll.Y + 2*rd.viewportH
 	measuredAny := false
+	monotonic := len(rd.trimmedParas) > 0
+	var lastY float32 = -1
 
 	sc.Children(func() {
 		// Editorial chapter header
-		ui.Column(c.Key("fq-rd-hdr")).Padding(36, 0, 24, 0).Gap(10).Children(func() {
-			if rd.order > 0 {
-				var eyebrow string
-				if nb.totalChapters > 0 {
-					eyebrow = fmt.Sprintf("第 %d / %d 章", rd.order, nb.totalChapters)
-				} else {
-					eyebrow = fmt.Sprintf("第 %d 章", rd.order)
-				}
+		ui.Column(c.Key("fq-rd-hdr")).Padding(36, extraRight, 24, 0).Gap(10).Children(func() {
+			if eyebrow := rd.chapterOrderLabel(rd.order, nb.totalChapters); eyebrow != "" {
 				ui.Text(c, tl(eyebrow)).FontSize(11.5).FontWeight(600).TextColor(rp.accent).SingleLine()
 			}
 			if strings.TrimSpace(ch.Title) != "" {
@@ -1998,7 +2095,7 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 					t.Selectable().SelectionColor(selColor)
 				}
 			}
-			if ch.BookName != "" || ch.Author != "" || rd.chapterWordCount > 0 {
+			if ch.BookName != "" || ch.Author != "" || rd.chapterWordLabel != "" {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 					hasPrev := false
 					if ch.BookName != "" {
@@ -2012,11 +2109,11 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 						rawText(c, ch.Author).FontSize(12).TextColor(rp.muted).SingleLine()
 						hasPrev = true
 					}
-					if rd.chapterWordCount > 0 {
+					if rd.chapterWordLabel != "" {
 						if hasPrev {
 							ui.Text(c, "·").FontSize(11).TextColor(rp.faint).SingleLine()
 						}
-						ui.Text(c, tl(fmt.Sprintf("%d 字", rd.chapterWordCount))).FontSize(12).TextColor(rp.faint).SingleLine()
+						ui.Text(c, tl(rd.chapterWordLabel)).FontSize(12).TextColor(rp.faint).SingleLine()
 					}
 				})
 			}
@@ -2025,17 +2122,28 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 
 		// Dynamic unmapped font fallback inline notice
 		if ch.FontUnmapped {
-			a.fqReaderFontBanner(c, f, rd, rp, ch)
+			ui.Box(c).Padding(0, extraRight, 0, 0).Children(func() {
+				a.fqReaderFontBanner(c, f, rd, rp, ch)
+			})
 		}
 
 		// Chapter paragraphs
 		for i, p := range rd.trimmedParas {
-			row := ui.Box(c.Key(i)).Padding(0, 0, paraGap, 0)
+			row := ui.Box(c.Key(i)).Padding(0, bubbleGutter, paraGap, 0)
 			if hasScrollTop {
 				if pb := row.Bounds(); pb.H > 0 {
-					rd.paraY[i] = pb.Y - prevScrollTop + prevScrollY
+					y := pb.Y - prevScrollTop + prevScrollY
+					rd.paraY[i] = y
 					measuredAny = true
+					if y < lastY {
+						monotonic = false
+					}
+					lastY = y
+				} else {
+					monotonic = false
 				}
+			} else {
+				monotonic = false
 			}
 			if p == "" {
 				row.Height(fontSize * 0.5)
@@ -2048,24 +2156,23 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 			hasParaBubble := false
 			if bubblesAllowed {
 				paraMeta, hasParaBubble = rd.paragraphCommentMeta(i)
-			}
-			trailingReserve := ""
-			if hasParaBubble {
-				trailingReserve = "\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0"
+				if hasParaBubble && rd.paraMeasured && !isCommentPara && i < len(rd.paraY) && rd.paraY[i] >= 0 {
+					y := rd.paraY[i]
+					if y < bubbleMinY || y > bubbleMaxY {
+						hasParaBubble = false
+					}
+				}
 			}
 			renderPara := func() {
 				if paraMarked && !isTTSPara {
 					ui.Box(c).Absolute().Left(-12).Top(fontSize * 0.28).Width(3).Height(fontSize * 1.05).
 						Radius(1.5).Background(rp.accent.Alpha(0.75))
 				}
-				indented := indentOn && fqNeedsIndent(p)
 				if highlightActive {
 					mr := rd.paraMatchRange[i]
 					if mr.hi > mr.lo {
+						indented := indentOn && fqNeedsIndent(p)
 						spans := fqBuildHighlightSpans(p, rd.matches[mr.lo:mr.hi], mr.lo, rd.matchIdx, indented, rp)
-						if trailingReserve != "" {
-							spans = append(spans, ui.Span{Text: trailingReserve})
-						}
 						el := rawRichText(c, spans...).FontSize(fontSize).LineHeight(lineH).TextColor(rp.text).Label(rawStr(p))
 						if customFont != "" {
 							el.Font(customFont)
@@ -2077,11 +2184,8 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 					}
 				}
 				shown := p
-				if indented {
-					shown = "\u3000\u3000" + p
-				}
-				if trailingReserve != "" {
-					shown += trailingReserve
+				if indentOn && i < len(rd.indentedParas) {
+					shown = rd.indentedParas[i]
 				}
 				el := rawText(c, shown).FontSize(fontSize).LineHeight(lineH).TextColor(rp.text)
 				if customFont != "" {
@@ -2092,42 +2196,45 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 				}
 			}
 			row.Children(func() {
-				if isTTSPara {
+				switch {
+				case isTTSPara:
 					ui.Box(c.Key("fq-tts-active-para")).Padding(6, 10, 6, 12).Radius(6).
 						Background(rp.accent.Alpha(onOff[float32](rp.dark, 0.16, 0.10))).Children(func() {
 						ui.Box(c).Absolute().Left(0).Top(5).Bottom(5).Width(3).Radius(1.5).Background(rp.accent)
 						renderPara()
-						if hasParaBubble {
-							a.fqReaderParaBubble(c, rd, rp, i, paraMeta, 6)
-						}
 					})
-					return
-				}
-				if isCommentPara {
+					if hasParaBubble {
+						a.fqReaderParaBubble(c, rd, rp, i, paraMeta, paraGap+6)
+					}
+				case isCommentPara:
 					ui.Box(c.Key("fq-cm-active-para")).Padding(4, 8, 4, 10).Radius(6).
 						Background(rp.accent.Alpha(onOff[float32](rp.dark, 0.11, 0.065))).Children(func() {
 						ui.Box(c).Absolute().Left(0).Top(4).Bottom(4).Width(2.5).Radius(1.25).Background(rp.accent.Alpha(0.75))
 						renderPara()
-						if hasParaBubble {
-							a.fqReaderParaBubble(c, rd, rp, i, paraMeta, 4)
-						}
 					})
-					return
-				}
-				renderPara()
-				if hasParaBubble {
-					a.fqReaderParaBubble(c, rd, rp, i, paraMeta, 1)
+					if hasParaBubble {
+						a.fqReaderParaBubble(c, rd, rp, i, paraMeta, paraGap+4)
+					}
+				default:
+					renderPara()
+					if hasParaBubble {
+						a.fqReaderParaBubble(c, rd, rp, i, paraMeta, bubbleBottom)
+					}
 				}
 			})
 		}
 
 		// Friendly locked-chapter card (never triggers toast error)
 		if ch.Locked {
-			a.fqReaderLockedCard(c, rd, rp, ch)
+			ui.Box(c).Padding(0, extraRight, 0, 0).Children(func() {
+				a.fqReaderLockedCard(c, rd, rp, ch)
+			})
 		}
 
 		// Editorial end-of-chapter card
-		a.fqReaderEndCard(c, rd, rp, nb, ch)
+		ui.Box(c).Padding(0, extraRight, 0, 0).Children(func() {
+			a.fqReaderEndCard(c, rd, rp, nb, ch)
+		})
 		if ttsBarOpen {
 			ui.Box(c).Height(fqTTSBarBottomMargin)
 		}
@@ -2135,6 +2242,7 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 
 	if measuredAny {
 		rd.paraMeasured = true
+		rd.paraYMonotonic = monotonic
 	}
 	rd.prevScrollY = rd.scroll.Y
 	rd.layoutDone = true
@@ -2367,14 +2475,11 @@ func (a *app) fqReaderPageEdgeZones(c *ui.Context, rd *fqReaderState, rp fqReade
 
 func (a *app) fqReaderStatusStrip(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqReaderPalette, nb fqNeighborInfo, paged bool, leftInset float32) {
 	ratio := rd.currentScrollRatio()
-	var leftProgress string
-	pct := int(math.Round(ratio * 100))
+	leftProgress := rd.chapterOrderLabel(rd.order, nb.totalChapters)
+	pct := max(0, min(100, int(math.Round(ratio*100))))
 	if nb.totalChapters > 0 && rd.order > 0 {
 		bookRatio := (float64(rd.order-1) + ratio) / float64(nb.totalChapters)
 		pct = max(0, min(100, int(math.Round(bookRatio*100))))
-		leftProgress = fmt.Sprintf("第 %d / %d 章", rd.order, nb.totalChapters)
-	} else if rd.order > 0 {
-		leftProgress = fmt.Sprintf("第 %d 章", rd.order)
 	}
 
 	ui.Row(c.Key("fq-reader-status")).Height(fqStatusBarHeight).Padding(0, 18, 0, max(18, leftInset*0.25)).
@@ -2385,7 +2490,7 @@ func (a *app) fqReaderStatusStrip(c *ui.Context, f *fqApp, rd *fqReaderState, rp
 				ui.Text(c, tl(leftProgress)).FontSize(11).TextColor(rp.muted).SingleLine()
 				ui.Text(c, "·").FontSize(10).TextColor(rp.faint).SingleLine()
 			}
-			ui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(11).TextColor(rp.faint).SingleLine()
+			rawText(c, fqPercentLabels[pct]).FontSize(11).TextColor(rp.faint).SingleLine()
 		})
 
 		// Center: page indicator in paged mode
@@ -2394,9 +2499,9 @@ func (a *app) fqReaderStatusStrip(c *ui.Context, f *fqApp, rd *fqReaderState, rp
 				if paged {
 					total := max(1, rd.totalPages)
 					cur := max(1, min(total, rd.pageIdx+1))
-					ui.Text(c, tl(fmt.Sprintf("第 %d / %d 页", cur, total))).FontSize(11).FontWeight(500).TextColor(rp.muted).SingleLine()
-				} else if rd.chapterWordCount > 0 {
-					ui.Text(c, tl(fmt.Sprintf("%d 字", rd.chapterWordCount))).FontSize(11).TextColor(rp.faint).SingleLine()
+					ui.Text(c, tl(rd.pageProgressLabel(cur, total))).FontSize(11).FontWeight(500).TextColor(rp.muted).SingleLine()
+				} else if rd.chapterWordLabel != "" {
+					ui.Text(c, tl(rd.chapterWordLabel)).FontSize(11).TextColor(rp.faint).SingleLine()
 				}
 			}
 		})
@@ -2452,9 +2557,8 @@ func (a *app) fqReaderTypoPopover(c *ui.Context, rd *fqReaderState, rp fqReaderP
 				a.fqLineHeightPct = fqDefaultLineHeightPct
 				a.fqPageWidth = fqDefaultPageWidth
 				rd.noIndent = false
-				if a.fq != nil {
-					a.fq.paraBubblesOff = false
-				}
+				a.fqSetParaBubblesOff(false)
+				a.fqSetCommentsLayout(fqDefaultCommentsLayout)
 			}
 		})
 
@@ -2504,6 +2608,7 @@ func (a *app) fqReaderTypoPopover(c *ui.Context, rd *fqReaderState, rp fqReaderP
 		})
 
 		a.fqReaderParaBubbleToggleRow(c, a.fq, rp)
+		a.fqReaderCommentsLayoutRow(c, rp)
 
 		ui.Box(c).Height(1).Background(rp.hairline)
 
@@ -3243,6 +3348,10 @@ func (a *app) fqReaderEscape() bool {
 		return false
 	}
 	rd := &a.fq.reader
+	if rd.comments.open && a.fqCommentsLayoutValue() == fqCommentsLayoutModal {
+		a.fqReaderCloseComments()
+		return true
+	}
 	switch {
 	case rd.searchOpen:
 		rd.searchOpen = false
@@ -3263,7 +3372,7 @@ func (a *app) fqReaderEscape() bool {
 		rd.tocOpen = false
 		return true
 	case rd.comments.open:
-		rd.comments.open = false
+		a.fqReaderCloseComments()
 		return true
 	default:
 		return false

@@ -716,3 +716,93 @@ func TestFanqieMallCategoryLoadsDefaultAndPreservesTabs(t *testing.T) {
 		t.Fatalf("unexpected male tab state: catID=%q filters=%v tabs=%v", a.fq.mallCat.catID, a.fq.mallCat.filters, a.fq.mallCat.tabs)
 	}
 }
+
+func TestFQDesktopBookScoresRenderedAcrossViews(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	a, tt := newFQTestApp(t, nil)
+	a.switchMode(modeFanqie)
+	f := a.ensureFQ()
+
+	// 1. Shelf card renders normalized golden star score and ignores invalid/heat scores.
+	if _, err := f.svc.AddToShelf(fq.ShelfItem{
+		BookID:   "7143038691944959011",
+		SourceID: fq.BuiltinSourceID,
+		Title:    "十日终焉",
+		Author:   "杀虫队队员",
+		Score:    "9.9",
+	}); err != nil {
+		t.Fatalf("AddToShelf scored: %v", err)
+	}
+	if _, err := f.svc.AddToShelf(fq.ShelfItem{
+		BookID:   "7143038691944959012",
+		SourceID: fq.BuiltinSourceID,
+		Title:    "无分书",
+		Author:   "新人",
+		Score:    "2550万热度",
+	}); err != nil {
+		t.Fatalf("AddToShelf unscored: %v", err)
+	}
+	f.reloadLocal()
+	a.fqSelectRoot(fqRootShelf)
+	tt.Frame()
+	if !tt.HasText("★ 9.9") {
+		t.Fatalf("shelf card missing star score badge; texts=%q", tt.Texts())
+	}
+	if tt.HasText("2550万热度") {
+		t.Fatalf("shelf card leaked heat string into score; texts=%q", tt.Texts())
+	}
+
+	// 2. Bookmall cover grid renders ★ 9.6 on poster card.
+	a.fqSelectRoot(fqRootMall)
+	f.mallTab = fqMallRecommend
+	f.mallRec.loaded = true
+	f.mallRec.loading = false
+	f.mallRec.items = []fq.BookSummary{{
+		BookID:   "7617740782291651646",
+		SourceID: fq.BuiltinSourceID,
+		Title:    "请活到天明时分",
+		Author:   "作者A",
+		Score:    "9.6",
+	}}
+	tt.Frame()
+	if !tt.HasText("★ 9.6") {
+		t.Fatalf("poster card missing ★ 9.6; texts=%q", tt.Texts())
+	}
+
+	// 3. Ranks wide card renders ★ 9.5 分 badge.
+	a.fqSelectRoot(fqRootRank)
+	f.rank.loaded = true
+	f.rank.loading = false
+	f.rank.boards = []fq.RankBoard{{
+		ID:   "top",
+		Name: "总榜",
+		Items: []fq.BookSummary{{
+			BookID:   "7665193065501445145",
+			SourceID: fq.BuiltinSourceID,
+			Title:    "神通者",
+			Author:   "作者B",
+			Score:    "9.5",
+		}},
+	}}
+	f.rank.activeBoard = 0
+	tt.Frame()
+	if !tt.HasText("★ 9.5 分") {
+		t.Fatalf("rank wide card missing ★ 9.5 分; texts=%q", tt.Texts())
+	}
+
+	// 4. Book detail header displays score from loaded reviews even when detail.Score was empty.
+	d := newFQDetailState(fq.BookSummary{
+		BookID:   "7276384138653862966",
+		SourceID: fq.BuiltinSourceID,
+		Title:    "我不是戏神",
+		Author:   "三九音域",
+	})
+	d.detail = &fq.BookDetail{BookSummary: d.summary}
+	d.reviews.score = "9.8"
+	d.reviews.scoreCount = 123000
+	f.push(&fqPage{kind: fqPageDetail, title: d.summary.Title, detail: d})
+	tt.Frame()
+	if !tt.HasText("★ 9.8 分") || !tt.HasText("12.3万 人评分") {
+		t.Fatalf("detail hero missing review fallback score/count; texts=%q", tt.Texts())
+	}
+}

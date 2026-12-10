@@ -223,8 +223,16 @@ func TestDASHAccelSkipsDeadHostAndResumesDroppedChunk(t *testing.T) {
 	if got, want := noted.Load(), end-start+1; got != want {
 		t.Errorf("noted %d bytes, want %d", got, want)
 	}
-	if n := len(deadLog.list()); n != 1 {
-		t.Errorf("the 403 host was asked %d times, want once", n)
+	deadHits := len(deadLog.list())
+	if deadHits < 1 || deadHits > 2 {
+		t.Errorf("the 403 host was asked %d times on cold start, want 1..2", deadHits)
+	}
+	// Once cooled down, subsequent rips must not ask the 403 host at all.
+	if err := accel.rip(context.Background(), src, start, start+600<<10, nil, func([]byte) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if after := len(deadLog.list()); after != deadHits {
+		t.Errorf("cooled 403 host was asked again after cooldown (%d -> %d)", deadHits, after)
 	}
 	if drops.Load() == 0 {
 		t.Fatal("the dropping host was never asked")

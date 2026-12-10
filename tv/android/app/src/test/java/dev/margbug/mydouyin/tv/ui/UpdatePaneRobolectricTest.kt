@@ -10,13 +10,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -216,20 +220,76 @@ class UpdatePaneRobolectricTest {
                 vm.update is UpdateUi.Found
             }
             composeRule.waitForIdle()
-            composeRule.onAllNodes(hasScrollToIndexAction()).onLast().performScrollToIndex(8)
+            composeRule.onAllNodes(hasScrollToNodeAction()).onLast()
+                .performScrollToNode(hasText("新版本 0.3.1（当前 0.3.0）"))
             composeRule.waitForIdle()
             composeRule.onNodeWithText("新版本 0.3.1（当前 0.3.0）").assertExists()
-            composeRule.onNodeWithText("下载并安装").performClick()
+            composeRule.onNodeWithText("下载并安装").performScrollTo().performClick()
             composeRule.waitUntil(timeoutMillis = 5_000) {
                 ShadowLooper.idleMainLooper()
                 vm.update is UpdateUi.Downloading
             }
             composeRule.waitForIdle()
-            composeRule.onNodeWithText("取消下载").performClick()
+            composeRule.onNodeWithText("取消下载").performScrollTo().performClick()
             composeRule.waitForIdle()
             assertTrue(vm.update is UpdateUi.Found)
         } finally {
             Locale.setDefault(prevLocale)
         }
+    }
+
+    @Test
+    @Config(sdk = [26])
+    fun xiaomiPermissionBlockOffersDirectInstallAndNeverDeadEnds() {
+        val app = RuntimeEnvironment.getApplication()
+        org.robolectric.Shadows.shadowOf(app.packageManager).setCanRequestPackageInstalls(false)
+        val updateDir = java.io.File(app.cacheDir, "core/update/460").apply { mkdirs() }
+        val apk = java.io.File(updateDir, "mydouyin-tv-0.3.1-armeabi-v7a.apk").apply {
+            writeBytes(ByteArray(256) { 0x50 })
+        }
+        downloadPayload.set(TvDownload("ready", "mydouyin-tv-0.3.1-armeabi-v7a.apk", 256L, 256L, apk.absolutePath))
+
+        val vm = createReadyVm()
+        composeRule.setContent {
+            CompositionLocalProvider(LocalIsTv provides true) {
+                Box(Modifier.size(960.dp, 540.dp)) {
+                    AppRoot(vm)
+                }
+            }
+        }
+        composeRule.runOnIdle { vm.showPage(Page.SETTINGS) }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper()
+            vm.update is UpdateUi.Found
+        }
+        composeRule.runOnIdle { vm.downloadUpdate() }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper()
+            (vm.update as? UpdateUi.Ready)?.needsPermission == true
+        }
+        composeRule.waitForIdle()
+
+        // Scroll to the update card and confirm both permission setup and direct install are available.
+        composeRule.onAllNodes(hasScrollToNodeAction())[1]
+            .performScrollToNode(hasText("直接尝试安装"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("去允许安装").assertExists()
+        composeRule.onNodeWithText("直接尝试安装").assertExists()
+        composeRule.onNodeWithText("安装包路径：${apk.absolutePath}").assertExists()
+
+        // Clicking "去允许安装" records permissionAttempted even if MIUI TV leaves canRequestPackageInstalls false.
+        composeRule.onNodeWithText("去允许安装").performClick()
+        composeRule.waitForIdle()
+        assertTrue((vm.update as? UpdateUi.Ready)?.permissionAttempted == true)
+
+        // Clicking "直接尝试安装" (or retrying installUpdate after attempting permission setup) proceeds to ApkInstall.start
+        // instead of bouncing back to a silent permission block.
+        composeRule.onNodeWithText("直接尝试安装").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper()
+            vm.update is UpdateUi.Failed
+        }
+        // Dummy bytes fail archive parsing inside ApkInstall.start, proving installUpdate bypassed the false permission block.
+        assertTrue("expected ApkInstall.start to run, got ${vm.update}", vm.update is UpdateUi.Failed)
     }
 }

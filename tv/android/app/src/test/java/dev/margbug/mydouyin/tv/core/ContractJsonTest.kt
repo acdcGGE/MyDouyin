@@ -87,6 +87,8 @@ class ContractJsonTest {
         val req = fixture("playRequest", PlayRequest.serializer())
         assertEquals(Mode.BILI, req.source)
         val session = fixture("playSession", PlaySession.serializer())
+        assertEquals("12345", session.authorId)
+        assertTrue(session.authorAvatar.contains("source=bili"))
         assertEquals(StreamType.HLS, session.streamKind)
         assertEquals(DanmakuMode.VOD, session.danmaku.mode)
         assertTrue(session.subtitles.single().bilingual)
@@ -110,6 +112,8 @@ class ContractJsonTest {
 
         val search = fixture("searchResponse", SearchResponse.serializer())
         assertEquals(Mode.BILI, search.sections.single().source)
+        assertEquals("video", search.sections.single().kind)
+        assertEquals("2", search.sections.single().nextCursor)
 
         val danmaku: DanmakuItem = fixture("danmakuPage", DanmakuPage.serializer()).items.single()
         assertEquals("前方高能", danmaku.text)
@@ -185,7 +189,25 @@ class ContractJsonTest {
 
         val compStatus = fixture("companionStatus", CompanionStatus.serializer())
         assertTrue(compStatus.paired && compStatus.online)
+        assertEquals("192.168.1.10", compStatus.host)
+        assertEquals(43220, compStatus.port)
         assertEquals(listOf("handoff", "history"), compStatus.capabilities)
+        assertEquals(2, compStatus.saved.size)
+        val saved0: SavedCompanion = compStatus.saved[0]
+        assertTrue(saved0.active && saved0.online && saved0.hasSnapshot)
+        assertEquals(3, saved0.snapshotFiles)
+        val saved1: SavedCompanion = compStatus.saved[1]
+        assertEquals("peer-2", saved1.peerId)
+        assertEquals("MyDouyin NAS", saved1.peerName)
+        assertFalse(saved1.active)
+        assertTrue(saved1.hasSnapshot)
+        assertEquals(2, saved1.snapshotFiles)
+
+        val activateReq = fixture("activateCompanionRequest", ActivateCompanionRequest.serializer())
+        assertEquals("peer-2", activateReq.peerId)
+        val activateRes = fixture("activateCompanionResult", ActivateCompanionResult.serializer())
+        assertTrue(activateRes.ok && activateRes.appliedSnapshot && !activateRes.online)
+        assertEquals("MyDouyin NAS", activateRes.peerName)
     }
 
     @Test
@@ -444,5 +466,35 @@ class ContractJsonTest {
         )
         assertEquals(nova, roundTripped.defaultMode)
         assertTrue(nova in roundTripped.knownModes)
+    }
+
+    @Test
+    fun tvboxAddSourceAndCustomUserAgentRoundTrip() {
+        val req = AddSourceRequest(
+            kind = "live",
+            name = "家用直播",
+            url = "https://iptv.example/live.m3u",
+            userAgent = "AptvPlayer/1.4.10",
+        )
+        val encoded = CoreJson.encodeToString(AddSourceRequest.serializer(), req)
+        val reqObj = CoreJson.parseToJsonElement(encoded).jsonObject
+        assertEquals("live", reqObj["kind"]!!.jsonPrimitive.content)
+        assertEquals("AptvPlayer/1.4.10", reqObj["userAgent"]!!.jsonPrimitive.content)
+        assertEquals(req, CoreJson.decodeFromString(AddSourceRequest.serializer(), encoded))
+
+        val res = CoreJson.decodeFromString(
+            AddSourceResult.serializer(),
+            """{"id":"live-1","kind":"live","name":"家用直播"}""",
+        )
+        assertEquals("live-1", res.id)
+        assertEquals("live", res.kind)
+        assertEquals("家用直播", res.name)
+
+        val sources = CoreJson.decodeFromString(
+            TvboxSources.serializer(),
+            """{"subscriptions":[{"id":"sub-1","name":"订阅","url":"https://box.example/tv.json","userAgent":"SubUA/1.0","active":true}],"disks":[],"lives":[{"id":"live-1","name":"家用直播","url":"https://iptv.example/live.m3u","userAgent":"AptvPlayer/1.4.10","fromSub":false}],"activeSubId":"sub-1","tmdbKey":""}""",
+        )
+        assertEquals("SubUA/1.0", sources.subscriptions.single().userAgent)
+        assertEquals("AptvPlayer/1.4.10", sources.lives.single().userAgent)
     }
 }

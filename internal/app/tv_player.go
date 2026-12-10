@@ -1983,6 +1983,7 @@ func (a *app) tvStage(c *ui.Context, t *tvApp, tp *tvPlayer) {
 			a.tvSubtitleOverlay(c, tp, at, subBottom, bounds.H)
 		}
 		a.tvStageStatus(c, tp)
+		a.boostBadge(c)
 		a.stageIndicator(c)
 
 		if a.theater && !a.fullScreen() {

@@ -9,6 +9,8 @@ import dev.margbug.mydouyin.tv.core.PlayActions
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.QualityOption
 import dev.margbug.mydouyin.tv.core.TvSettings
+import dev.margbug.mydouyin.tv.ui.SleepTimerPreset
+import dev.margbug.mydouyin.tv.ui.SleepTimerState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
@@ -76,6 +78,15 @@ class TouchPlaybackTest {
     }
 
     @Test
+    fun shortSeekTargetStepsAndClampsToDuration() {
+        assertEquals(70_000L, shortSeekTarget(60_000L, 180_000L, 10))
+        assertEquals(50_000L, shortSeekTarget(60_000L, 180_000L, -10))
+        assertEquals(0L, shortSeekTarget(4_000L, 180_000L, -10))
+        assertEquals(180_000L, shortSeekTarget(175_000L, 180_000L, 10))
+        assertEquals(0L, shortSeekTarget(10_000L, 0L, 10))
+    }
+
+    @Test
     fun aPressOnTheSeekBarLandsWhereItIsAlongTheTrack() {
         // The TV bar has no inset: a press a quarter across is a quarter in (#365).
         assertEquals(15_251L, seekBarPosition(250f, 1_000f, 0f, 61_004L))
@@ -92,9 +103,23 @@ class TouchPlaybackTest {
     }
 
     @Test
-    fun cleanScreenControlIsAlwaysThere() {
-        assertEquals(listOf("清屏"), shortFeedButtons(null, clean = false).map { it.label })
-        assertEquals(listOf("显示信息"), shortFeedButtons(null, clean = true).map { it.label })
+    fun cleanScreenAndSleepTimerControlsAreAlwaysThere() {
+        assertEquals(listOf("定时", "清屏"), shortFeedButtons(null, clean = false).map { it.label })
+        assertEquals(listOf("定时", "显示信息"), shortFeedButtons(null, clean = true).map { it.label })
+        val countdown = shortFeedButtons(
+            null,
+            clean = false,
+            sleepState = SleepTimerState.Countdown(SleepTimerPreset.MIN_30, 1799),
+        ).single { it.action == DockAction.SleepTimer }
+        assertEquals("定时 · 29:59", countdown.text)
+        assertEquals(true, countdown.selected)
+        val endOfEp = shortFeedButtons(
+            null,
+            clean = false,
+            sleepState = SleepTimerState.EndOfEpisode,
+        ).single { it.action == DockAction.SleepTimer }
+        assertEquals("定时 · 播完本集", endOfEp.text)
+        assertEquals(true, endOfEp.selected)
     }
 
     @Test
@@ -113,7 +138,7 @@ class TouchPlaybackTest {
         assertEquals("画质 1080p · 倍速 1.5×", picker.text)
         assertEquals("倍速 1.0×", playbackOptionsText(session(), 1f))
         assertEquals("live has no speed", "画质 1080p", playbackOptionsText(session(qualities = qualities, live = true), 1f))
-        assertEquals(listOf("清屏"), shortFeedButtons(session(live = true), clean = false).map { it.label })
+        assertEquals(listOf("定时", "清屏"), shortFeedButtons(session(live = true), clean = false).map { it.label })
     }
 
     @Test

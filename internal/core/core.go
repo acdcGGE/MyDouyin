@@ -572,19 +572,51 @@ func (e *env) peerMode(m Mode) (adapter, error) {
 	return v.(*Core).modeLocked(m)
 }
 
-// addSession keeps s and releases the sessions it pushes out.
+// addSession keeps s and releases the sessions it pushes out. When s is a live
+// session, older live sessions are released immediately so background FLV/TS/SABR
+// live pullers never stack up across channel switches (#468).
 func (c *Core) addSession(s *PlayScope) {
 	c.mu.Lock()
-	c.sessions = append(c.sessions, s)
 	var drop []*PlayScope
+	if s.isLive() {
+		kept := make([]*PlayScope, 0, len(c.sessions))
+		for _, old := range c.sessions {
+			if old.isLive() {
+				drop = append(drop, old)
+			} else {
+				kept = append(kept, old)
+			}
+		}
+		c.sessions = kept
+	}
+	c.sessions = append(c.sessions, s)
 	if n := len(c.sessions) - keepSessions; n > 0 {
 		drop = append(drop, c.sessions[:n]...)
 		c.sessions = append([]*PlayScope(nil), c.sessions[n:]...)
 	}
 	c.mu.Unlock()
-	for _, s := range drop {
-		s.release()
+	for _, old := range drop {
+		old.release()
 	}
+}
+
+// closeSession removes and releases the play session with id (#468).
+func (c *Core) closeSession(id string) bool {
+	c.mu.Lock()
+	var target *PlayScope
+	for i, s := range c.sessions {
+		if s.id == id {
+			target = s
+			c.sessions = slices.Delete(c.sessions, i, i+1)
+			break
+		}
+	}
+	c.mu.Unlock()
+	if target != nil {
+		target.release()
+		return true
+	}
+	return false
 }
 
 // authorized checks the Bearer token, or the token query a WebSocket, an

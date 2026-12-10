@@ -121,10 +121,23 @@ type PlayScope struct {
 	mu       sync.Mutex
 	releases []func()
 	released bool
+	live     bool
 }
 
 func newScope(e *env) *PlayScope {
 	return &PlayScope{e: e, id: "sess-" + randHex(8)}
+}
+
+func (s *PlayScope) markLive() {
+	s.mu.Lock()
+	s.live = true
+	s.mu.Unlock()
+}
+
+func (s *PlayScope) isLive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.live
 }
 
 // Stream exposes source through the loopback media proxy for as long as
@@ -133,6 +146,9 @@ func (s *PlayScope) Stream(ctx context.Context, source string, opts media.Stream
 	u, release, err := media.ExposeCoreProxy(ctx, source, opts, vod)
 	if err != nil {
 		return "", err
+	}
+	if !vod {
+		s.markLive()
 	}
 	s.onRelease(release)
 	return u, nil

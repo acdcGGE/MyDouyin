@@ -1124,6 +1124,10 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 					}
 					hgFollowCount(c, p.series.FollowCount, 13.5, pal.muted)
 
+					if !(s.IsUpcoming() && len(p.episodes) == 0) {
+						a.hgDetailDownloadButtons(c, p)
+					}
+
 					if rn := hgEffectiveRelatedNovel(p); rn != nil && strings.TrimSpace(rn.BookID) != "" {
 						bookID := strings.TrimSpace(rn.BookID)
 						fullTitle := hgFirstNonEmpty(rn.Title, rn.ShortTitle)
@@ -1169,14 +1173,19 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 
 		// Episode list with grouped pagination
 		ui.Column(c.Key("hg-episodes")).Gap(12).Children(func() {
+			epDownloadMode := false
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, tl("选集")).FontSize(15).FontWeight(700).TextColor(pal.strong)
 				if len(p.episodes) > 0 {
 					ui.Text(c, tl(fmt.Sprintf("共 %d 集", len(p.episodes)))).FontSize(12.5).TextColor(pal.muted)
+					epDownloadMode = a.hgDetailEpisodeDownloadToggle(c, p)
 				} else if s.IsUpcoming() {
 					ui.Text(c, tl(s.DisplayStatus())).FontSize(12.5).TextColor(pal.faint)
 				}
 			})
+			if epDownloadMode {
+				ui.Text(c, tl("点击任意集数立即下载该单集（可在设置中开启自动保存封面与弹幕）")).FontSize(12).TextColor(pal.accent)
+			}
 			if s.IsUpcoming() && len(p.episodes) == 0 {
 				ui.Text(c, tl(hgEmptyEpisodesNotice(s, len(p.seasons) > 1))).FontSize(12.5).TextColor(pal.faint)
 			} else if p.epErr.Kind != hg.ErrKindNone {
@@ -1224,9 +1233,23 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 						}
 						watched := hasHist && ((histEntry.EpisodeID != "" && histEntry.EpisodeID == ep.ID) || (histEntry.EpisodeIndex > 0 && histEntry.EpisodeIndex == num))
 						epLabel := fmt.Sprintf("第%d集", num)
-						eb := ui.ButtonBase(c.Key(fmt.Sprintf("ep:%s:%d", ep.ID, i))).MinWidth(74).Height(38).PaddingX(12).Radius(10).
-							Center().FocusRing(false).Label(tl(epLabel))
+						btnLabel := epLabel
+						epSaving, epSaved := false, false
+						if epDownloadMode {
+							btnLabel = fmt.Sprintf("下载第%d集", num)
+							if j := a.dl.find(platformHongguo, ep.ID); j != nil && (j.cancel != nil || j.queued) {
+								epSaving = true
+							} else if dst, derr := hgEpisodeDst(p.series.Title, num, len(p.episodes)); derr == nil && onDiskFile(dst) {
+								epSaved = true
+							}
+						}
+						eb := ui.ButtonBase(c.Key(fmt.Sprintf("ep:%s:%d", ep.ID, i))).Row().MinWidth(74).Height(38).PaddingX(12).Gap(5).Radius(10).
+							Center().FocusRing(false).Label(tl(btnLabel))
 						switch {
+						case epDownloadMode && epSaving:
+							eb.Background(pal.accent.Alpha(0.18)).Border(1, pal.accent.Alpha(0.6))
+						case epDownloadMode && epSaved:
+							eb.Background(tvOKColor.Alpha(0.12)).Border(1, tvOKColor.Alpha(0.45))
 						case watched:
 							eb.Background(pal.accent.Alpha(0.14)).Border(1, pal.accent.Alpha(0.5))
 						case eb.Hovered():
@@ -1235,11 +1258,19 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 							eb.Background(pal.raised).Border(1, pal.hairline)
 						}
 						eb.Children(func() {
-							ui.Text(c, tl(epLabel)).FontSize(13).FontWeight(onOff(watched, 700, 500)).
-								TextColor(onOff(watched, pal.accent, pal.text)).SingleLine()
+							if epDownloadMode {
+								ui.Icon(c, onOff(epSaved, iconCheck, iconDownload)).Size(12, 12).
+									TextColor(onOff(epSaved, tvOKColor, onOff(epSaving, pal.accent, pal.muted)))
+							}
+							ui.Text(c, tl(epLabel)).FontSize(13).FontWeight(onOff(watched || epSaving, 700, 500)).
+								TextColor(onOff(epDownloadMode && epSaved, tvOKColor, onOff(watched || epSaving, pal.accent, pal.text))).SingleLine()
 						})
 						if eb.Clicked() {
-							a.hgOpenPlayer(p.series, p.episodes, i)
+							if epDownloadMode {
+								a.hgDownloadDetailEpisode(p, i)
+							} else {
+								a.hgOpenPlayer(p.series, p.episodes, i)
+							}
 						}
 					}
 				})

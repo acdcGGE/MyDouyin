@@ -119,7 +119,7 @@ func (l *tvVodList) appendUnique(items []tvbox.Vod) int {
 }
 
 // tvSubBoxes are the focus handles of one 添加订阅 form (tvSubForm).
-type tvSubBoxes struct{ name, url ui.Handle }
+type tvSubBoxes struct{ name, url, ua ui.Handle }
 
 // tvSearchState is one aggregated search, filled site by site as answers come.
 type tvSearchState struct {
@@ -354,8 +354,12 @@ type tvApp struct {
 	dialogBoxes   tvSubBoxes
 	subName       string
 	subURL        string
+	subUA         string
 	subSubmitting bool
 	subErr        string
+	editUASubID   string
+	editUA        string
+	editUABox     ui.Handle
 	subScroll     ui.ScrollState
 	siteMenuOpen  bool
 	siteMenuX     float32
@@ -446,6 +450,39 @@ func (t *tvApp) initImages(a *app) {
 	}
 	im.releasePixels = a.win != nil
 	t.img = im
+	if a.companionClientEngineURL() != "" {
+		a.tvApplyCompanionEngine(t)
+	}
+}
+
+func (a *app) tvEffectiveCompanionConfig(t *tvApp) (dir, javaPath, extURL string) {
+	if u := a.companionClientEngineURL(); u != "" {
+		return "", "", u
+	}
+	if t == nil {
+		return "", "", ""
+	}
+	return t.state.CompanionDir, t.state.CompanionJavaPath, t.state.CompanionURL
+}
+
+func (a *app) tvApplyCompanionEngine(t *tvApp) {
+	if t == nil {
+		return
+	}
+	cs := t.companion()
+	if cs == nil {
+		return
+	}
+	dir, javaPath, extURL := a.tvEffectiveCompanionConfig(t)
+	t.compStatus = cs.ConfigureCompanion(dir, javaPath, extURL)
+	t.compPolled = time.Now()
+}
+
+func (a *app) tvSyncCompanionEngine() {
+	if a.tv == nil {
+		return
+	}
+	a.tvApplyCompanionEngine(a.tv)
 }
 
 func (t *tvApp) top() *tvPage {
@@ -688,14 +725,27 @@ func (a *app) tvOpenSubDialog() {
 	t.siteMenuOpen = false
 	t.subDialogOpen = true
 	t.subErr = ""
+	t.editUASubID, t.editUA = "", ""
+}
+
+func tvLoadSubscription(ctx context.Context, svc tvbox.Service, sub tvbox.Subscription, depot string) (*tvbox.LoadedConfig, error) {
+	if loader, ok := svc.(tvbox.SubscriptionLoader); ok {
+		return loader.LoadSubscription(ctx, sub, depot)
+	}
+	return svc.LoadConfig(ctx, sub.URL, depot)
 }
 
 // tvAddSubscription loads rawURL and only once it loads saves it as the
 // active subscription: an address that does not work leaves the list and the
 // subscription in use as they were, its error under the field to fix.
 func (a *app) tvAddSubscription(name, rawURL string) {
+	a.tvAddSubscriptionWithUA(name, rawURL, "")
+}
+
+func (a *app) tvAddSubscriptionWithUA(name, rawURL, userAgent string) {
 	t := a.ensureTV()
 	rawURL = strings.TrimSpace(rawURL)
+	userAgent = strings.TrimSpace(userAgent)
 	if rawURL == "" {
 		t.subErr = "请填写订阅地址"
 		return
@@ -706,9 +756,10 @@ func (a *app) tvAddSubscription(name, rawURL string) {
 	}
 	t.subSubmitting, t.subErr = true, ""
 	svc := t.svc
+	reqSub := tvbox.Subscription{Name: strings.TrimSpace(name), URL: rawURL, UserAgent: userAgent}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), tvConfigTimeout)
-		cfg, err := svc.LoadConfig(ctx, rawURL, "")
+		cfg, err := tvLoadSubscription(ctx, svc, reqSub, "")
 		cancel()
 		if err == nil && cfg == nil {
 			err = tvbox.ErrEmptySubscription
@@ -728,13 +779,13 @@ func (a *app) tvAddSubscription(name, rawURL string) {
 				}
 				return
 			}
-			sub, st, err := t.store.AddSubscription(strings.TrimSpace(name), rawURL)
+			sub, st, err := t.store.AddSubscriptionWithUA(strings.TrimSpace(name), rawURL, userAgent)
 			if err != nil {
 				t.subErr = "保存订阅失败：" + err.Error()
 				return
 			}
 			t.state = st
-			t.subName, t.subURL = "", ""
+			t.subName, t.subURL, t.subUA = "", "", ""
 			if t.root == tvRootDiscover {
 				t.root = tvRootVod
 			}
@@ -742,6 +793,32 @@ func (a *app) tvAddSubscription(name, rawURL string) {
 			a.tvApplyConfig(cfg, true)
 		})
 	}()
+}
+
+// tvUpdateSubscriptionUA saves a custom User-Agent (or clears it when empty) on
+// subscription id and reloads when it is active.
+func (a *app) tvUpdateSubscriptionUA(id, userAgent string) {
+	t := a.ensureTV()
+	if t.store == nil {
+		return
+	}
+	sub, st, err := t.store.SetSubscriptionUserAgent(id, userAgent)
+	if err != nil {
+		a.toast = "更新 User-Agent 失败：" + err.Error()
+		return
+	}
+	t.state = st
+	t.editUASubID, t.editUA = "", ""
+	if sub.UserAgent != "" {
+		a.toast = "User-Agent 已更新"
+	} else {
+		a.toast = "已清除自定义 User-Agent"
+	}
+	if id == t.activeSubID {
+		t.activeSub = sub
+		a.tvResetConfig()
+		a.tvLoadConfig()
+	}
 }
 
 // tvLooksInline reports whether the subscription field holds a pasted config
@@ -760,10 +837,15 @@ func tvLooksInline(raw string) bool {
 // path as is, or pasted text validated by the client and saved in MyTV's
 // folder, so it reloads like any subscription.
 func (a *app) tvAddSubscriptionOrText(name, rawInput string) {
+	a.tvAddSubscriptionOrTextWithUA(name, rawInput, "")
+}
+
+func (a *app) tvAddSubscriptionOrTextWithUA(name, rawInput, userAgent string) {
 	t := a.ensureTV()
 	raw := strings.TrimSpace(rawInput)
+	userAgent = strings.TrimSpace(userAgent)
 	if !tvLooksInline(raw) {
-		a.tvAddSubscription(name, raw)
+		a.tvAddSubscriptionWithUA(name, raw, userAgent)
 		return
 	}
 	cine, dir := t.cine(), a.tvDir()
@@ -796,7 +878,7 @@ func (a *app) tvAddSubscriptionOrText(name, rawInput string) {
 			if len(cfg.Sites) == 0 && len(cfg.Lives) > 0 {
 				defName = "粘贴的直播源"
 			}
-			a.tvAddSubscription(tvFirst(name, defName), file)
+			a.tvAddSubscriptionWithUA(tvFirst(name, defName), file, userAgent)
 		})
 	}()
 }
@@ -902,7 +984,7 @@ func (a *app) tvActivateSub(sub tvbox.Subscription) {
 // one loaded.
 func (a *app) tvSetActiveSub(sub tvbox.Subscription) {
 	t := a.ensureTV()
-	if sub.ID != t.activeSubID || sub.URL != t.activeSub.URL {
+	if sub.ID != t.activeSubID || sub.URL != t.activeSub.URL || sub.UserAgent != t.activeSub.UserAgent {
 		a.tvResetConfig()
 	}
 	t.activeSub, t.activeSubID = sub, sub.ID
@@ -942,10 +1024,10 @@ func (a *app) tvLoadConfig() {
 	t.configGen++
 	gen := t.configGen
 	t.configLoading, t.configErr = true, ""
-	svc, subURL, depot := t.svc, t.activeSub.URL, t.state.ActiveDepotURL
+	svc, sub, depot := t.svc, t.activeSub, t.state.ActiveDepotURL
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), tvConfigTimeout)
-		cfg, err := svc.LoadConfig(ctx, subURL, depot)
+		cfg, err := tvLoadSubscription(ctx, svc, sub, depot)
 		cancel()
 		a.post(func() {
 			if a.tv != t || t.configGen != gen {
@@ -1847,7 +1929,8 @@ func (a *app) tvRefreshCompanion() {
 	if cs == nil || t.compInstallBusy {
 		return
 	}
-	st := cs.ConfigureCompanion(t.state.CompanionDir, t.state.CompanionJavaPath, t.state.CompanionURL)
+	dir, javaPath, extURL := a.tvEffectiveCompanionConfig(t)
+	st := cs.ConfigureCompanion(dir, javaPath, extURL)
 	t.compStatus, t.compPolled = st, time.Now()
 	t.compOK, t.compMsg = st.Err == "", onOff(st.Err == "", "已重新探测安卓源引擎", "")
 }
@@ -2281,7 +2364,8 @@ func (a *app) tvSaveCompanionConfig(dir, javaPath, extURL string) {
 	}
 	t.state = st
 	t.compEdited = false
-	cst := cs.ConfigureCompanion(st.CompanionDir, st.CompanionJavaPath, st.CompanionURL)
+	effDir, effJava, effURL := a.tvEffectiveCompanionConfig(t)
+	cst := cs.ConfigureCompanion(effDir, effJava, effURL)
 	a.tvCompanionDone(t, cst, cst.Err == "", tvFirst(cst.Err, "已保存引擎配置"), true)
 }
 

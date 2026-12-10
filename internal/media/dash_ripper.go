@@ -559,7 +559,7 @@ func (t *nodeTable) pick(hosts []string, avoid int, hedge bool) int {
 		case n.bps == 0 && n.inflight == 0 && !hedge:
 			score = math.Inf(1)
 		case n.bps == 0:
-			score = prior / (1 + 0.5*float64(n.inflight))
+			score = float64(accelPrior) / (1 + float64(n.inflight))
 		default:
 			score = n.bps / (1 + 0.5*float64(n.inflight))
 		}

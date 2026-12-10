@@ -17,7 +17,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/dy"
-	"douyin/internal/hg"
 	"douyin/internal/media"
 	"douyin/internal/tiktok"
 )
@@ -86,6 +85,9 @@ func (a *app) view(c *ui.Context) {
 	}
 	if s := a.shownVideo(); s == nil || s.v.Live != nil || s.v.IsAlbum() || len(s.v.Chapters) == 0 {
 		a.chaptersOpen = false
+	}
+	if s := a.shownVideo(); s == nil || s.v.IsAlbum() {
+		a.scaleOpen = false
 	}
 	a.tickPictureTap(c)
 	if a.spaceTap.held && !c.KeyDown(ui.KeySpace) {
@@ -435,8 +437,8 @@ func (a *app) view(c *ui.Context) {
 							a.mineHeader(c)
 						case p.user != nil:
 							a.profileHeader(c, *p.user, false)
-						case len(p.users) > 0:
-							a.usersRow(c.Key("users"), p.users, nil)
+						case len(p.users) > 0 || len(p.searchLive) > 0:
+							a.usersRow(c.Key("users"), p.users, a.searchLiveRooms(p))
 						}
 					}
 					ui.Row(c).Grow(1).Padding(0, 16, 16, 0).Gap(16).AlignItems(ui.Stretch).Children(func() {
@@ -880,7 +882,10 @@ func (a *app) mineHeader(c *ui.Context) {
 		}
 		if a.mineTab == "观看历史" && a.mine["观看历史"] != nil {
 			ui.Box(c).Grow(1)
-			a.historyFindField(c)
+			ui.Row(c.Key("history-tools")).Gap(8).AlignItems(ui.Center).Children(func() {
+				a.historyFilterSelect(c)
+				a.historyFindField(c)
+			})
 		}
 		if p := a.mine[a.mineTab]; (a.mineTab == "喜欢" || a.mineTab == "收藏") && p != nil && len(p.list) > 0 {
 			ui.Box(c).Grow(1)
@@ -897,7 +902,7 @@ func (a *app) historyFindField(c *ui.Context) {
 		AlignItems(ui.Center).Background(pal.searchTint).Border(1, pal.searchBorder).Children(func() {
 		ui.Icon(c, iconSearch).Size(13, 13).TextColor(pal.faint)
 		in := ui.TextInputBase(c.Key("history-find-in"), &a.historyFind).Grow(1).MinWidth(0).
-			Placeholder(tl("搜看过的视频：标题、作者")).FontSize(13).Label(tl("搜索观看历史"))
+			Placeholder(tl("搜看过的视频或直播：标题、主播")).FontSize(13).Label(tl("搜索观看历史"))
 		if in.Submitted() && !in.Composing() {
 			a.findInHistory(a.historyFind)
 		}
@@ -1056,10 +1061,10 @@ func (a *app) topBar(c *ui.Context, p *page) {
 				ui.Text(c, tl("我的")).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
 			} else if a.pages[0] != p || p.grid && p.playing {
 				ui.Text(c, tl(p.title)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
-				if p.query != "" && !(p.grid && p.playing) { // 综合 as Douyin's search opens, or 视频 only (#358)
-					tab := onOff(a.searchVideos, "视频", "综合")
-					if trSelect(c.Key("search-tab"), &tab, []string{"综合", "视频"}).Width(112).Label(tl("搜索分类")).Changed() {
-						a.setSearchVideos(p, tab == "视频")
+				if p.query != "" && !(p.grid && p.playing) { // 综合 as Douyin's search opens, or 视频 / 直播 (#358, #467)
+					tab := a.searchTabLabel(p)
+					if trSelect(c.Key("search-tab"), &tab, []string{"综合", "视频", "直播"}).Width(112).Label(tl("搜索分类")).Changed() {
+						a.setSearchTab(p, tab)
 					}
 				}
 			} else { // a root, which the dock names: the mark, where 引力场 has it
@@ -1070,11 +1075,12 @@ func (a *app) topBar(c *ui.Context, p *page) {
 						a.refresh(p)
 					}
 				}
-				if p == a.follow { // 综合排序 as Douyin orders it, or 最新发布 first (#227)
+				if p == a.follow { // 综合排序 as Douyin orders it, or 最新发布 first (#227), plus 全部/直播中/视频 filter (#467)
 					order := onOff(a.followLatest, "最新发布", "综合排序")
 					if trSelect(c.Key("follow-order"), &order, []string{"综合排序", "最新发布"}).Width(112).Label(tl("关注排序")).Changed() {
 						a.setFollowLatest(order == "最新发布")
 					}
+					a.followFilterSelect(c)
 				}
 			}
 		})
@@ -1349,7 +1355,11 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) 
 			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(18, 10, 7, 10).AlignItems(ui.Center).
 				Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180).Children(func() {
 				if v.Live != nil {
-					ui.Text(c, tl(v.Live.Viewers+" 人在看")).FontSize(12).FontWeight(500).TextColor(white)
+					if v.Live.Viewers != "" {
+						ui.Text(c, tl(v.Live.Viewers+" 人在看")).FontSize(12).FontWeight(500).TextColor(white)
+					} else {
+						ui.Text(c, tl("直播")).FontSize(12).FontWeight(500).TextColor(white)
+					}
 					return
 				}
 				ui.Icon(c, iconHeart).Size(13, 13).TextColor(white)
@@ -1559,6 +1569,10 @@ func (a *app) pictureInput(p *page, ev ui.InputEvent) bool {
 	if ev.Kind == ui.InputPointerDown {
 		s := a.shownVideo()
 		a.picturePress = picturePress{page: p, slot: s, nav: a.lastNav, x: ev.X, y: ev.Y, mouse: ev.Pointer == ui.PointerMouse}
+		if a.effectiveVideoZoom() > 1.005 {
+			st := a.dyZoom()
+			st.dragX, st.dragY, st.dragging = ev.X, ev.Y, true
+		}
 		if tap := a.pictureTap; ev.Clicks >= 2 && s != nil && tap.slot == s && tap.nav == a.lastNav && ev.Time.Sub(tap.at) < time.Second {
 			a.picturePress.second, a.picturePress.toggled = true, tap.toggled
 			a.pictureTap = pictureTap{}
@@ -1574,13 +1588,24 @@ func (a *app) pictureInput(p *page, ev ui.InputEvent) bool {
 	switch ev.Kind {
 	case ui.InputPointerMove:
 		press.moved = press.moved || max(dx, dy) >= clickSlop
+		if st := a.dyZoom(); st.dragging && press.moved {
+			st.panX += ev.X - st.dragX
+			st.panY += ev.Y - st.dragY
+			st.dragX, st.dragY = ev.X, ev.Y
+		}
 		return true
 	case ui.InputPointerUp:
 		started := *press
 		*press = picturePress{}
+		zoomedDrag := false
+		if st := a.dyZoom(); st.dragging {
+			st.dragging = false
+			zoomedDrag = started.moved || max(dx, dy) >= clickSlop
+		}
 		if !ev.Canceled && started.page == p && a.cur() == p && started.slot == a.shownVideo() && started.nav == a.lastNav {
 			s := started.slot
 			switch {
+			case zoomedDrag: // panned a zoomed frame instead of swiping the feed (#484)
 			case started.mouse && s != nil && dy >= swipeDistance && dy > dx:
 				a.stepVideo(p, onOff(ev.Y < started.y, 1, -1), time.Now())
 			case started.mouse && (started.moved || max(dx, dy) >= clickSlop): // a drag
@@ -1704,6 +1729,13 @@ func (a *app) stage(c *ui.Context, p *page) {
 		box.Background(ui.Color{})
 	}
 	box.HandleInput(func(ev ui.InputEvent) bool {
+		// Ctrl/Cmd+Wheel or trackpad pinch zooms the video stage instead of
+		// advancing to the previous/next feed item (#484).
+		if p.idx < len(p.list) && !p.list[p.idx].v.IsAlbum() && !a.listen && !a.pipOn {
+			if a.handleVideoZoomInput(ev) {
+				return true
+			}
+		}
 		// A sideways swipe goes through a 图文 post's pictures; up and down, the list.
 		var album *slot
 		if p.idx < len(p.list) && len(p.list[p.idx].photos()) > 1 {
@@ -1768,7 +1800,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		overBar := over && bounds.H > 0 && (py >= bounds.H-68 || a.overVideoRotation(px, py, bounds, onOff(s.v.Live != nil, rotationLiveBottom, rotationVODBottom)))
 		overOverlay := over && !a.clear && a.stageHUD.overlayHovered
 		pinned := (!a.clear && (a.keepOverlay || s.descOpen)) || a.paused || a.dragging || a.listen || a.pipOn ||
-			a.qualityOpen || a.speedOpen || a.volumeOpen || a.dmSettingsOpen || a.subtitleOpen || a.chaptersOpen || a.moreOpen || a.shareOpen ||
+			a.qualityOpen || a.speedOpen || a.volumeOpen || a.dmSettingsOpen || a.subtitleOpen || a.chaptersOpen || a.scaleOpen || a.moreOpen || a.shareOpen ||
 			a.collectFolders != nil && a.collectFolders.open || a.lv.catOpen ||
 			c.Focused(a.dmBox) || overBar || overOverlay
 		wantControls, hideIn := a.stageHUD.want(s, now, px, py, over, pinned, a.clear)
@@ -1805,10 +1837,10 @@ func (a *app) stage(c *ui.Context, p *page) {
 				a.albumPicture(c, s, &a.mainVideo, radius)
 			} else {
 				if s.vp != nil {
-					a.mainVideo.video(c, s.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
+					a.renderStageVideo(c, s.vp, box, radius)
 				}
 				if !videoPictureReady(s.vp) {
-					a.playbackCover(c, a.img.get(s.v.Poster), ui.Contain)
+					a.playbackCover(c, a.img.get(s.v.Poster), a.dyScale.fit())
 				}
 			}
 			a.slideIn(c, s, s.v.Poster, a.img, bounds.H)
@@ -1840,7 +1872,11 @@ func (a *app) stage(c *ui.Context, p *page) {
 				if a.watch(s, at) { // after this frame, which is building the stage
 					a.advanceAfterFrame(p, s)
 				}
-				a.loadDanmaku(s, at)
+				dmAt := at
+				if s.seeking {
+					dmAt = s.seekTarget
+				}
+				a.loadDanmaku(s, dmAt)
 			}
 		}
 		if !a.listen && !a.pipOn {
@@ -1871,6 +1907,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 				if s.vp == nil {
 					return 0
 				}
+				if s.seeking {
+					return s.seekTarget
+				}
 				return s.at() - time.Duration(float64(late)*a.rate())
 			}
 			if isLive {
@@ -1878,7 +1917,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 				clock = func(late time.Duration) time.Duration { return time.Since(started) - late }
 			}
 			a.danmakuLayer(c, "danmaku-layer", !a.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-				if overBar || a.stageHUD.overlayHovered { // the bar, the rail and the caption over the comments take the pointer
+				if overBar || a.stageHUD.overlayHovered || s.seeking { // the bar, the rail and the caption over the comments take the pointer
 					pt = dmPointer{}
 				}
 				if isLive {
@@ -2240,7 +2279,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 	fit := a.fitFor(c, s.vp, w, barBase(live), a.commentsPanel(c))
 	ordered := len(a.pages) > 0 && a.cur().ordered()
 	hasChapters := !live && !s.v.IsAlbum() && len(s.v.Chapters) > 0
-	show := barFit(w-fit.width(), live, canSkipLive, ordered, hasChapters)
+	show := barFit(w-fit.width(), live, canSkipLive, ordered, hasChapters, !a.dyScale.isDefault() || a.hasCustomZoom())
 	of := slotDuration(s)
 	shown := at
 	if !live && a.dragging {
@@ -2274,7 +2313,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 					}
 					if show[barDanmakuSet] {
 						a.danmakuSettingsButton(c, "live-dm-set", &a.dmSettingsOpen, func() {
-							a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen = false, false, false, false
+							a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen, a.scaleOpen = false, false, false, false, false
 						})
 					}
 					if !a.theater && chip(c.Key("live-chat"), "互动", !chat.hidden && !a.clear).Clicked() {
@@ -2293,7 +2332,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 					}
 					if show[barDanmakuSet] {
 						a.danmakuSettingsButton(c, "dm-set", &a.dmSettingsOpen, func() {
-							a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen = false, false, false, false
+							a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen, a.scaleOpen = false, false, false, false, false
 						})
 					}
 					if show[barInput] {
@@ -2320,9 +2359,20 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 			if show[barQuality] && !local && (!live || len(s.v.Qualities) > 0) {
 				a.qualityMenu(c, s)
 			}
+			if show[barScale] {
+				a.scaleMenu(c, w-fit.width(), live)
+			}
+			subWas := a.subtitleOpen
 			a.subtitleMenu(c, s)
+			if !subWas && a.subtitleOpen {
+				a.scaleOpen = false
+			}
 			if hasChapters && show[barChapters] {
+				chWas := a.chaptersOpen
 				a.chaptersMenu(c, s, shown, w)
+				if !chWas && a.chaptersOpen {
+					a.scaleOpen = false
+				}
 			}
 			if !live && show[barSpeed] {
 				a.speedMenu(c)
@@ -2366,28 +2416,29 @@ const (
 	barChapters
 	barSpeed
 	barQuality
+	barScale // 画面比例/铺满/缩放 (#455)
 	barDanmaku
 	barClear
 	barNext
 	barReverse // 倒序连播, in an ordered page alone (#229)
 	barPip
 	barLater
-	barStealth // 隐身模式 (#370)
-	barDanmakuSet
 	barInput
+	barDanmakuSet
+	barStealth // 隐身模式 (#370)
 	barItems
 )
 
 // barWidth is how much of the bar each takes with the gap before it, as laid
 // out (measured 2026-11-24, the definition's widest, 1080P).
-var barWidth = [barItems]float32{76, 156, 51, 72, 51, 75, 75, 75, 39, 39, 39, 36, 270}
+var barWidth = [barItems]float32{76, 156, 51, 72, 104, 51, 75, 75, 75, 39, 39, 270, 36, 39}
 
 // barFit is which items a bar w wide shows: as many as fit, in barItem's
 // order, so that a narrower video, as with the comments open beside it,
 // drops the least needed first rather than pushing 全屏 out of sight. A
 // live stream's bar has its own few, and none of the rest; before the bar
 // is laid out (w 0) all show. 倒序 shows in an ordered page alone.
-func barFit(w float32, live, canSkipLive, ordered, hasChapters bool) (show [barItems]bool) {
+func barFit(w float32, live, canSkipLive, ordered, hasChapters, scaleExpanded bool) (show [barItems]bool) {
 	room := w - barBase(live)
 	for it := range barItems {
 		if it == barReverse && (live || !ordered) {
@@ -2397,7 +2448,7 @@ func barFit(w float32, live, canSkipLive, ordered, hasChapters bool) (show [barI
 			continue
 		}
 		if live {
-			if it != barQuality && it != barClear && it != barPip && it != barStealth && it != barDanmakuSet && !(canSkipLive && it == barSkipLive) {
+			if it != barQuality && it != barScale && it != barClear && it != barPip && it != barStealth && it != barDanmakuSet && !(canSkipLive && it == barSkipLive) {
 				continue
 			}
 		} else if it == barSkipLive {
@@ -2407,7 +2458,13 @@ func barFit(w float32, live, canSkipLive, ordered, hasChapters bool) (show [barI
 		if it == barChapters && w > 0 && w < 700 {
 			need = 56
 		}
+		if it == barScale && (!scaleExpanded || dyScaleCompact(w, live)) {
+			need = 51
+		}
 		if w > 0 && room < need {
+			if it == barInput {
+				continue
+			}
 			break
 		}
 		room -= need
@@ -2593,11 +2650,7 @@ func (a *app) pipView(c *ui.Context) {
 			canPrev, canNext = hp.epIdx > 0, hp.epIdx+1 < len(hp.episodes)
 			prevLabel, nextLabel = "上一集", "下一集"
 			fly = func(w, h float32, late time.Duration) ([]dmFlying, time.Duration) {
-				if hp.seeking && hp.isSeeking() {
-					return nil, seekPollEvery
-				}
-				at := hp.at() - time.Duration(float64(late)*a.rate())
-				return rated(flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, at, w, h, dmPointer{}))
+				return a.hgFly(hp, w, h, late, dmPointer{})
 			}
 		case bp != nil:
 			paused, title = bp.paused, biliPipTitle(bp)
@@ -2677,10 +2730,17 @@ func (a *app) pipView(c *ui.Context) {
 					of = s.ap.Duration()
 				}
 				progress = func() { a.progress(c, s, at, of, false) }
-				a.loadDanmaku(s, at) // as the stage does, which a minimized window builds none of
+				dmAt := at
+				if s.seeking {
+					dmAt = s.seekTarget
+				}
+				a.loadDanmaku(s, dmAt) // as the stage does, which a minimized window builds none of
 				fly = func(w, h float32, late time.Duration) ([]dmFlying, time.Duration) {
-					at := s.at() - time.Duration(float64(late)*a.rate())
-					return rated(flyDanmakuArea(a, &s.dm, s.danmaku, func(d dy.Danmaku) dy.Danmaku { return d }, at, w, h, dmPointer{}))
+					t := s.seekTarget
+					if !s.seeking {
+						t = s.at() - time.Duration(float64(late)*a.rate())
+					}
+					return rated(flyDanmakuArea(a, &s.dm, s.danmaku, func(d dy.Danmaku) dy.Danmaku { return d }, t, w, h, dmPointer{}))
 				}
 			}
 		}
@@ -3530,7 +3590,7 @@ func (a *app) qualityMenu(c *ui.Context, s *slot) {
 	if b.Clicked() {
 		a.qualityOpen = !a.qualityOpen
 		if a.qualityOpen {
-			a.chaptersOpen = false
+			a.chaptersOpen, a.scaleOpen = false, false
 		}
 	}
 	barMenu(c, "quality-menu", b, &a.qualityOpen, 96, func() {
@@ -3565,7 +3625,7 @@ func (a *app) speedMenu(c *ui.Context) {
 	if b.Clicked() {
 		a.speedOpen = !a.speedOpen
 		if a.speedOpen {
-			a.chaptersOpen = false
+			a.chaptersOpen, a.scaleOpen = false, false
 		}
 	}
 	barMenu(c, "speed-menu", b, &a.speedOpen, 84, func() {

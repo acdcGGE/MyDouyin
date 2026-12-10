@@ -783,15 +783,27 @@ func (a *app) ensureXM() *xmApp {
 	return x
 }
 
+// modeAutoPlaysOnEnter reports whether entering m immediately starts playing
+// feed video/audio without the user picking a card first.
+func modeAutoPlaysOnEnter(m appMode) bool {
+	return m == modeDouyin || m == modeTikTok
+}
+
 func (a *app) xmSuspend() {
+	a.xmSuspendKeepAudio(a.xmBgActive())
+}
+
+func (a *app) xmSuspendKeepAudio(keepAudio bool) {
 	if a.xm != nil {
 		a.xmCloseLogin()
 		a.xm.accountOpen = false
 		a.xm.manuscriptOpen = false
 		a.xm.commentsOpen = false
 		a.xmCheckpoint(true)
-		a.xmSuspendAudio()
-		a.xmClearNowPlaying(a.xm)
+		if !keepAudio {
+			a.xmSuspendAudio()
+			a.xmClearNowPlaying(a.xm)
+		}
 		if a.xm.img != nil {
 			a.xm.img.clear()
 		}
@@ -803,7 +815,7 @@ func (a *app) xmSuspend() {
 }
 
 func (a *app) xmClose() {
-	a.xmSuspend()
+	a.xmSuspendKeepAudio(false)
 	if a.xm != nil && a.xm.svc != nil {
 		_ = a.xm.svc.Close()
 	}
@@ -879,6 +891,15 @@ func (a *app) switchMode(next appMode) {
 	if a.isShortVideo() && len(a.pages) > 0 {
 		a.paused = a.cur().paused
 		a.fill()
+	}
+	if a.mode != modeXimalaya && a.xmBgActive() {
+		if modeAutoPlaysOnEnter(a.mode) || a.otherModeAudioPlaying() {
+			a.xmSetPaused(true)
+		} else {
+			a.xmSyncBgLoop()
+		}
+	} else if a.mode == modeXimalaya {
+		a.xmSyncBgLoop()
 	}
 	a.applyRate() // a.pages may now be the other short mode's, at its own speed (#217)
 	if a.split.on {

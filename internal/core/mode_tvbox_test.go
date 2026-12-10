@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -448,4 +449,143 @@ func TestTVBoxSearchGuidesMissingAndroidSourceEngine(t *testing.T) {
 			t.Fatalf("Search err = %v (%+v), want unsupported original error", err, ce)
 		}
 	})
+}
+
+func TestTVBoxLiveCustomUserAgent(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var mu sync.Mutex
+	wantUA := "AptvPlayer/1.4.10"
+	playlistHits := 0
+	streamHits := 0
+	var lastPlaylistUA, lastStreamUA string
+
+	mux := http.NewServeMux()
+	var base string
+	mux.HandleFunc("/live.m3u", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		playlistHits++
+		lastPlaylistUA = r.Header.Get("User-Agent")
+		expect := wantUA
+		mu.Unlock()
+		if r.Header.Get("User-Agent") != expect {
+			http.Error(w, "bad playlist ua: "+r.Header.Get("User-Agent"), http.StatusForbidden)
+			return
+		}
+		fmt.Fprintf(w, "#EXTM3U\n#EXTINF:-1 group-title=\"央视\",CCTV-1\n%s/stream/1.m3u8\n", base)
+	})
+	mux.HandleFunc("/stream/1.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		streamHits++
+		lastStreamUA = r.Header.Get("User-Agent")
+		expect := wantUA
+		mu.Unlock()
+		if r.Header.Get("User-Agent") != expect {
+			http.Error(w, "bad stream ua: "+r.Header.Get("User-Agent"), http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:4,\n"+base+"/stream/seg.ts\n")
+	})
+	mux.HandleFunc("/stream/seg.ts", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "tsdata")
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	base = srv.URL
+
+	c, err := Start(t.TempDir(), t.TempDir(), Config{EnableRemoteWeb: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
+	api := apiClient{t: t, base: c.Info().APIBaseURL, tok: c.Info().Token}
+
+	// Phone remote HTML includes the optional User-Agent input.
+	remoteResp, err := http.Get(c.Info().RemoteWebURL)
+	if err != nil {
+		t.Fatalf("GET remote web: %v", err)
+	}
+	remoteBody, _ := io.ReadAll(remoteResp.Body)
+	remoteResp.Body.Close()
+	if !strings.Contains(string(remoteBody), `id="sua"`) || !strings.Contains(string(remoteBody), `userAgent`) {
+		t.Fatalf("remote.html missing custom User-Agent input")
+	}
+
+	// Add live source with custom UA via API.
+	var added TVSourceAdded
+	api.do("POST", "/api/v1/tvbox/sources", TVSourceInput{
+		Kind:      "live",
+		Name:      "定制UA直播",
+		URL:       base + "/live.m3u",
+		UserAgent: "AptvPlayer/1.4.10",
+	}, &added)
+	if added.Kind != "live" || added.Name != "定制UA直播" {
+		t.Fatalf("added = %+v", added)
+	}
+
+	// Sources API exposes userAgent.
+	var sources struct {
+		Lives []struct {
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			URL       string `json:"url"`
+			UserAgent string `json:"userAgent"`
+		} `json:"lives"`
+	}
+	api.do("GET", "/api/v1/tvbox/sources", nil, &sources)
+	if len(sources.Lives) != 1 || sources.Lives[0].UserAgent != "AptvPlayer/1.4.10" {
+		t.Fatalf("sources.Lives = %+v", sources.Lives)
+	}
+
+	// LiveGroups returns channel; Play forwards custom UA to upstream stream.
+	var groups struct {
+		Groups []struct {
+			Name     string `json:"name"`
+			Channels []struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"channels"`
+		} `json:"groups"`
+	}
+	api.do("GET", "/api/v1/tvbox/live/groups", nil, &groups)
+	if len(groups.Groups) != 1 || len(groups.Groups[0].Channels) != 1 {
+		t.Fatalf("groups = %+v", groups)
+	}
+	chID := groups.Groups[0].Channels[0].ID
+
+	var sess PlaySession
+	api.do("POST", "/api/v1/play", PlayRequest{Source: ModeTVBox, ID: chID}, &sess)
+	streamResp, err := http.Get(sess.StreamURL)
+	if err != nil {
+		t.Fatalf("GET proxied live stream: %v", err)
+	}
+	streamBody, _ := io.ReadAll(streamResp.Body)
+	streamResp.Body.Close()
+	if streamResp.StatusCode != http.StatusOK || !strings.Contains(string(streamBody), "#EXTM3U") {
+		t.Fatalf("stream response = %d %q", streamResp.StatusCode, string(streamBody))
+	}
+
+	mu.Lock()
+	gotPlUA, gotStUA, hits1 := lastPlaylistUA, lastStreamUA, playlistHits
+	mu.Unlock()
+	if gotPlUA != "AptvPlayer/1.4.10" || gotStUA != "AptvPlayer/1.4.10" || streamHits == 0 {
+		t.Fatalf("upstream UAs playlist=%q stream=%q streamHits=%d", gotPlUA, gotStUA, streamHits)
+	}
+
+	// Updating the live source UA invalidates cache and sends the new UA.
+	mu.Lock()
+	wantUA = "UpdatedLiveUA/2.0"
+	mu.Unlock()
+	api.do("POST", "/api/v1/tvbox/sources", TVSourceInput{
+		Kind:      "live",
+		Name:      "定制UA直播",
+		URL:       base + "/live.m3u",
+		UserAgent: "UpdatedLiveUA/2.0",
+	}, &added)
+	mu.Lock()
+	gotPlUA2, hits2 := lastPlaylistUA, playlistHits
+	mu.Unlock()
+	if gotPlUA2 != "UpdatedLiveUA/2.0" || hits2 <= hits1 {
+		t.Fatalf("cache did not invalidate on UA change: lastPlaylistUA=%q hits=%d->%d", gotPlUA2, hits1, hits2)
+	}
 }

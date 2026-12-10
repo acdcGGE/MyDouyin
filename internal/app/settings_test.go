@@ -120,8 +120,8 @@ func TestSeeThroughKeys(t *testing.T) {
 	tt := newTester(a)
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyBracketRight)
 	tt.Frame()
-	if !a.alwaysOnTop || !tt.HasText("透明度 10%") {
-		t.Fatalf("after ⌘⇧]: pinned %v, texts %q", a.alwaysOnTop, tt.Texts())
+	if a.alwaysOnTop || a.seeThrough != 0.1 || math.Abs(a.mainWindowOpacity()-0.9) > 1e-6 || !tt.HasText("透明度 10%") {
+		t.Fatalf("after ⌘⇧]: pinned %v, seeThrough %v, opacity %v, texts %q", a.alwaysOnTop, a.seeThrough, a.mainWindowOpacity(), tt.Texts())
 	}
 	for range 9 {
 		tt.Key(ui.Cmd|ui.Shift, ui.KeyBracketRight)
@@ -184,8 +184,8 @@ func TestSeeThroughMenuAndSlider(t *testing.T) {
 	tvClickScrolled(t, a, tt, "窗口透明度")
 	tt.Key(0, ui.KeyEnd)
 	tt.Frame()
-	if a.seeThrough != maxSeeThrough || a.alwaysOnTop || !tt.HasText("70%") {
-		t.Fatalf("slider at its end: see-through %v, pinned %v", a.seeThrough, a.alwaysOnTop)
+	if a.seeThrough != maxSeeThrough || a.alwaysOnTop || math.Abs(a.mainWindowOpacity()-(1-maxSeeThrough)) > 1e-6 || !tt.HasText("70%") {
+		t.Fatalf("slider at its end: see-through %v, opacity %v, pinned %v", a.seeThrough, a.mainWindowOpacity(), a.alwaysOnTop)
 	}
 	flushTestSettings(t, a)
 	next := &app{}

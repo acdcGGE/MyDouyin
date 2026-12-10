@@ -148,6 +148,10 @@ func activeSubscription(st tvbox.State) (tvbox.Subscription, bool) {
 	return tvbox.Subscription{}, false
 }
 
+func subConfigKey(sub tvbox.Subscription, depot string) string {
+	return sub.URL + "\x00" + depot + "\x00" + sub.UserAgent
+}
+
 // config is the active subscription's config, loaded once per subscription
 // and depot; nil with no subscription.
 func (t *tvboxMode) config(ctx context.Context) (*tvbox.LoadedConfig, error) {
@@ -156,7 +160,7 @@ func (t *tvboxMode) config(ctx context.Context) (*tvbox.LoadedConfig, error) {
 	if !ok {
 		return nil, nil
 	}
-	key := sub.URL + "\x00" + st.ActiveDepotURL
+	key := subConfigKey(sub, st.ActiveDepotURL)
 	if cfg := t.cachedConfig(key); cfg != nil {
 		return cfg, nil
 	}
@@ -167,7 +171,7 @@ func (t *tvboxMode) config(ctx context.Context) (*tvbox.LoadedConfig, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, tvboxConfigTimeout)
 	defer cancel()
-	cfg, err := t.svc.LoadConfig(ctx, sub.URL, st.ActiveDepotURL)
+	cfg, err := t.svc.LoadSubscription(ctx, sub, st.ActiveDepotURL)
 	if err == nil && cfg == nil {
 		err = tvbox.ErrEmptySubscription
 	}
@@ -177,7 +181,7 @@ func (t *tvboxMode) config(ctx context.Context) (*tvbox.LoadedConfig, error) {
 	if cfg.ActiveDepot != "" && cfg.ActiveDepot != st.ActiveDepotURL {
 		st.ActiveDepotURL = cfg.ActiveDepot
 		_ = t.store.SaveState(st)
-		key = sub.URL + "\x00" + cfg.ActiveDepot
+		key = subConfigKey(sub, cfg.ActiveDepot)
 	}
 	t.setConfig(key, cfg)
 	return cfg, nil

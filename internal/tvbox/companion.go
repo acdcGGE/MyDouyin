@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"debug/elf"
 	"debug/macho"
 	"debug/pe"
 	"encoding/hex"
@@ -789,7 +790,7 @@ func (c *Client) companionPost(ctx context.Context, target string, body []byte) 
 		return nil, fmt.Errorf("tvbox: T3 引擎响应超过 %d 字节", maxAPIBytes)
 	}
 	if resp.StatusCode >= 400 && !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
-		return nil, &statusError{Code: resp.StatusCode, Host: req.URL.Host}
+		return nil, &statusError{Code: resp.StatusCode, Host: responseHost(resp, req)}
 	}
 	return data, nil
 }
@@ -935,6 +936,12 @@ func parseEnginePackage(data []byte, platform string) (enginePackage, error) {
 		// windows-arm64 engine archive is published yet.
 		p, ok = m.Packages["windows-amd64"]
 	}
+	if !ok && strings.HasPrefix(platform, "linux-") {
+		// Linux hosts (including the container image with Eclipse Temurin JRE 21)
+		// run the platform-independent JRE-less JVM package when no arch-specific
+		// Linux archive is listed.
+		p, ok = m.Packages["jvm"]
+	}
 	if !ok {
 		return enginePackage{}, fmt.Errorf("tvbox: 暂时没有适用于 %s 的安卓源引擎安装包", platform)
 	}
@@ -1077,7 +1084,7 @@ func (c *Client) downloadTo(ctx context.Context, src string, w io.Writer, onProg
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("tvbox: 下载 T3 引擎失败：%w", &statusError{Code: resp.StatusCode, Host: req.URL.Host})
+		return fmt.Errorf("tvbox: 下载 T3 引擎失败：%w", &statusError{Code: resp.StatusCode, Host: responseHost(resp, req)})
 	}
 	total := resp.ContentLength
 	if total > maxCompanionZipBytes {
@@ -1256,6 +1263,23 @@ func engineJavaMatches(bin, name, goos, goarch string) bool {
 		defer f.Close()
 		return (goarch == "amd64" && f.Machine == pe.IMAGE_FILE_MACHINE_AMD64) ||
 			(goarch == "arm64" && (f.Machine == pe.IMAGE_FILE_MACHINE_ARM64 || f.Machine == pe.IMAGE_FILE_MACHINE_AMD64))
+	case "linux":
+		if name != "java" {
+			return false
+		}
+		f, err := elf.Open(bin)
+		if err != nil {
+			return false
+		}
+		defer f.Close()
+		switch goarch {
+		case "amd64":
+			return f.Machine == elf.EM_X86_64
+		case "arm64":
+			return f.Machine == elf.EM_AARCH64
+		default:
+			return true
+		}
 	default:
 		return name == "java"
 	}
@@ -1412,7 +1436,7 @@ func (c *Client) CompanionUIEvents(ctx context.Context, after int64, waitMs int)
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		return nil, &statusError{Code: resp.StatusCode, Host: req.URL.Host}
+		return nil, &statusError{Code: resp.StatusCode, Host: responseHost(resp, req)}
 	}
 	var out CompanionUIEventsResp
 	if err := json.Unmarshal(data, &out); err != nil {

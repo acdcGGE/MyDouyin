@@ -80,6 +80,7 @@ func (c *Client) SaveCookies(cs []Cookie) error {
 	l := loginFromCookies(cs)
 	c.login.Store(&l)
 	c.needAnon.Store(false)
+	c.generalVerifyUntil.Store(0)
 	return nil
 }
 
@@ -97,6 +98,7 @@ func (c *Client) Logout() error {
 		}
 	}
 	c.login.Store(nil)
+	c.generalVerifyUntil.Store(0)
 	if !c.loadCachedDevice() {
 		c.needAnon.Store(true)
 	}

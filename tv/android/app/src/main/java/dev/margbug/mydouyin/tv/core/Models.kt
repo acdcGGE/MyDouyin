@@ -16,6 +16,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 /** One JSON configuration for every boundary with the Go core (verified by ContractJsonTest). */
 val CoreJson = Json {
@@ -334,6 +336,8 @@ data class PlaySession(
     val title: String = "",
     val subtitle: String = "",
     val author: String = "",
+    val authorId: String = "",
+    val authorAvatar: String = "",
     val cover: String = "",
     val isLive: Boolean = false,
     val isVertical: Boolean = false,
@@ -424,10 +428,15 @@ data class CommentPage(val items: List<Comment> = emptyList(), val nextCursor: S
 @Serializable
 data class SearchSection(
     val source: Mode,
+    val kind: String = "",
     val label: String = source.fallbackLabel,
     val items: List<MediaCard> = emptyList(),
     val error: String = "",
-)
+    val nextCursor: String = "",
+) {
+    /** Stable key within a SearchResponse when a mode returns multiple categorized sections. */
+    val sectionKey: String get() = if (kind.isEmpty()) source.id else "${source.id}:$kind"
+}
 
 @Serializable
 data class SearchResponse(val sections: List<SearchSection> = emptyList())
@@ -455,6 +464,18 @@ data class DanmakuItem(
 /** The 1-based episode number a card carries (0 = none) as the 0-based index [PlayRequest] wants. */
 val MediaCard.episodeIndex: Int get() = (episode - 1).coerceAtLeast(0)
 
+/** True when this card represents a creator/user profile (e.g. Douyin user search). */
+val MediaCard.isUserCard: Boolean
+    get() = extra["kind"]?.jsonPrimitive?.contentOrNull == "user" || id.startsWith("user:")
+
+/** Creator identifier (`sec_uid` for Douyin) carried by a video, live, or user card. */
+val MediaCard.creatorAuthorId: String
+    get() = authorId.ifEmpty { if (id.startsWith("user:")) id.removePrefix("user:") else "" }
+
+/** Proxied avatar URL carried by a user card or a video card's extra metadata. */
+val MediaCard.authorAvatarUrl: String
+    get() = if (isUserCard) cover else extra["authorAvatar"]?.jsonPrimitive?.contentOrNull.orEmpty()
+
 @Serializable
 data class DanmakuPage(val items: List<DanmakuItem> = emptyList())
 
@@ -467,7 +488,24 @@ data class SourceEntry(
     val name: String = "",
     val url: String = "",
     val kind: String = "",
+    val userAgent: String = "",
     val active: Boolean = false,
+    val fromSub: Boolean = false,
+)
+
+@Serializable
+data class AddSourceRequest(
+    val kind: String,
+    val name: String = "",
+    val url: String,
+    val userAgent: String = "",
+)
+
+@Serializable
+data class AddSourceResult(
+    val id: String = "",
+    val kind: String = "",
+    val name: String = "",
 )
 
 @Serializable
@@ -643,12 +681,43 @@ data class PairRequest(val host: String, val port: Int, val code: String)
 data class PairResult(val paired: Boolean = false, val peerId: String = "", val peerName: String = "")
 
 @Serializable
+data class SavedCompanion(
+    val peerId: String = "",
+    val peerName: String = "",
+    val host: String = "",
+    val port: Int = 0,
+    val version: String = "",
+    val active: Boolean = false,
+    val online: Boolean = false,
+    val capabilities: List<String> = emptyList(),
+    val lastSyncAt: String = "",
+    val hasSnapshot: Boolean = false,
+    val snapshotFiles: Int = 0,
+)
+
+@Serializable
 data class CompanionStatus(
     val paired: Boolean = false,
     val online: Boolean = false,
     val peerId: String = "",
     val peerName: String = "",
+    val host: String = "",
+    val port: Int = 0,
     val capabilities: List<String> = emptyList(),
+    val lastSyncAt: String = "",
+    val saved: List<SavedCompanion> = emptyList(),
+)
+
+@Serializable
+data class ActivateCompanionRequest(val peerId: String)
+
+@Serializable
+data class ActivateCompanionResult(
+    val ok: Boolean = false,
+    val peerId: String = "",
+    val peerName: String = "",
+    val online: Boolean = false,
+    val appliedSnapshot: Boolean = false,
     val lastSyncAt: String = "",
 )
 

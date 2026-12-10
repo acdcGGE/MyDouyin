@@ -1,4 +1,15 @@
 {
+  "activateCompanionRequest": {
+    "peerId": "peer-2"
+  },
+  "activateCompanionResult": {
+    "ok": true,
+    "peerId": "peer-2",
+    "peerName": "MyDouyin NAS",
+    "online": false,
+    "appliedSnapshot": true,
+    "lastSyncAt": "2026-12-02T10:00:00Z"
+  },
   "authStatus": {
     "modes": {
       "bili": {
@@ -78,11 +89,47 @@
       "handoff",
       "history"
     ],
+    "host": "192.168.1.10",
     "lastSyncAt": "2026-12-03T18:00:00Z",
     "online": true,
     "paired": true,
     "peerId": "peer-1",
-    "peerName": "书房电脑"
+    "peerName": "书房电脑",
+    "port": 43220,
+    "saved": [
+      {
+        "peerId": "peer-1",
+        "peerName": "书房电脑",
+        "host": "192.168.1.10",
+        "port": 43220,
+        "version": "1",
+        "active": true,
+        "online": true,
+        "capabilities": [
+          "handoff",
+          "history"
+        ],
+        "lastSyncAt": "2026-12-03T18:00:00Z",
+        "hasSnapshot": true,
+        "snapshotFiles": 3
+      },
+      {
+        "peerId": "peer-2",
+        "peerName": "MyDouyin NAS",
+        "host": "192.168.1.20",
+        "port": 43220,
+        "version": "1",
+        "active": false,
+        "online": false,
+        "capabilities": [
+          "export",
+          "tvbox-engine"
+        ],
+        "lastSyncAt": "2026-12-02T10:00:00Z",
+        "hasSnapshot": true,
+        "snapshotFiles": 2
+      }
+    ]
   },
   "danmakuPage": {
     "items": [
@@ -352,6 +399,8 @@
     "title": "标题",
     "subtitle": "第1集",
     "author": "UP主",
+    "authorId": "12345",
+    "authorAvatar": "http://127.0.0.1:43210/api/v1/image?url=https%3A%2F%2Fexample.com%2Fa.jpg\u0026source=bili",
     "cover": "http://127.0.0.1:43210/api/v1/image?url=https%3A%2F%2Fexample.com%2Fc.jpg\u0026source=bili",
     "isLive": false,
     "isVertical": false,
@@ -485,6 +534,7 @@
     "sections": [
       {
         "source": "bili",
+        "kind": "video",
         "label": "B站",
         "items": [
           {

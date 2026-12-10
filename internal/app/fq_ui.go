@@ -413,9 +413,12 @@ func (a *app) fqShelfCard(c *ui.Context, f *fqApp, it fq.ShelfItem) ui.Element {
 				} else if it.LastItemID != "" {
 					badge = "阅读中"
 				}
-				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(24, 8, 7, 8).AlignItems(ui.Center).
+				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(24, 8, 7, 8).Gap(4).AlignItems(ui.Center).
 					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.80), 180).Children(func() {
 					ui.Text(c, tl(badge)).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					if score := fq.NormalizeBookScore(it.Score); score != "" {
+						ui.Text(c, fmt.Sprintf("★ %s", score)).FontSize(11).FontWeight(700).TextColor(ui.Hex("#ffd166")).SingleLine()
+					}
 				})
 			})
 			ui.Column(c).Gap(2).Children(func() {
@@ -434,6 +437,7 @@ func (a *app) fqShelfCard(c *ui.Context, f *fqApp, it fq.ShelfItem) ui.Element {
 				Author:       it.Author,
 				CoverURL:     it.CoverURL,
 				Category:     it.Category,
+				Score:        it.Score,
 				ChapterCount: it.ChapterTotal,
 			})
 		}
@@ -729,6 +733,11 @@ func (a *app) fqRecentView(c *ui.Context, f *fqApp) {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						rawText(c, fqFirstNonEmpty(it.Title, it.BookID)).FontSize(14.5).FontWeight(600).
 							TextColor(onOff(row.Hovered(), pal.accent, pal.strong)).SingleLine().Shrink(1).MinWidth(0)
+						if score := fq.NormalizeBookScore(it.Score); score != "" {
+							ui.Row(c).Height(20).PaddingX(6).Radius(5).AlignItems(ui.Center).Background(ui.Hex("#e6a23c").Alpha(0.14)).Children(func() {
+								ui.Text(c, tl(fmt.Sprintf("★ %s 分", score))).FontSize(11).FontWeight(700).TextColor(ui.Hex("#e6a23c")).SingleLine()
+							})
+						}
 						if fqNormSource(it.SourceID) != fq.BuiltinSourceID {
 							ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(pal.press).Children(func() {
 								rawText(c, f.sourceLabel(it.SourceID)).FontSize(10).TextColor(pal.muted).SingleLine()
@@ -764,6 +773,7 @@ func (a *app) fqRecentView(c *ui.Context, f *fqApp) {
 								Author:       it.Author,
 								CoverURL:     it.CoverURL,
 								Category:     it.Category,
+								Score:        it.Score,
 								ChapterCount: it.ChapterTotal,
 							}, it.ChapterTotal)
 						}
@@ -783,6 +793,7 @@ func (a *app) fqRecentView(c *ui.Context, f *fqApp) {
 								Author:       it.Author,
 								CoverURL:     it.CoverURL,
 								Category:     it.Category,
+								Score:        it.Score,
 								ChapterCount: it.ChapterTotal,
 							})
 						}
@@ -988,8 +999,17 @@ func (a *app) fqDetailHero(c *ui.Context, f *fqApp, d *fqDetailState, sum fq.Boo
 							rawText(c, sum.Category).FontSize(11.5).TextColor(pal.muted).SingleLine()
 						})
 					}
-					if sum.Score != "" && sum.Score != "0" && sum.Score != "0.0" {
-						ui.Text(c, tl(sum.Score+" 分")).FontSize(12.5).FontWeight(700).TextColor(ui.Hex("#e6a23c")).SingleLine()
+					if score := fq.NormalizeBookScore(sum.Score); score != "" {
+						ui.Row(c).Height(24).PaddingX(9).Radius(6).AlignItems(ui.Center).Background(ui.Hex("#e6a23c").Alpha(0.16)).Children(func() {
+							ui.Text(c, tl(fmt.Sprintf("★ %s 分", score))).FontSize(12.5).FontWeight(700).TextColor(ui.Hex("#e6a23c")).SingleLine()
+						})
+						scoreCount := d.reviews.scoreCount
+						if scoreCount <= 0 && d.detail != nil {
+							scoreCount = d.detail.ScoreCount
+						}
+						if scoreCount > 0 {
+							ui.Text(c, tl(fmt.Sprintf("%s 人评分", fqFormatCompactCount(scoreCount)))).FontSize(11.5).TextColor(pal.faint).SingleLine()
+						}
 					}
 				})
 
@@ -1255,8 +1275,8 @@ func (a *app) fqPosterCard(c *ui.Context, f *fqApp, b fq.BookSummary) ui.Element
 				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.05))
 			}
 			status := fqStatusLabel(b.CreationStatus, "")
-			hasScore := b.Score != "" && b.Score != "0" && b.Score != "0.0"
-			if status != "" || hasScore {
+			score := fq.NormalizeBookScore(b.Score)
+			if status != "" || score != "" {
 				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(22, 8, 6, 8).Gap(4).AlignItems(ui.Center).
 					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.78), 180).Children(func() {
 					if status != "" {
@@ -1264,8 +1284,8 @@ func (a *app) fqPosterCard(c *ui.Context, f *fqApp, b fq.BookSummary) ui.Element
 					} else {
 						ui.Spacer(c)
 					}
-					if hasScore {
-						ui.Text(c, rawStr(b.Score)).FontSize(11.5).FontWeight(700).TextColor(ui.Hex("#ffd166")).SingleLine()
+					if score != "" {
+						ui.Text(c, fmt.Sprintf("★ %s", score)).FontSize(11.5).FontWeight(700).TextColor(ui.Hex("#ffd166")).SingleLine()
 					}
 				})
 			}
@@ -1322,8 +1342,10 @@ func (a *app) fqWideBookCard(c *ui.Context, f *fqApp, b fq.BookSummary, rankNum 
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				rawText(c, fqFirstNonEmpty(b.Title, b.BookID)).FontSize(15).FontWeight(700).
 					TextColor(onOff(hovered, pal.accent, pal.strong)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-				if b.Score != "" && b.Score != "0" && b.Score != "0.0" {
-					ui.Text(c, tl(b.Score+" 分")).FontSize(12).FontWeight(700).TextColor(ui.Hex("#e6a23c")).SingleLine()
+				if score := fq.NormalizeBookScore(b.Score); score != "" {
+					ui.Row(c).Height(21).PaddingX(7).Radius(5).AlignItems(ui.Center).Background(ui.Hex("#e6a23c").Alpha(0.14)).Shrink(0).Children(func() {
+						ui.Text(c, tl(fmt.Sprintf("★ %s 分", score))).FontSize(11.5).FontWeight(700).TextColor(ui.Hex("#e6a23c")).SingleLine()
+					})
 				}
 			})
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {

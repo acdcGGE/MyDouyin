@@ -245,7 +245,12 @@ func (a *app) exportFQTTSSettings() *fqTTSSettingsJSON {
 		limPtr = &v
 	}
 	out := fqTTSSettingsJSON{
-		Provider:       onOff(prov == tts.ProviderSystem, "", prov),
+		// The platform's default engine is not persisted either: a Linux
+		// build's loadDefaults makes Piper the provider, and writing it back
+		// as an explicit choice would make a fresh app's settings and a
+		// reloaded one's differ (upstream's softwareRender round-trip test
+		// caught that).
+		Provider:       onOff(prov == tts.ProviderSystem || prov == fqTTSDefaultProvider(), "", prov),
 		SystemVoice:    sysVoice,
 		OpenAIBaseURL:  baseURL,
 		OpenAIModel:    model,

@@ -93,7 +93,8 @@ func (a *app) playToggle() func() {
 		if p := a.activePlugin(); p != nil && p.player != nil && !p.player.paused && !p.player.finished {
 			toggle = a.pluginTogglePlay
 		}
-	case a.mode == modeXimalaya && a.xmActivelyPlaying():
+	}
+	if toggle == nil && a.xmActivelyPlaying() {
 		toggle = a.xmTogglePlay
 	}
 	return toggle
@@ -254,15 +255,70 @@ func (a *app) makeTray() bool {
 	a.tray = tray
 	tray.OnClick(a.showFromTray)
 	tray.OnRightClick(func() {
-		tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-			{Label: tl("打开 MyDouyin"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showFromTray() }},
-			mygo.Separator(),
-			{Label: tl("退出"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quit() }},
-		}))
+		tray.SetMenu(mygo.NewMenu(a.trayMenuItems()))
 		defer tray.SetMenu(nil)
 		tray.PopUpMenu()
 	})
 	return true
+}
+
+func (a *app) trayMenuItems() []*mygo.MenuItem {
+	var items []*mygo.MenuItem
+	if a.xmPlaying() {
+		pl := &a.xm.player
+		title := xmFirstNonEmpty(pl.track.Title, pl.album.Title, tl("喜马拉雅"))
+		subtitle := ""
+		if pl.track.Title != "" {
+			subtitle = xmFirstNonEmpty(pl.album.Title, pl.track.Author)
+		}
+		items = append(items, &mygo.MenuItem{
+			Label:    rawStr(title),
+			Subtitle: rawStr(subtitle),
+			Disabled: true,
+		})
+		playLabel := "播放"
+		if a.xmActivelyPlaying() {
+			playLabel = "暂停"
+		}
+		items = append(items, &mygo.MenuItem{
+			Label: tl(playLabel),
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.xmTogglePlay()
+				a.redraw()
+			},
+		})
+		if pl.canStep(-1) {
+			items = append(items, &mygo.MenuItem{
+				Label: tl("上一集"),
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.xmStepTrack(-1)
+					a.redraw()
+				},
+			})
+		}
+		if pl.canStep(1) {
+			items = append(items, &mygo.MenuItem{
+				Label: tl("下一集"),
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.xmStepTrack(1)
+					a.redraw()
+				},
+			})
+		}
+		items = append(items, &mygo.MenuItem{
+			Label: tl("停止"),
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.xmStopAudio()
+				a.redraw()
+			},
+		}, mygo.Separator())
+	}
+	items = append(items,
+		&mygo.MenuItem{Label: tl("打开 MyDouyin"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showFromTray() }},
+		mygo.Separator(),
+		&mygo.MenuItem{Label: tl("退出"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quit() }},
+	)
+	return items
 }
 
 // showFromTray brings the window back from the tray, restored if it went

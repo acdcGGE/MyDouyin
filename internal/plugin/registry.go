@@ -108,6 +108,13 @@ var (
 	builtinInitErr error
 )
 
+// preinstalledBuiltins names embedded plugins that mount automatically on first
+// launch. Other directories under builtin/ (such as radio) serve as official
+// Plugin Market seed bundles installed on demand via SeedMarketItems/BuiltinBundle.
+var preinstalledBuiltins = map[string]bool{
+	"dongpian": true,
+}
+
 func loadBuiltinPlugins() ([]builtinBundle, error) {
 	builtinOnce.Do(func() {
 		entries, err := fs.ReadDir(builtinFS, "builtin")
@@ -116,7 +123,7 @@ func loadBuiltinPlugins() ([]builtinBundle, error) {
 			return
 		}
 		for _, de := range entries {
-			if !de.IsDir() || strings.HasPrefix(de.Name(), ".") {
+			if !de.IsDir() || strings.HasPrefix(de.Name(), ".") || !preinstalledBuiltins[de.Name()] {
 				continue
 			}
 			sub, err := fs.Sub(builtinFS, "builtin/"+de.Name())
@@ -255,10 +262,12 @@ func (r *Registry) Reload() error {
 	}
 
 	uninstalled := readUninstalledBuiltins(r.opts.PluginsDir)
+	builtinVersions := make(map[string]string, len(builtins))
 	for _, b := range builtins {
 		if uninstalled[b.manifest.ID] {
 			continue
 		}
+		builtinVersions[b.manifest.ID] = strings.TrimSpace(b.manifest.Version)
 		cp := b.compiled
 		add(b.manifest, func(m Manifest, cfg RuntimeConfig, h *HistoryStore) (Instance, error) {
 			return newScriptInstance(m, cfg, h, cp)
@@ -275,6 +284,9 @@ func (r *Registry) Reload() error {
 				dirFS := os.DirFS(pdir)
 				m, err := readManifestFromFS(dirFS, false, pdir)
 				if err != nil {
+					continue
+				}
+				if bVer, isBuiltin := builtinVersions[m.ID]; isBuiltin && bVer != "" && strings.TrimSpace(m.Version) != "" && CompareVersions(bVer, m.Version) > 0 {
 					continue
 				}
 				srcDir := pdir
@@ -525,7 +537,7 @@ func (r *Registry) Uninstall(id string) error {
 	if err := os.RemoveAll(filepath.Join(r.opts.PluginsDir, id)); err != nil {
 		return err
 	}
-	if _, isBuiltin := BuiltinBundle(id); isBuiltin {
+	if preinstalledBuiltins[id] {
 		if err := markBuiltinUninstalled(r.opts.PluginsDir, id); err != nil {
 			return err
 		}
