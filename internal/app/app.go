@@ -683,7 +683,9 @@ type app struct {
 	acfunHistory []acfun.HistoryItem
 	// acfunLikeScanAt is when 我的点赞 last scanned 观看历史/收藏 for outside
 	// likes, Unix milliseconds.
-	acfunLikeScanAt     int64
+	acfunLikeScanAt int64
+	// acfunDanmakuOff is MyAcFun's 弹幕默认关闭, from 设置 → 各模式专属.
+	acfunDanmakuOff     bool
 	fq                  *fqApp
 	ml                  *liveApp
 	xm                  *xmApp
