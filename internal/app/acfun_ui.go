@@ -1669,19 +1669,200 @@ func (a *app) acfunCard(c *ui.Context, d *acfunApp, v acfun.Video) ui.Element {
 	return col
 }
 
-// acfunMonkeyView is the 猴子推荐 section: AcFun's daily hand-picked videos.
+// acfunMonkeyView is the 猴子推荐 section: AcFun's daily hand-picked videos,
+// with the 香蕉榜 beside them as a second tab.
 func (a *app) acfunMonkeyView(c *ui.Context, d *acfunApp) {
 	ui.Column(c.Key("acfun-monkey")).Fill().Children(func() {
 		ui.Row(c.Key("acfun-monkey-head")).Height(46).Padding(0, 24, 10, 24).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl("猴子推荐")).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
 			ui.Text(c, tl("吃我五蕉啦！")).FontSize(12).TextColor(pal.faint).SingleLine()
+			for i, label := range []string{"每日推荐", "香蕉榜"} {
+				on := d.monkeyTab == i
+				b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-monkey-tab:%d", i))).Height(26).PaddingX(10).Radius(8).
+					FocusRing(false).Label(tl(label))
+				switch {
+				case on:
+					b.Background(pal.accent.Alpha(0.12))
+				case b.Hovered():
+					b.Background(pal.hover)
+				}
+				b.Children(func() {
+					ui.Text(c, tl(label)).FontSize(12.5).FontWeight(onOff(on, 700, 500)).
+						TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
+				})
+				if b.Clicked() && !on {
+					d.monkeyTab = i
+					if i == 0 {
+						a.acfunLoadMonkey(d, false)
+					} else {
+						a.acfunLoadBanana(d, d.bananaKind, false)
+					}
+				}
+			}
 			ui.Box(c).Grow(1)
 			if ui.Button(c.Key("acfun-monkey-refresh"), tl("刷新")).Clicked() {
-				a.acfunLoadMonkey(d, true)
+				if d.monkeyTab == 0 {
+					a.acfunLoadMonkey(d, true)
+				} else {
+					a.acfunLoadBanana(d, d.bananaKind, true)
+				}
 			}
 		})
+		if d.monkeyTab == 1 {
+			a.acfunBananaView(c, d)
+			return
+		}
 		a.acfunGrid(c, d, &d.monkey, func() {}, func() { a.acfunLoadMonkey(d, true) }, nil)
 	})
+}
+
+// acfunBananaView is the 香蕉榜 tab: AcFun's banana ranking for videos and,
+// through the 文章 rank list, for articles.
+func (a *app) acfunBananaView(c *ui.Context, d *acfunApp) {
+	kind := d.bananaKind
+	if kind < 0 || kind > 1 {
+		kind = 0
+	}
+	l := &d.banana[kind]
+	if kind == 0 && len(l.items) == 0 && !l.loading && l.err == "" && l.gen == 0 {
+		a.acfunLoadBanana(d, kind, false)
+	}
+	ui.Row(c.Key("acfun-banana-filters")).Height(40).Padding(0, 24, 6, 24).Gap(8).AlignItems(ui.Center).Children(func() {
+		for i, label := range []string{"视频", "文章"} {
+			on := kind == i
+			b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-banana-kind:%d", i))).Height(26).PaddingX(12).Radius(13).
+				FocusRing(false).Label(tl(label))
+			switch {
+			case on:
+				b.Background(pal.accent)
+			case b.Hovered():
+				b.Background(pal.hover).Border(1, pal.searchBorder)
+			default:
+				b.Background(pal.searchTint).Border(1, pal.searchBorder)
+			}
+			b.Children(func() {
+				ui.Text(c, tl(label)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).
+					TextColor(onOff(on, white, pal.muted)).SingleLine()
+			})
+			if b.Clicked() && !on {
+				d.bananaKind = i
+				a.acfunLoadBanana(d, i, false)
+			}
+		}
+		ui.Box(c).Width(10)
+		for _, p := range []struct {
+			period acfun.RankPeriod
+			label  string
+		}{{acfun.RankDay, "日榜"}, {acfun.RankWeek, "周榜"}} {
+			on := l.period == p.period || (l.period == "" && p.period == acfun.RankDay)
+			b := ui.ButtonBase(c.Key("acfun-banana-period:" + string(p.period))).Height(26).PaddingX(10).Radius(8).
+				FocusRing(false).Label(tl(p.label))
+			switch {
+			case on:
+				b.Background(pal.accent.Alpha(0.12))
+			case b.Hovered():
+				b.Background(pal.hover)
+			}
+			b.Children(func() {
+				ui.Text(c, tl(p.label)).FontSize(12.5).FontWeight(onOff(on, 700, 500)).
+					TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
+			})
+			if b.Clicked() && l.period != p.period {
+				l.period = p.period
+				l.loaded = false
+				l.err = ""
+				a.acfunLoadBanana(d, kind, true)
+			}
+		}
+	})
+
+	switch {
+	case l.err != "" && len(l.items) == 0:
+		ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
+			ui.Text(c, tl(l.err)).FontSize(12.5).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
+			if ui.Button(c.Key("acfun-banana-retry"), tl("重试")).Clicked() {
+				a.acfunLoadBanana(d, kind, true)
+			}
+		})
+	case len(l.items) == 0 && !l.loaded:
+		ui.Column(c).Grow(1).Center().Children(func() {
+			ui.Text(c, tl("载入香蕉榜中…")).FontSize(12.5).TextColor(pal.faint)
+		})
+	case len(l.items) == 0:
+		ui.Column(c).Grow(1).Center().Children(func() {
+			ui.Text(c, tl("这个榜单还没有内容")).FontSize(12.5).TextColor(pal.faint)
+		})
+	default:
+		n := len(l.items)
+		l.list.KeepOffset = true
+		l.list.Key = func(row int) any { return row }
+		ui.List(c.Key("acfun-banana-list"), &l.list, n, func(row int) {
+			a.acfunBananaRow(c, d, l.items[row], row)
+		}).Grow(1).Padding(4, 24, 0, 24)
+	}
+}
+
+// acfunBananaRow is one ranked entry: its place, the cover, the title with its
+// UP, and the bananas that put it there.
+func (a *app) acfunBananaRow(c *ui.Context, d *acfunApp, it acfun.BananaItem, i int) {
+	b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-banana:%d:%d", it.Kind, i))).FillWidth().Row().
+		AlignItems(ui.Start).Gap(12).Padding(10, 0, 10, 0).FocusRing(false).Label(tl(it.Title))
+	b.Children(func() {
+		ui.Box(c).Width(26).Height(26).Radius(13).Center().
+			Background(onOff(i < 3, pal.accent.Alpha(0.16), pal.searchTint)).Children(func() {
+			ui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(12.5).FontWeight(700).
+				TextColor(onOff(i < 3, pal.accent, pal.faint))
+		})
+		if it.Cover != "" {
+			cover := ui.Box(c).Width(140).Height(80).Radius(8).Clip().Background(pal.well)
+			cover.Children(func() {
+				if d.img != nil {
+					if bmp := d.img.getSized(it.Cover, coverEdge); bmp != nil {
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+					}
+				}
+				if b.Hovered() {
+					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.06))
+				}
+			})
+		}
+		ui.Column(c).Grow(1).Gap(5).Children(func() {
+			title := ui.Text(c, tl(it.Title)).FontSize(14.5).FontWeight(600).TextColor(pal.text).MaxLines(2)
+			if b.Hovered() {
+				title.TextColor(pal.strong)
+			}
+			meta := it.Author
+			for _, part := range []string{it.Date, onOff(it.Views != "", it.Views+" 播放", "")} {
+				if strings.TrimSpace(part) == "" {
+					continue
+				}
+				if meta != "" {
+					meta += " · "
+				}
+				meta += part
+			}
+			if meta != "" {
+				ui.Text(c, tl(meta)).FontSize(12).TextColor(pal.faint).SingleLine()
+			}
+		})
+		ui.Row(c.Key("acfun-banana-count")).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, tl("香蕉")).FontSize(11.5).TextColor(pal.faint).SingleLine()
+			ui.Text(c, acfunCountText(it.Bananas)).FontSize(13).FontWeight(700).TextColor(pal.accent).SingleLine()
+		})
+	})
+	if b.Clicked() {
+		if it.Kind == 3 {
+			a.acfunOpenArticleItem(d, acfun.Article{
+				ID: it.ID, Title: it.Title, Cover: it.Cover, Author: it.Author,
+				AuthorID: it.AuthorID, Views: it.Views, Time: it.Date,
+			})
+			return
+		}
+		a.acfunPlay(d, acfun.Video{
+			ID: it.ID, Title: it.Title, Cover: it.Cover, Author: it.Author,
+			AuthorID: it.AuthorID, Views: it.Views, Duration: it.Duration,
+		})
+	}
 }
 
 // acfunLiveView is the 直播 section. Rooms play in the built-in player; the

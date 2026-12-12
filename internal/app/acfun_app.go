@@ -26,20 +26,26 @@ import (
 // acfunApp is the state of the MyAcFun mode: the rank feed, search results and
 // the single video open in the built-in player.
 type acfunApp struct {
-	img            *images
-	svc            acfun.Service
-	searchBox      ui.Handle
-	focusSearch    bool
-	section        int
-	tab            int
-	channel        string
-	subChannel     string
-	channels       []acfun.Channel
-	chLoad         bool
-	chLoading      bool
-	feed           acfunList
-	search         acfunList
-	monkey         acfunList
+	img         *images
+	svc         acfun.Service
+	searchBox   ui.Handle
+	focusSearch bool
+	section     int
+	tab         int
+	channel     string
+	subChannel  string
+	channels    []acfun.Channel
+	chLoad      bool
+	chLoading   bool
+	feed        acfunList
+	search      acfunList
+	monkey      acfunList
+	// monkeyTab is 0 for 每日推荐 and 1 for 香蕉榜.
+	monkeyTab int
+	// banana holds the 香蕉榜 of each kind: [0] 视频, [1] 文章.
+	banana [2]acfunBananaList
+	// bananaKind is the 香蕉榜 kind on screen: 0 视频, 1 文章.
+	bananaKind     int
 	live           acfunLive
 	theater        acfunTheater
 	series         *acfunTheaterSeries
@@ -117,6 +123,18 @@ type acfunList struct {
 }
 
 // acfunLive is the 直播 section's room list.
+// acfunBananaList is one 香蕉榜 window: the ranking of a kind in a period.
+type acfunBananaList struct {
+	kind    int              // 2 视频, 3 文章
+	period  acfun.RankPeriod // 日榜 / 三日 / 周榜
+	items   []acfun.BananaItem
+	loading bool
+	loaded  bool
+	err     string
+	gen     int
+	list    ui.ListState
+}
+
 type acfunLive struct {
 	items   []acfun.LiveRoom
 	loading bool
@@ -942,6 +960,53 @@ func (a *app) acfunLoadMonkey(d *acfunApp, force bool) {
 				return
 			}
 			d.monkey.items, d.monkey.loaded = items, true
+		})
+	}()
+}
+
+// acfunLoadBanana fills one 香蕉榜 window: kind 0 ranks videos, 1 articles.
+func (a *app) acfunLoadBanana(d *acfunApp, kind int, force bool) {
+	if d == nil || kind < 0 || kind > 1 {
+		return
+	}
+	l := &d.banana[kind]
+	if l.loading || (l.loaded && !force) {
+		return
+	}
+	if l.period == "" {
+		l.period = acfun.RankDay
+	}
+	l.kind = 2
+	if kind == 1 {
+		l.kind = 3
+	}
+	l.gen++
+	gen := l.gen
+	l.loading, l.err = true, ""
+	k, period := l.kind, l.period
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		items, err := d.svc.BananaRank(ctx, k, period)
+		cancel()
+		a.post(func() {
+			if a.ac != d || l.gen != gen {
+				return
+			}
+			l.loading = false
+			if err != nil {
+				l.err = "加载失败：" + err.Error()
+				return
+			}
+			if k == 3 {
+				// AcFun has no banana-sorted article list; its 文章 rank is by
+				// reads, so sort the window by bananas here.
+				items = append([]acfun.BananaItem(nil), items...)
+				sort.SliceStable(items, func(i, j int) bool {
+					return items[i].Bananas > items[j].Bananas
+				})
+			}
+			l.items, l.loaded = items, true
+			l.list = ui.ListState{}
 		})
 	}()
 }
@@ -4782,6 +4847,15 @@ func acfunCoinValue(s string) int64 {
 		v *= 10000
 	}
 	return int64(v)
+}
+
+// acfunCountText renders a counter the way AcFun does: raw digits under a
+// myriad, "X.X万" above.
+func acfunCountText(n int64) string {
+	if n < 10000 {
+		return strconv.FormatInt(n, 10)
+	}
+	return fmt.Sprintf("%.1f万", float64(n)/10000)
 }
 
 // formatAcCoins produces the same shape as AcFun's "DisplaySendAmount":

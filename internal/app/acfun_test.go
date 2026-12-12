@@ -188,6 +188,18 @@ func (f *fakeAcfunService) Danmakus(_ context.Context, id string) ([]acfun.Danma
 	return []acfun.Danmaku{{ID: 1, Body: "测试弹幕", Position: time.Second, Color: 16777215, Mode: 1}}, nil
 }
 
+func (f *fakeAcfunService) BananaRank(_ context.Context, kind int, period acfun.RankPeriod) ([]acfun.BananaItem, error) {
+	if kind == 3 {
+		return []acfun.BananaItem{
+			{Kind: 3, ID: "49070001", Title: "香蕉榜文章甲", Author: "文章作者甲", Views: "1.2万", Bananas: 12, Date: "2026-12-12"},
+			{Kind: 3, ID: "49070003", Title: "香蕉榜文章乙", Author: "文章作者乙", Views: "8888", Bananas: 80, Date: "2026-12-12"},
+		}, nil
+	}
+	return []acfun.BananaItem{
+		{Kind: 2, ID: "49070002", Title: "香蕉榜视频乙", Author: "视频作者", Views: "8888", Bananas: 1525, Duration: time.Minute},
+	}, nil
+}
+
 func (f *fakeAcfunService) Comments(_ context.Context, id string, page int) (acfun.CommentPage, error) {
 	return acfun.CommentPage{Items: []acfun.Comment{
 		{ID: 11, User: "评论者甲", Text: "测试评论内容", Date: "刚刚", Likes: 3},
@@ -609,6 +621,59 @@ func TestAcfunDanmakuRailJump(t *testing.T) {
 	vp.mu.Unlock()
 	if len(seeks) == 0 || seeks[len(seeks)-1] != time.Second {
 		t.Fatalf("danmaku click did not seek to its timecode: %v", seeks)
+	}
+}
+
+func TestAcfunBananaRank(t *testing.T) {
+	a := withRoots(&app{
+		pages:        []*page{stub("推荐", 1)},
+		posted:       make(chan func(), 64),
+		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
+		volume:       1,
+		speeds:       [modeCount]float64{modeAcfun: 1},
+		mode:         modeAcfun,
+		openAcfunStream: func(_ context.Context, rawURL string, opts media.StreamOptions, _, _ bool) (players, error) {
+			return players{vp: &fakeHGVideoPlayer{url: rawURL, opts: opts, dur: 2 * time.Minute, volume: 1, speed: 1}}, nil
+		},
+	})
+	d := &acfunApp{svc: &fakeAcfunService{}}
+	a.ac = d
+	tt := newTester(a)
+	t.Cleanup(func() { a.acfunClose(d) })
+
+	a.acfunSetSection(d, 2)
+	tt.Frame()
+	if err := tt.Click("香蕉榜"); err != nil {
+		t.Fatalf("open 香蕉榜: %v", err)
+	}
+	if !drainDrama(a, tt, func() bool { return d.banana[0].loaded }) {
+		t.Fatalf("banana videos did not load: %+v", d.banana[0])
+	}
+	tt.Frame()
+	if !tt.HasText("香蕉榜视频乙") || !tt.HasText("1525") {
+		t.Fatalf("video rank missing: %q", tt.Texts())
+	}
+
+	if err := tt.Click("文章"); err != nil {
+		t.Fatalf("switch to 文章: %v", err)
+	}
+	if !drainDrama(a, tt, func() bool { return d.banana[1].loaded }) {
+		t.Fatalf("banana articles did not load: %+v", d.banana[1])
+	}
+	tt.Frame()
+	if !tt.HasText("香蕉榜文章甲") || !tt.HasText("80") {
+		t.Fatalf("article rank missing: %q", tt.Texts())
+	}
+	// AcFun's article rank is by reads; the list re-sorts it by bananas.
+	if items := d.banana[1].items; len(items) != 2 || items[0].Bananas != 80 {
+		t.Fatalf("article rank not sorted by bananas: %+v", items)
+	}
+
+	if err := tt.Click("香蕉榜文章乙"); err != nil {
+		t.Fatalf("open article: %v", err)
+	}
+	if d.article == nil || d.article.id != "49070003" {
+		t.Fatalf("article did not open: %+v", d.article)
 	}
 }
 

@@ -86,6 +86,7 @@ type Service interface {
 	LiveProfile(ctx context.Context, userID string) (LiveProfile, error)
 	LiveCategory(ctx context.Context, authorID string) (string, error)
 	MonkeyVideos(ctx context.Context) ([]Video, error)
+	BananaRank(ctx context.Context, kind int, period RankPeriod) ([]BananaItem, error)
 	LiveRooms(ctx context.Context) ([]LiveRoom, error)
 	FollowedLiveRooms(ctx context.Context) ([]LiveRoom, error)
 	LivePlay(ctx context.Context, authorID string) (Play, error)
@@ -3332,6 +3333,105 @@ func (c *Client) MonkeyVideos(ctx context.Context) ([]Video, error) {
 			Author:   author,
 			Duration: parseClock(firstGroup(monkeyTimeRe, part)),
 			Views:    parseWatchCount(firstGroup(monkeyClickRe, part)),
+		})
+	}
+	return out, nil
+}
+
+// BananaItem is one entry of the 香蕉榜: a video (Kind 2) or an article
+// (Kind 3), with the bananas it collected in the period.
+type BananaItem struct {
+	Kind     int
+	ID       string
+	Title    string
+	Cover    string
+	Author   string
+	AuthorID string
+	Views    string
+	Bananas  int64
+	Duration time.Duration
+	Date     string
+}
+
+// BananaRank lists the 香蕉榜 of a period. AcFun ranks videos for it directly;
+// the article ranking it serves is the 文章 channel's rank list, which is what
+// kind 3 reads (and the caller re-sorts by bananas, as the site does not).
+func (c *Client) BananaRank(ctx context.Context, kind int, period RankPeriod) ([]BananaItem, error) {
+	switch period {
+	case RankDay, RankThreeDays, RankWeek:
+	default:
+		period = RankDay
+	}
+	path := "/rest/pc-direct/rank/banana"
+	q := url.Values{"rankPeriod": {string(period)}, "rankLimit": {"50"}}
+	if kind == 3 {
+		path = "/rest/pc-direct/rank/channel"
+		q.Set("channelId", "63") // 文章
+	}
+	raw, err := c.getJSON(ctx, path, q)
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Result   int `json:"result"`
+		RankList []struct {
+			ContentType   int        `json:"contentType"`
+			ContentID     flexString `json:"contentId"`
+			ResourceID    flexString `json:"resourceId"`
+			DougaID       flexString `json:"dougaId"`
+			ContentTitle  string     `json:"contentTitle"`
+			VideoCover    string     `json:"videoCover"`
+			CoverURL      string     `json:"coverUrl"`
+			UserName      string     `json:"userName"`
+			UserID        flexString `json:"userId"`
+			AuthorID      flexString `json:"authorId"`
+			Duration      int64      `json:"duration"`
+			ViewCount     flexString `json:"viewCount"`
+			ViewCountShow string     `json:"viewCountShow"`
+			BananaCount   flexString `json:"bananaCount"`
+			Contribute    int64      `json:"contributeTime"`
+		} `json:"rankList"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if env.Result != 0 {
+		return nil, errors.New("acfun: banana rank failed")
+	}
+	out := make([]BananaItem, 0, len(env.RankList))
+	seen := map[string]bool{}
+	for _, it := range env.RankList {
+		kind := it.ContentType
+		if kind != 2 && kind != 3 {
+			continue
+		}
+		id := firstNonEmpty(it.ResourceID.String(), it.ContentID.String(), it.DougaID.String())
+		id = strings.TrimSpace(id)
+		title := plainText(it.ContentTitle)
+		cover := cleanCover(it.VideoCover)
+		if cover == "" {
+			cover = cleanCover(it.CoverURL)
+		}
+		authorID := firstNonEmpty(it.AuthorID.String(), it.UserID.String())
+		views := strings.TrimSpace(it.ViewCountShow)
+		if views == "" {
+			views = formatCount(countOf(it.ViewCount))
+		}
+		if !videoIDRe.MatchString(id) || title == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, BananaItem{
+			Kind:     kind,
+			ID:       id,
+			Title:    title,
+			Cover:    cover,
+			Author:   plainText(it.UserName),
+			AuthorID: authorID,
+			Views:    views,
+			Bananas:  countOf(it.BananaCount),
+			Duration: time.Duration(it.Duration) * time.Millisecond,
+			Date:     dateOfMillis(it.Contribute),
 		})
 	}
 	return out, nil
