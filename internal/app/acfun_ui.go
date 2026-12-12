@@ -3263,7 +3263,9 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 						ui.Icon(c, iconPlay).Size(60, 60).TextColor(white).Opacity(0.85)
 					})
 				}
-				if dp.err == "" {
+				// The UP card moved to the rail's top when the video ends, so
+				// the HUD's title and author step aside for the end card.
+				if dp.err == "" && !dp.finished {
 					// Title and author are part of the control HUD: they fade
 					// with the bottom bar and take no clicks while hidden.
 					ui.Column(c).Absolute().Left(24).Right(24).Top(18).PassThrough().
@@ -3453,9 +3455,9 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 	})
 }
 
-// acfunEndScreen replaces the picture once a video ends, as AcFun's web player
-// does: the UP's avatar, name, fans and 关注, the same actions as the control
-// bar, and the first six 为你推荐 covers. A cover plays on click.
+// acfunEndScreen replaces the picture once a video ends: the first six 为你推荐
+// covers in a 3×2 grid, each playing on click. The UP's own card sits at the top
+// of the rail, so it is not repeated here.
 func (a *app) acfunEndScreen(c *ui.Context, d *acfunApp, dp *acfunPlayer, stage ui.Rect) {
 	if dp.live {
 		return
@@ -3465,56 +3467,16 @@ func (a *app) acfunEndScreen(c *ui.Context, d *acfunApp, dp *acfunPlayer, stage 
 		a.acfunLoadRelated(d, dp.video.ID)
 	}
 	over := ui.Column(c.Key("acfun-end")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-		Background(ui.RGBA(0, 0, 0, 0.86)).Padding(22, 34, 16, 34).Gap(14)
+		Background(ui.RGBA(0, 0, 0, 0.86)).Padding(16, 34, 16, 34).Gap(12)
 	over.Children(func() {
-		ui.Row(c.Key("acfun-end-head")).FillWidth().Height(54).Gap(12).AlignItems(ui.Center).Children(func() {
-			av := ui.ButtonBase(c.Key("acfun-end-avatar")).Width(52).Height(52).Radius(26).Clip().
-				FocusRing(false).Background(ui.RGBA(255, 255, 255, 0.14)).Label(tl(dp.author.Name))
-			av.Children(func() {
-				if d.img != nil {
-					if bmp := d.img.getSized(dp.author.Avatar, 104); bmp != nil {
-						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
-					}
-				}
-			})
-			if av.Clicked() {
-				a.acfunOpenUser(d, dp.author)
-			}
-			ui.Column(c.Key("acfun-end-namecol")).Gap(3).Children(func() {
-				name := ui.ButtonBase(c.Key("acfun-end-name")).FocusRing(false).Cursor(ui.CursorPointer).
-					Label(tl(dp.author.Name))
-				name.Children(func() {
-					ui.Text(c, tl(dp.author.Name)).FontSize(15).FontWeight(600).
-						TextColor(onOff(name.Hovered(), white, ui.RGBA(255, 255, 255, 0.92))).SingleLine()
-				})
-				if name.Clicked() {
-					a.acfunOpenUser(d, dp.author)
-				}
-				if dp.author.Name != "" {
-					ui.Text(c, tl(dp.author.Fans+" 粉丝")).FontSize(12).
-						TextColor(ui.RGBA(255, 255, 255, 0.55)).SingleLine()
-				}
-			})
-			a.acfunFollowButton(c, "acfun-end-follow", dp.author, true)
-			// 鼓励 sits beside 关注 as it does on the site's end card; AcFun's
-			// 鼓励 for a video is a banana handed to its UP.
-			enc := ui.ButtonBase(c.Key("acfun-end-encourage")).Height(24).PaddingX(12).Radius(7).
-				FocusRing(false).Label(tl("鼓励"))
-			enc.Background(ui.RGBA(255, 255, 255, 0.14)).Border(1, ui.RGBA(255, 255, 255, 0.3)).Children(func() {
-				ui.Text(c, tl("鼓励")).FontSize(12).FontWeight(600).
-					TextColor(onOff(enc.Hovered(), white, ui.RGBA(255, 255, 255, 0.85))).SingleLine()
-			})
-			if enc.Clicked() {
-				a.acfunThrowBanana(d)
-			}
+		ui.Row(c.Key("acfun-end-head")).FillWidth().Height(34).Gap(16).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, tl("播放完毕")).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6)).SingleLine()
 			ui.Box(c).Grow(1)
-			ui.Row(c.Key("acfun-end-actions")).Gap(16).AlignItems(ui.Center).Children(func() {
-				a.acfunEndAction(c, "acfun-end-replay", iconPlay, "重播", false, func() { a.acfunOpenStream(d) })
-				a.acfunEndAction(c, "acfun-end-like", iconHeart, "点赞", dp.liked, func() { a.acfunToggleLike(d) })
-				a.acfunEndAction(c, "acfun-end-fav", iconStar, "收藏", dp.collected, func() { a.acfunToggleFavorite(d) })
-				a.acfunEndAction(c, "acfun-end-banana", iconBanana, "投蕉", dp.bananaed, func() { a.acfunThrowBanana(d) })
-				a.acfunEndAction(c, "acfun-end-share", iconShare, "分享", false, func() { a.acfunShare(d) })
-			})
+			a.acfunEndAction(c, "acfun-end-replay", iconPlay, "重播", false, func() { a.acfunOpenStream(d) })
+			a.acfunEndAction(c, "acfun-end-like", iconHeart, "点赞", dp.liked, func() { a.acfunToggleLike(d) })
+			a.acfunEndAction(c, "acfun-end-fav", iconStar, "收藏", dp.collected, func() { a.acfunToggleFavorite(d) })
+			a.acfunEndAction(c, "acfun-end-banana", iconBanana, "投蕉", dp.bananaed, func() { a.acfunThrowBanana(d) })
+			a.acfunEndAction(c, "acfun-end-share", iconShare, "分享", false, func() { a.acfunShare(d) })
 		})
 
 		items := d.related.items
@@ -3534,6 +3496,15 @@ func (a *app) acfunEndScreen(c *ui.Context, d *acfunApp, dp *acfunPlayer, stage 
 		}
 		const gap = 14
 		cellW := (w - 2*gap) / 3
+		// The grid must also fit the picture's height: two rows of a 16:9 cover
+		// plus the two title lines under it, inside the card's padding and the
+		// header row.
+		if stage.H > 0 {
+			byHeight := ((stage.H-32-34-12-gap)/2 - 36) * 16 / 9
+			if byHeight < cellW {
+				cellW = byHeight
+			}
+		}
 		if cellW < 100 {
 			cellW = 100
 		}
@@ -3571,10 +3542,10 @@ func (a *app) acfunEndAction(c *ui.Context, key string, icon *ui.SVG, label stri
 // acfunEndThumb is one 为你推荐 cover on the end card: its picture with the view
 // and duration badges, then the title under it.
 func (a *app) acfunEndThumb(c *ui.Context, d *acfunApp, v acfun.Video, w float32, i int) {
-	b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-end-thumb:%d", i))).Width(w).Gap(6).AlignItems(ui.Start).
-		FocusRing(false).Label(tl(v.Title))
+	b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-end-thumb:%d", i))).Width(w).Column().
+		AlignItems(ui.Stretch).Justify(ui.Start).Gap(6).FocusRing(false).Label(tl(v.Title))
 	b.Children(func() {
-		cover := ui.Box(c).Width(w).Height(w * 9 / 16).Radius(8).Clip().
+		cover := ui.Box(c).AspectRatio(16.0 / 9.0).Radius(8).Clip().
 			Background(ui.RGBA(255, 255, 255, 0.08))
 		cover.Children(func() {
 			if d.img != nil {
@@ -4420,12 +4391,67 @@ func (a *app) acfunEpisodePane(c *ui.Context, d *acfunApp) {
 	}
 }
 
+// acfunRailAuthor is the UP's card at the top of the rail: avatar, name, fans
+// and 关注, so the player's own HUD need not repeat them.
+func (a *app) acfunRailAuthor(c *ui.Context, d *acfunApp, dp *acfunPlayer) {
+	if dp == nil || dp.live || dp.author.Name == "" {
+		return
+	}
+	ui.Column(c.Key("acfun-rail-author")).Shrink(0).Children(func() {
+		ui.Row(c).Padding(8, 10, 8, 10).Gap(9).AlignItems(ui.Center).Children(func() {
+			av := ui.ButtonBase(c.Key("acfun-rail-avatar")).Width(34).Height(34).Radius(17).Clip().
+				FocusRing(false).Background(pal.well).Label(tl(dp.author.Name))
+			av.Children(func() {
+				if d.img != nil {
+					if bmp := d.img.getSized(dp.author.Avatar, 68); bmp != nil {
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+					}
+				}
+			})
+			if av.Clicked() {
+				a.acfunOpenUser(d, dp.author)
+			}
+			ui.Column(c.Key("acfun-rail-namecol")).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				name := ui.ButtonBase(c.Key("acfun-rail-name")).FocusRing(false).Justify(ui.Start).
+					Cursor(ui.CursorPointer).Label(tl(dp.author.Name))
+				name.Children(func() {
+					ui.Text(c, tl(dp.author.Name)).FontSize(12.5).FontWeight(600).
+						TextColor(onOff(name.Hovered(), pal.accent, pal.strong)).SingleLine()
+				})
+				if name.Clicked() {
+					a.acfunOpenUser(d, dp.author)
+				}
+				if dp.author.Fans != "" {
+					ui.Text(c, tl(dp.author.Fans+" 粉丝")).FontSize(11).TextColor(pal.faint).SingleLine()
+				}
+			})
+			a.acfunFollowButton(c, "acfun-rail-follow", dp.author, false)
+		})
+		// 鼓励 hands the UP a banana, as the site's end card offers; it gets a
+		// line of its own so the rail's 320px does not squeeze the name.
+		ui.Row(c.Key("acfun-rail-encourage-row")).Height(26).Padding(0, 10, 4, 10).AlignItems(ui.Center).Children(func() {
+			enc := ui.ButtonBase(c.Key("acfun-rail-encourage")).Height(20).PaddingX(8).Radius(10).
+				FocusRing(false).Label(tl("鼓励"))
+			enc.Background(pal.searchTint).Border(1, pal.searchBorder).Children(func() {
+				ui.Text(c, tl("鼓励")).FontSize(11).
+					TextColor(onOff(enc.Hovered(), pal.accent, pal.muted)).SingleLine()
+			})
+			if enc.Clicked() {
+				a.acfunThrowBanana(d)
+			}
+			ui.Text(c, tl("送一根香蕉给 UP 主")).FontSize(10.5).TextColor(pal.faint).SingleLine()
+		})
+		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+	})
+}
+
 // acfunRelatedPane draws the rail beside the player: AcFun's 为你推荐 and the
 // video's comments, split by tabs.
 func (a *app) acfunRelatedPane(c *ui.Context, d *acfunApp) {
 	const sideW float32 = 320
 	ui.Column(c.Key("acfun-related")).Width(sideW).MinHeight(0).Clip().
 		Background(pal.raised).Border(1, pal.cardBorder).Radius(12).Children(func() {
+		a.acfunRailAuthor(c, d, d.player)
 		ui.Row(c.Key("acfun-rail-tabs")).Height(44).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
 			dp := d.player
 			for i, tab := range []string{"为你推荐", "评论", "弹幕"} {

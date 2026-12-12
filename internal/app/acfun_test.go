@@ -720,19 +720,21 @@ func TestAcfunEndScreen(t *testing.T) {
 	}
 
 	d.player.finished = true
-	// No rail, so the click below can only land on the card's own thumbnails.
-	d.player.railClosed = true
 	tt.Frame()
-	// The card carries the UP's identity and the same actions as the bar.
-	if !tt.HasText("阿婆主甲") || !tt.HasText("1.2万 粉丝") || !tt.HasText("关注") {
-		t.Fatalf("end card missing the UP: %q", tt.Texts())
+	// The UP's card lives at the top of the rail, above the tabs, with 关注 and
+	// 鼓励 beside the name.
+	if !tt.HasText("阿婆主甲") || !tt.HasText("1.2万 粉丝") || !tt.HasText("关注") || !tt.HasText("鼓励") {
+		t.Fatalf("rail missing the UP card: %q", tt.Texts())
 	}
-	for _, want := range []string{"重播", "点赞", "收藏", "投蕉", "分享", "鼓励"} {
+	for _, want := range []string{"播放完毕", "重播", "点赞", "收藏", "投蕉", "分享"} {
 		if !tt.HasText(want) {
 			t.Fatalf("end card missing %q: %q", want, tt.Texts())
 		}
 	}
 
+	// No rail, so the click below can only land on the card's own thumbnails.
+	d.player.railClosed = true
+	tt.Frame()
 	// A thumbnail plays: 为你推荐's second entry opens its video.
 	if err := tt.Click("推荐视频B"); err != nil {
 		t.Fatalf("click recommended thumb: %v", err)
