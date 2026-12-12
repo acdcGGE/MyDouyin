@@ -128,7 +128,9 @@ type settings struct {
 	// history only records browser playback, so the app keeps its own too.
 	AcfunHistory []acfun.HistoryItem `json:"acfunHistory,omitempty"`
 	// AcfunLikeScanAt is when 我的点赞 last scanned for outside likes, Unix ms.
-	AcfunLikeScanAt int64  `json:"acfunLikeScanAt,omitempty"`
+	AcfunLikeScanAt int64 `json:"acfunLikeScanAt,omitempty"`
+	// AcfunDanmakuOff starts MyAcFun's player with 弹幕 off.
+	AcfunDanmakuOff bool   `json:"acfunDanmakuOff,omitempty"`
 	BiliGridDensity string `json:"biliGridDensity,omitempty"` // MyBili feed card density: "", "medium", or "compact"
 	BiliWatchLayout string `json:"biliWatchLayout,omitempty"` // MyBili watch page layout: "" (classic wide) or "immersive"
 	BiliWindowMode  string `json:"biliWindowMode,omitempty"`  // MyBili window mode: "" (single window) or "multi" (independent video windows, #541)
@@ -304,6 +306,7 @@ func (s settings) equal(other settings) bool {
 		}) &&
 		slices.Equal(s.AcfunHistory, other.AcfunHistory) &&
 		s.AcfunLikeScanAt == other.AcfunLikeScanAt &&
+		s.AcfunDanmakuOff == other.AcfunDanmakuOff &&
 		s.BiliGridDensity == other.BiliGridDensity &&
 		s.BiliWatchLayout == other.BiliWatchLayout &&
 		normalizeBiliWindowMode(s.BiliWindowMode) == normalizeBiliWindowMode(other.BiliWindowMode) &&
@@ -711,6 +714,7 @@ func (a *app) loadSettings(file string) {
 	a.acfunLikeArticles = s.AcfunLikeArticles
 	a.acfunHistory = s.AcfunHistory
 	a.acfunLikeScanAt = s.AcfunLikeScanAt
+	a.acfunDanmakuOff = s.AcfunDanmakuOff
 	if s.AISub != nil {
 		a.aiSub.cfg = s.AISub.Normalized()
 	} else {
@@ -898,15 +902,16 @@ func (a *app) current() settings {
 		DockAway:              a.dockAwayWhilePlaying,
 		SoftwareRender:        a.softwareRender,
 		Companion:             compMode == companionModeServer,
-		CompanionMode:         onOff(compMode == companionModeOff, "", compMode),
-		UIScale:               onOff(a.uiScale == 1, 0, a.uiScale),
-		UIFont:                strings.TrimSpace(a.uiFont),
 		AcfunLater:            a.acfunLater,
 		AcfunShows:            a.acfunShows,
 		AcfunLikeVideos:       a.acfunLikeVideos,
 		AcfunLikeArticles:     a.acfunLikeArticles,
 		AcfunHistory:          a.acfunHistory,
 		AcfunLikeScanAt:       a.acfunLikeScanAt,
+		AcfunDanmakuOff:       a.acfunDanmakuOff,
+		CompanionMode:         onOff(compMode == companionModeOff, "", compMode),
+		UIScale:               onOff(a.uiScale == 1, 0, a.uiScale),
+		UIFont:                strings.TrimSpace(a.uiFont),
 		YTQuality:             a.ytQuality,
 		YTTheater:             a.ytTheater,
 		AISub:                 aiSubCfg,
@@ -2192,6 +2197,34 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 			s.row("跨模式底部迷你播放器", "切到番茄小说或其他模式时有声书在底栏继续后台播放，其他模式播放视频时自动暂停", nil)
 		})
 
+	case modeAcfun:
+		a.settingsModeCard(s, modeAcfun, "AcFun（MyAcFun）", isCurrent, collapsible, func() {
+			s.row("AcFun 账号", a.acfunAccountSummary(), func() {
+				if ui.Button(c.Key("acfun-manage-account"), tl("账号与登录")).Clicked() {
+					a.settingsOpen = false
+					a.switchMode(modeAcfun)
+					a.ensureAcfun()
+					if a.ac != nil {
+						a.ac.accountOpen = true
+					}
+				}
+			})
+			s.row("弹幕默认开启", "打开视频或剧场剧集时自动加载并显示弹幕", func() {
+				on := !a.acfunDanmakuOff
+				if ui.Switch(c.Key("acfunDanmaku"), &on).Label(tl("弹幕默认开关")).Changed() {
+					a.acfunDanmakuOff = on == false
+				}
+			})
+			s.row(fmt.Sprintf("本机观看历史 %d 条", len(a.acfunHistory)),
+				"MyAcFun 自己记的观看历史，也写进上面的跨模式历史；清空只影响这些记录", func() {
+					if ui.Button(c.Key("acfun-clear-history"), tl("清空")).Disabled(len(a.acfunHistory) == 0).Clicked() {
+						a.acfunHistory = nil
+						a.saveSettings()
+						a.toast = "已清空 MyAcFun 观看历史"
+					}
+				})
+		})
+
 	default:
 		if m.isPlugin() {
 			pm, ok := a.lookupPluginManifest(a.resolvePluginID(m))
@@ -2209,6 +2242,14 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 			})
 		}
 	}
+}
+
+// acfunAccountSummary says who MyAcFun is signed in as, for 设置.
+func (a *app) acfunAccountSummary() string {
+	if a.ac == nil || !a.ac.signedIn {
+		return "未登录，点右侧进入 MyAcFun 的账号页"
+	}
+	return "已登录：" + acfunFirstNonEmpty(a.ac.account.Name, "AcFun 账号")
 }
 
 func (a *app) settingsChannelsBody(s *settingsUI, includeAccounts bool) {

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -347,7 +348,8 @@ func TestFQTTSSettingsPrivacyNoticeAndKeychainIsolation(t *testing.T) {
 	if !tt.HasText(wantNotice) {
 		t.Fatalf("missing third-party voice notice %q in settings; texts=%q", wantNotice, tt.Texts())
 	}
-	if !tt.HasText("自定义音色失败时自动降级系统语音") {
+	// Linux no longer ships a system engine, so its fallback switch is hidden.
+	if runtime.GOOS != "linux" && !tt.HasText("自定义音色失败时自动降级系统语音") {
 		t.Fatalf("missing fallback checkbox in settings; texts=%q", tt.Texts())
 	}
 

@@ -18,6 +18,7 @@ import (
 	"github.com/orzogc/acfundanmu"
 
 	"douyin/internal/acfun"
+	"douyin/internal/hub"
 	"douyin/internal/media"
 )
 
@@ -160,6 +161,9 @@ type acfunPlayer struct {
 	dragging bool
 	dragAt   float32
 	seekTo   time.Duration
+	// hubPos is the position the cross-mode 观看历史 last heard of, so a
+	// scrub or a burst of seeks does not rewrite the entry every step.
+	hubPos time.Duration
 
 	commentCount int
 	comments     acfunComments
@@ -1095,7 +1099,7 @@ func (a *app) acfunPlayTheater(d *acfunApp, s *acfunTheaterSeries, ep acfun.Thea
 		bangumiID:   s.id,
 		itemVideoID: ep.VideoID,
 		mkey:        s.mkey,
-		danmaku:     acfunDanmaku{on: true},
+		danmaku:     acfunDanmaku{on: !a.acfunDanmakuOff},
 	}
 	episode := ep.Name
 	if episode == "" {
@@ -1104,6 +1108,7 @@ func (a *app) acfunPlayTheater(d *acfunApp, s *acfunTheaterSeries, ep acfun.Thea
 	a.acfunRememberWatch(acfun.HistoryItem{
 		Kind: 1, ID: s.id, VideoID: ep.VideoID, Title: s.title, Episode: episode, Cover: s.cover,
 	})
+	a.acfunRecordWatch(d.player, 0)
 	a.acfunOpenStream(d)
 }
 
@@ -1974,14 +1979,69 @@ func (a *app) acfunLoadCommentReplies(d *acfunApp, sourceID, sourceType string, 
 	}()
 }
 
+// acfunHubItem is what the cross-mode 观看历史 keeps of what dp plays: the
+// episode's own id, the bangumi it belongs to in Ref, and where it stopped.
+func acfunHubItem(dp *acfunPlayer, pos time.Duration) hub.Item {
+	it := hub.Item{
+		Source:   hub.Acfun,
+		ID:       dp.video.ID,
+		Title:    dp.video.Title,
+		Author:   dp.video.Author,
+		Cover:    dp.video.Cover,
+		Duration: dp.duration(),
+		Progress: pos,
+	}
+	if bg := strings.TrimSpace(dp.bangumiID); bg != "" {
+		if id, err := strconv.ParseInt(bg, 10, 64); err == nil {
+			it.Ref = id
+		}
+	}
+	return it
+}
+
+// acfunRecordWatch puts what dp plays on the cross-mode timeline, at pos. A
+// live room is not 观看历史: it has no position to come back to.
+func (a *app) acfunRecordWatch(dp *acfunPlayer, pos time.Duration) {
+	if dp == nil || dp.video.ID == "" || dp.live {
+		return
+	}
+	if pos > 0 && (pos-dp.hubPos).Abs() < 5*time.Second {
+		return
+	}
+	dp.hubPos = pos
+	a.recordItem(acfunHubItem(dp, pos))
+}
+
+// acfunHubOpen reopens an entry of the cross-mode 观看历史 in MyAcFun: a
+// theater episode through its bangumi, a video on its own page, where usable
+// at the position it stopped.
+func (a *app) acfunHubOpen(it hub.Item) {
+	a.ensureAcfun()
+	d := a.ac
+	if d == nil || it.ID == "" {
+		return
+	}
+	v := acfun.Video{ID: it.ID, Title: it.Title, Cover: it.Cover}
+	if it.Ref > 0 {
+		v.BangumiID = strconv.FormatInt(it.Ref, 10)
+		a.acfunOpenTheaterLater(d, v)
+		return
+	}
+	a.acfunPlay(d, v)
+	if dp := d.player; dp != nil && dp.video.ID == it.ID && it.Progress > 0 {
+		dp.resume = it.Progress
+	}
+}
+
 func (a *app) acfunPlay(d *acfunApp, v acfun.Video) {
 	if d == nil {
 		return
 	}
 	a.acfunStopPlayer(d)
 	d.article = nil
-	d.player = &acfunPlayer{video: v, danmaku: acfunDanmaku{on: true}}
+	d.player = &acfunPlayer{video: v, danmaku: acfunDanmaku{on: !a.acfunDanmakuOff}}
 	a.acfunRememberWatch(acfun.HistoryItem{Kind: 2, ID: v.ID, Title: v.Title, Cover: v.Cover})
+	a.acfunRecordWatch(d.player, 0)
 	a.acfunOpenStream(d)
 	a.acfunLoadRelated(d, v.ID)
 	if d.railTab == 1 {
@@ -4181,6 +4241,7 @@ func (dp *acfunPlayer) release() {
 // switching to another video or episode inside 全屏 stays in 全屏.
 func (a *app) acfunStopPlayer(d *acfunApp) {
 	if d != nil && d.player != nil {
+		a.acfunRecordWatch(d.player, d.player.position())
 		d.player.release()
 		d.player = nil
 	}
@@ -4214,6 +4275,7 @@ func (a *app) acfunSeekPlayer(dp *acfunPlayer, t time.Duration) {
 		cp.Seek(t)
 	}
 	dp.finished = false
+	a.acfunRecordWatch(dp, t)
 }
 
 func (a *app) acfunTogglePlay(d *acfunApp) {
@@ -4234,6 +4296,7 @@ func (a *app) acfunTogglePlay(d *acfunApp) {
 		dp.pl.live.Pause()
 	}
 	dp.paused = true
+	a.acfunRecordWatch(dp, dp.position())
 }
 
 // acfunSeekButton makes a rewind/forward button click-to-jump and

@@ -75,6 +75,8 @@ func modeHubSource(m appMode) hub.Source {
 		return hub.Live
 	case modeXimalaya:
 		return hub.Ximalaya
+	case modeAcfun:
+		return hub.Acfun
 	}
 	return hub.Douyin
 }
@@ -97,6 +99,7 @@ var builtinHubSources = []hub.Source{
 	hub.Fanqie,
 	hub.Live,
 	hub.Ximalaya,
+	hub.Acfun,
 }
 
 func (a *app) allHubSources() []hub.Source {
@@ -565,6 +568,10 @@ func (a *app) hubImages(src hub.Source) *images {
 		if a.xm != nil {
 			return a.xm.img
 		}
+	case hub.Acfun:
+		if a.ac != nil {
+			return a.ac.img
+		}
 	default:
 		if a.plugins != nil {
 			if pa := a.plugins[string(src)]; pa != nil && pa.img != nil {
@@ -633,6 +640,8 @@ func (a *app) hubOpenItem(it hub.Item) {
 		a.switchMode(modeLive)
 	case hub.Ximalaya:
 		a.switchMode(modeXimalaya)
+	case hub.Acfun:
+		a.switchMode(modeAcfun)
 	default:
 		if m, ok := a.lookupPluginManifest(string(it.Source)); ok {
 			a.activePluginID = m.ID
@@ -677,6 +686,8 @@ func (a *app) hubResume(it hub.Item) {
 		a.liveHubOpen(it)
 	case hub.Ximalaya:
 		a.xmHubOpen(it)
+	case hub.Acfun:
+		a.acfunHubOpen(it)
 	default:
 		if m, ok := a.lookupPluginManifest(string(it.Source)); ok {
 			a.pluginHubOpen(m.ID, it)

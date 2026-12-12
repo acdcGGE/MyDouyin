@@ -18,9 +18,10 @@ func (a *app) acfunView(c *ui.Context, d *acfunApp) {
 	if d == nil {
 		return
 	}
-	if d.img != nil {
-		defer d.img.sweep()
-	}
+	// d.img is swept once a frame by sweepModeImages like every other mode's
+	// cache: sweeping it here too advanced its frame counter twice, and the
+	// second sweep released a cover's CPU pixels before the GPU had uploaded
+	// them, which made the grid's thumbnails blink black (#acfun-feed).
 	a.acfunEnsureLoaded(d)
 
 	// 全屏 keeps the player alone; Escape or the control's button returns.

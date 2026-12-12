@@ -696,6 +696,7 @@ type app struct {
 	rr                  *rrApp
 	tv                  *tvApp
 	ac                  *acfunApp
+
 	// acfunLater is 稍后再看, shared by MyAcFun's player and 我的.
 	acfunLater []acfun.Video
 	// acfunShows is MyAcFun's 追剧, the series followed on this machine.
@@ -709,6 +710,9 @@ type app struct {
 	// acfunLikeScanAt is when 我的点赞 last scanned 观看历史/收藏 for outside
 	// likes, Unix milliseconds.
 	acfunLikeScanAt int64
+	// acfunDanmakuOff is MyAcFun's 弹幕默认关闭, from 设置 → 各模式专属.
+	acfunDanmakuOff bool
+
 	fq                  *fqApp
 	ml                  *liveApp
 	xm                  *xmApp

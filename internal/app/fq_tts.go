@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -33,11 +34,10 @@ var (
 	fqIconSkipNext = strokeIcon(`<path d="m5 4 10 8-10 8V4Z"/><path d="M19 5v14"/>`)
 	fqIconRefresh  = strokeIcon(`<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>`)
 
-	fqTTSProviderChoices = []struct{ value, label string }{
-		{tts.ProviderSystem, "系统离线语音（默认）"},
-		{tts.ProviderOpenAI, "自定义在线 / 本地 TTS（OpenAI 兼容）"},
-	}
-	fqTTSFormatChoices = []struct{ value, label string }{
+	// Linux has no bundled offline engine: system speech is a stub there, so
+	// only the external engines (Piper, OpenAI-compatible) are offered.
+	fqTTSProviderChoices = fqTTSSourceChoices()
+	fqTTSFormatChoices   = []struct{ value, label string }{
 		{tts.FormatWAV, "WAV（推荐，无损直出）"},
 		{tts.FormatMP3, "MP3（更省流量）"},
 	}
@@ -54,6 +54,9 @@ type fqTTSSettingsJSON struct {
 	OpenAIModel    string  `json:"openAIModel,omitempty"`
 	OpenAIVoice    string  `json:"openAIVoice,omitempty"`
 	OpenAIFormat   string  `json:"openAIFormat,omitempty"`
+	PiperBin       string  `json:"piperBin,omitempty"`
+	PiperModel     string  `json:"piperModel,omitempty"`
+	PiperDataDir   string  `json:"piperDataDir,omitempty"`
 	Speed          float64 `json:"speed,omitempty"`
 	FallbackSystem *bool   `json:"fallbackSystem,omitempty"`
 	CacheDir       string  `json:"cacheDir,omitempty"`
@@ -68,6 +71,9 @@ func (c fqTTSSettingsJSON) normalized() fqTTSSettingsJSON {
 		OpenAIModel:   strings.TrimSpace(c.OpenAIModel),
 		OpenAIVoice:   strings.TrimSpace(c.OpenAIVoice),
 		OpenAIFormat:  tts.NormalizeFormat(c.OpenAIFormat),
+		PiperBin:      strings.TrimSpace(c.PiperBin),
+		PiperModel:    strings.TrimSpace(c.PiperModel),
+		PiperDataDir:  strings.TrimSpace(c.PiperDataDir),
 		Speed:         tts.ClampSpeed(c.Speed),
 		CacheDir:      strings.TrimSpace(c.CacheDir),
 	}
@@ -99,6 +105,9 @@ func eqFQTTSSettings(a, b *fqTTSSettingsJSON) bool {
 		na.OpenAIModel == nb.OpenAIModel &&
 		na.OpenAIVoice == nb.OpenAIVoice &&
 		na.OpenAIFormat == nb.OpenAIFormat &&
+		na.PiperBin == nb.PiperBin &&
+		na.PiperModel == nb.PiperModel &&
+		na.PiperDataDir == nb.PiperDataDir &&
 		na.Speed == nb.Speed &&
 		*na.FallbackSystem == *nb.FallbackSystem &&
 		na.CacheDir == nb.CacheDir &&
@@ -114,6 +123,9 @@ type fqTTSSettings struct {
 	openAIModel       string
 	openAIVoice       string
 	openAIFormat      string
+	piperBin          string
+	piperModel        string
+	piperDataDir      string
 	speed             float64
 	fallbackSystemOff bool // inverted so zero-value defaults to true
 	cacheDir          string
@@ -134,6 +146,9 @@ type fqTTSSettings struct {
 	keyValue      string
 	keyStore      fq.SecretStore
 	keyErr        string
+	piperBinBox   ui.Handle
+	piperModelBox ui.Handle
+	piperDirBox   ui.Handle
 	cacheDirBox   ui.Handle
 	cacheDirDraft string
 	cacheDirInit  bool
@@ -167,12 +182,15 @@ type fqTTSState struct {
 
 func (a *app) applyFQTTSSettings(s *fqTTSSettingsJSON) {
 	if s == nil {
-		a.fqTTS.provider = tts.ProviderSystem
+		a.fqTTS.provider = fqTTSDefaultProvider()
 		a.fqTTS.systemVoice = ""
 		a.fqTTS.openAIBaseURL = ""
 		a.fqTTS.openAIModel = ""
 		a.fqTTS.openAIVoice = ""
 		a.fqTTS.openAIFormat = tts.DefaultOpenAIFormat
+		a.fqTTS.piperBin = ""
+		a.fqTTS.piperModel = ""
+		a.fqTTS.piperDataDir = ""
 		a.fqTTS.speed = tts.DefaultSpeed
 		a.fqTTS.fallbackSystemOff = false
 		a.fqTTS.cacheDir = ""
@@ -183,12 +201,15 @@ func (a *app) applyFQTTSSettings(s *fqTTSSettingsJSON) {
 		return
 	}
 	n := s.normalized()
-	a.fqTTS.provider = n.Provider
+	a.fqTTS.provider = fqTTSMigrateProvider(n.Provider)
 	a.fqTTS.systemVoice = n.SystemVoice
 	a.fqTTS.openAIBaseURL = n.OpenAIBaseURL
 	a.fqTTS.openAIModel = n.OpenAIModel
 	a.fqTTS.openAIVoice = n.OpenAIVoice
 	a.fqTTS.openAIFormat = n.OpenAIFormat
+	a.fqTTS.piperBin = n.PiperBin
+	a.fqTTS.piperModel = n.PiperModel
+	a.fqTTS.piperDataDir = n.PiperDataDir
 	a.fqTTS.speed = n.Speed
 	a.fqTTS.fallbackSystemOff = !*n.FallbackSystem
 	a.fqTTS.cacheDir = n.CacheDir
@@ -205,6 +226,9 @@ func (a *app) exportFQTTSSettings() *fqTTSSettingsJSON {
 	model := strings.TrimSpace(a.fqTTS.openAIModel)
 	voice := strings.TrimSpace(a.fqTTS.openAIVoice)
 	format := a.fqTTSFormatValue()
+	piperBin := strings.TrimSpace(a.fqTTS.piperBin)
+	piperModel := strings.TrimSpace(a.fqTTS.piperModel)
+	piperDataDir := strings.TrimSpace(a.fqTTS.piperDataDir)
 	speed := a.fqTTSSpeedValue()
 	cacheDir := strings.TrimSpace(a.fqTTS.cacheDir)
 	lim := a.fqTTSCacheLimitMBValue()
@@ -221,12 +245,20 @@ func (a *app) exportFQTTSSettings() *fqTTSSettingsJSON {
 		limPtr = &v
 	}
 	out := fqTTSSettingsJSON{
-		Provider:       onOff(prov == tts.ProviderSystem, "", prov),
+		// The platform's default engine is not persisted either: a Linux
+		// build's loadDefaults makes Piper the provider, and writing it back
+		// as an explicit choice would make a fresh app's settings and a
+		// reloaded one's differ (upstream's softwareRender round-trip test
+		// caught that).
+		Provider:       onOff(prov == tts.ProviderSystem || prov == fqTTSDefaultProvider(), "", prov),
 		SystemVoice:    sysVoice,
 		OpenAIBaseURL:  baseURL,
 		OpenAIModel:    model,
 		OpenAIVoice:    voice,
 		OpenAIFormat:   onOff(format == tts.DefaultOpenAIFormat, "", format),
+		PiperBin:       piperBin,
+		PiperModel:     piperModel,
+		PiperDataDir:   piperDataDir,
 		Speed:          onOff(speed == tts.DefaultSpeed, 0.0, speed),
 		FallbackSystem: fbPtr,
 		CacheDir:       cacheDir,
@@ -234,6 +266,7 @@ func (a *app) exportFQTTSSettings() *fqTTSSettingsJSON {
 	}
 	if out.Provider == "" && out.SystemVoice == "" && out.OpenAIBaseURL == "" &&
 		out.OpenAIModel == "" && out.OpenAIVoice == "" && out.OpenAIFormat == "" &&
+		out.PiperBin == "" && out.PiperModel == "" && out.PiperDataDir == "" &&
 		out.Speed == 0 && out.FallbackSystem == nil && out.CacheDir == "" && out.CacheLimitMB == nil {
 		return nil
 	}
@@ -242,6 +275,37 @@ func (a *app) exportFQTTSSettings() *fqTTSSettingsJSON {
 
 func (a *app) fqTTSProviderValue() string {
 	return tts.NormalizeProvider(a.fqTTS.provider)
+}
+
+// fqTTSDefaultProvider is Piper on Linux: the platform has no system engine
+// anymore, and Piper is the only offline choice.
+func fqTTSDefaultProvider() string {
+	if runtime.GOOS == "linux" {
+		return tts.ProviderPiper
+	}
+	return tts.ProviderSystem
+}
+
+// fqTTSMigrateProvider rewrites settings saved before Linux dropped its
+// system (espeak) engine, so upgrades do not land on a provider that cannot
+// synthesize.
+func fqTTSMigrateProvider(p string) string {
+	if runtime.GOOS == "linux" && p == tts.ProviderSystem {
+		return tts.ProviderPiper
+	}
+	return p
+}
+
+// fqTTSSourceChoices hides the system engine on Linux, where it is a stub.
+func fqTTSSourceChoices() []struct{ value, label string } {
+	out := []struct{ value, label string }{
+		{tts.ProviderPiper, "Piper 本地神经网络语音"},
+		{tts.ProviderOpenAI, "自定义在线 / 本地 TTS（OpenAI 兼容）"},
+	}
+	if runtime.GOOS != "linux" {
+		out = append(out, struct{ value, label string }{tts.ProviderSystem, "系统离线语音（默认）"})
+	}
+	return out
 }
 
 func (a *app) fqTTSFormatValue() string {
@@ -415,10 +479,18 @@ func (a *app) fqTTSBuildProvider(id string) tts.Provider {
 	if a.fqTTS.newProvider != nil {
 		return a.fqTTS.newProvider(id, cfg)
 	}
-	if id == tts.ProviderOpenAI {
+	switch id {
+	case tts.ProviderOpenAI:
 		return tts.NewOpenAIProvider(cfg)
+	case tts.ProviderPiper:
+		return tts.NewPiperProvider(tts.PiperConfig{
+			Bin:     strings.TrimSpace(a.fqTTS.piperBin),
+			Model:   strings.TrimSpace(a.fqTTS.piperModel),
+			DataDir: strings.TrimSpace(a.fqTTS.piperDataDir),
+		})
+	default:
+		return tts.NewSystemProvider()
 	}
-	return tts.NewSystemProvider()
 }
 
 func (a *app) fqTTSEnsureCache(f *fqApp) *tts.Cache {
@@ -521,9 +593,13 @@ func (a *app) fqTTSEngineOptions(f *fqApp) tts.EngineOptions {
 	}
 	voice := strings.TrimSpace(a.fqTTS.systemVoice)
 	format := tts.FormatWAV
-	if provID == tts.ProviderOpenAI {
+	switch provID {
+	case tts.ProviderOpenAI:
 		voice = fqFirstNonEmpty(a.fqTTS.openAIVoice, tts.DefaultOpenAIVoice)
 		format = a.fqTTSFormatValue()
+	case tts.ProviderPiper:
+		voice = ""
+		format = tts.FormatWAV
 	}
 	vol := 1.0
 	if a.volume > 0 {
@@ -657,6 +733,12 @@ func (a *app) fqTTSStartFromReader(startPara int) {
 
 	if a.fqTTSProviderValue() == tts.ProviderOpenAI && !a.fqTTS.keyLoaded {
 		a.fqTTSEnsureKeyLoaded(begin)
+		return
+	}
+	if a.fqTTSProviderValue() == tts.ProviderPiper &&
+		strings.TrimSpace(a.fqTTS.piperModel) == "" &&
+		(runtime.GOOS == "linux" || !a.fqTTSFallbackEnabled()) {
+		a.toast = "请先在设置中填写 Piper 模型名或 .onnx 路径"
 		return
 	}
 	begin()
@@ -1102,7 +1184,14 @@ func (a *app) fqTTSSettingsDisclosure(
 			pillOK = false
 		}
 	}
-	disclosure("fq-tts", "听书（语音朗读）", "离线系统朗读或 OpenAI 兼容在线 / 本地音色", pill, pillOK, &a.settingsFQTTSOpen, func() {
+	if prov == tts.ProviderPiper {
+		pill = "Piper 离线"
+		pillOK = strings.TrimSpace(a.fqTTS.piperModel) != ""
+		if !pillOK {
+			pill = "未配置"
+		}
+	}
+	disclosure("fq-tts", "听书（语音朗读）", "Piper 本地离线音色，或 OpenAI 兼容在线 / 本地接口", pill, pillOK, &a.settingsFQTTSOpen, func() {
 		a.fqTTSSettingsRows(c, row)
 	})
 }
@@ -1151,7 +1240,7 @@ func (a *app) fqTTSSettingsRows(c *ui.Context, row func(string, string, func()))
 		})
 	}
 
-	row("朗读来源", "默认使用本机离线系统语音；也可切换为自建或第三方 OpenAI 兼容接口", func() {
+	row("朗读来源", "Linux 默认使用 Piper 本地离线音色；也可切换为自建/第三方 OpenAI 兼容接口", func() {
 		labels := make([]string, len(fqTTSProviderChoices))
 		cur := fqTTSProviderChoices[0].label
 		for i, ch := range fqTTSProviderChoices {
@@ -1177,64 +1266,66 @@ func (a *app) fqTTSSettingsRows(c *ui.Context, row func(string, string, func()))
 		})
 	}
 
-	// System voice picker (always available because fallback can also use it).
-	sysVoiceNote := "留空跟随系统默认语音；中文音色优先排序"
-	if a.fqTTS.voicesLoading {
-		sysVoiceNote = "正在读取本机语音列表…"
-	} else if a.fqTTS.voicesErr != "" {
-		sysVoiceNote = "读取本机语音列表失败，可手动填写音色名"
-	} else if len(a.fqTTS.voices) > 0 {
-		sysVoiceNote = fmt.Sprintf("已检测到 %d 个本机语音（中文优先）", len(a.fqTTS.voices))
-	}
-	row("系统语音音色", sysVoiceNote, func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			if len(a.fqTTS.voices) > 0 {
-				const defaultLabel = "跟随系统默认"
-				opts := make([]string, 0, len(a.fqTTS.voices)+2)
-				ids := make([]string, 0, len(a.fqTTS.voices)+2)
-				opts = append(opts, defaultLabel)
-				ids = append(ids, "")
-				selected := defaultLabel
-				curID := strings.TrimSpace(a.fqTTS.systemVoice)
-				for _, v := range a.fqTTS.voices {
-					lbl := v.Name
-					if v.Lang != "" {
-						lbl = fmt.Sprintf("%s (%s)", v.Name, v.Lang)
+	if runtime.GOOS != "linux" {
+		// System voice picker (always available because fallback can also use it).
+		sysVoiceNote := "留空跟随系统默认语音；中文音色优先排序"
+		if a.fqTTS.voicesLoading {
+			sysVoiceNote = "正在读取本机语音列表…"
+		} else if a.fqTTS.voicesErr != "" {
+			sysVoiceNote = "读取本机语音列表失败，可手动填写音色名"
+		} else if len(a.fqTTS.voices) > 0 {
+			sysVoiceNote = fmt.Sprintf("已检测到 %d 个本机语音（中文优先）", len(a.fqTTS.voices))
+		}
+		row("系统语音音色", sysVoiceNote, func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				if len(a.fqTTS.voices) > 0 {
+					const defaultLabel = "跟随系统默认"
+					opts := make([]string, 0, len(a.fqTTS.voices)+2)
+					ids := make([]string, 0, len(a.fqTTS.voices)+2)
+					opts = append(opts, defaultLabel)
+					ids = append(ids, "")
+					selected := defaultLabel
+					curID := strings.TrimSpace(a.fqTTS.systemVoice)
+					for _, v := range a.fqTTS.voices {
+						lbl := v.Name
+						if v.Lang != "" {
+							lbl = fmt.Sprintf("%s (%s)", v.Name, v.Lang)
+						}
+						opts = append(opts, lbl)
+						ids = append(ids, v.ID)
+						if curID != "" && curID == v.ID {
+							selected = lbl
+						}
 					}
-					opts = append(opts, lbl)
-					ids = append(ids, v.ID)
-					if curID != "" && curID == v.ID {
-						selected = lbl
+					if curID != "" && selected == defaultLabel {
+						opts = append(opts, curID)
+						ids = append(ids, curID)
+						selected = curID
 					}
-				}
-				if curID != "" && selected == defaultLabel {
-					opts = append(opts, curID)
-					ids = append(ids, curID)
-					selected = curID
-				}
-				if trSelect(c.Key("fq-tts-sys-voice-sel"), &selected, opts).Width(204).Label(tl("系统语音音色")).Changed() {
-					if idx := slices.Index(opts, selected); idx >= 0 {
-						a.fqTTS.systemVoice = ids[idx]
-						a.fqTTSReconfigureIfReady()
+					if trSelect(c.Key("fq-tts-sys-voice-sel"), &selected, opts).Width(204).Label(tl("系统语音音色")).Changed() {
+						if idx := slices.Index(opts, selected); idx >= 0 {
+							a.fqTTS.systemVoice = ids[idx]
+							a.fqTTSReconfigureIfReady()
+						}
 					}
+				} else {
+					textField("fq-tts-sys-voice", &a.fqTTS.sysVoiceBox, &a.fqTTS.systemVoice, "留空跟随系统默认", "系统语音音色", false, nil, 178)
 				}
-			} else {
-				textField("fq-tts-sys-voice", &a.fqTTS.sysVoiceBox, &a.fqTTS.systemVoice, "留空跟随系统默认", "系统语音音色", false, nil, 178)
-			}
-			rb := ui.ButtonBase(c.Key("fq-tts-voice-refresh")).Size(28, 28).Radius(7).Center().
-				FocusRing(false).Disabled(a.fqTTS.voicesLoading).Label(tl("刷新语音列表")).Tooltip(tl("刷新语音列表")).
-				Border(1, pal.hairline).Background(pal.pillBg)
-			if rb.Hovered() && !a.fqTTS.voicesLoading {
-				rb.Background(pal.hover)
-			}
-			rb.Children(func() {
-				ui.Icon(c, fqIconRefresh).Size(13, 13).TextColor(pal.muted)
+				rb := ui.ButtonBase(c.Key("fq-tts-voice-refresh")).Size(28, 28).Radius(7).Center().
+					FocusRing(false).Disabled(a.fqTTS.voicesLoading).Label(tl("刷新语音列表")).Tooltip(tl("刷新语音列表")).
+					Border(1, pal.hairline).Background(pal.pillBg)
+				if rb.Hovered() && !a.fqTTS.voicesLoading {
+					rb.Background(pal.hover)
+				}
+				rb.Children(func() {
+					ui.Icon(c, fqIconRefresh).Size(13, 13).TextColor(pal.muted)
+				})
+				if !a.fqTTS.voicesLoading && rb.Clicked() {
+					a.fqTTSLoadSystemVoices(true)
+				}
 			})
-			if !a.fqTTS.voicesLoading && rb.Clicked() {
-				a.fqTTSLoadSystemVoices(true)
-			}
 		})
-	})
+	}
 
 	if prov == tts.ProviderOpenAI {
 		row("TTS 接口地址", "兼容 /v1/audio/speech，支持 OpenAI、Fish Speech、Kokoro 等", func() {
@@ -1286,6 +1377,24 @@ func (a *app) fqTTSSettingsRows(c *ui.Context, row func(string, string, func()))
 					}
 				}
 			}
+		})
+	}
+
+	if prov == tts.ProviderPiper {
+		ui.Box(c.Key("fq-tts-piper-privacy-wrap")).Padding(6, 16, 8, 16).Children(func() {
+			fqModalBanner(c, fqOKColor, "Piper 在本机离线合成，章节正文不会离开这台设备", "")
+		})
+		row("Piper 模型", "音色名（配合模型目录）或 .onnx 绝对路径；中文推荐 zh_CN-huayan-medium", func() {
+			textField("fq-tts-piper-model", &a.fqTTS.piperModelBox, &a.fqTTS.piperModel, tts.DefaultPiperVoice, "Piper 模型", false, nil, 236)
+		})
+		row("Piper 模型目录", "下载音色后存放的目录，会传给 --data-dir；用绝对路径更稳妥", func() {
+			textField("fq-tts-piper-dir", &a.fqTTS.piperDirBox, &a.fqTTS.piperDataDir, "~/.local/share/piper", "Piper 模型目录", false, nil, 236)
+		})
+		row("Piper 可执行文件", "留空自动查找 piper，其次 python3 -m piper_tts", func() {
+			textField("fq-tts-piper-bin", &a.fqTTS.piperBinBox, &a.fqTTS.piperBin, "留空自动查找", "Piper 可执行文件", false, nil, 236)
+		})
+		row("安装与音色", "paru -S piper-tts 或 pip install piper-tts；再运行 python3 -m piper_tts.download_voices zh_CN-huayan-medium --data-dir <目录>", func() {
+			rawText(c, "中文音色还需要 g2pW 模型，download_voices 会一并下载").FontSize(11).TextColor(pal.muted).MaxLines(2)
 		})
 	}
 
@@ -1365,11 +1474,13 @@ func (a *app) fqTTSSettingsRows(c *ui.Context, row func(string, string, func()))
 		})
 	})
 
-	ui.Row(c.Key("fq-tts-fallback-row")).Padding(10, 16, 12, 16).AlignItems(ui.Center).Children(func() {
-		fb := a.fqTTSFallbackEnabled()
-		if ui.Checkbox(c.Key("fq-tts-fallback"), &fb, tl("自定义音色失败时自动降级系统语音")).Changed() {
-			a.fqTTS.fallbackSystemOff = !fb
-			a.fqTTSReconfigureIfReady()
-		}
-	})
+	if runtime.GOOS != "linux" {
+		ui.Row(c.Key("fq-tts-fallback-row")).Padding(10, 16, 12, 16).AlignItems(ui.Center).Children(func() {
+			fb := a.fqTTSFallbackEnabled()
+			if ui.Checkbox(c.Key("fq-tts-fallback"), &fb, tl("自定义音色失败时自动降级系统语音")).Changed() {
+				a.fqTTS.fallbackSystemOff = !fb
+				a.fqTTSReconfigureIfReady()
+			}
+		})
+	}
 }

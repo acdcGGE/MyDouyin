@@ -17,6 +17,7 @@ import (
 const (
 	ProviderSystem = "system"
 	ProviderOpenAI = "openai"
+	ProviderPiper  = "piper"
 
 	FormatWAV = "wav"
 	FormatMP3 = "mp3"
@@ -32,6 +33,8 @@ const (
 	DefaultOpenAIModel   = "tts-1"
 	DefaultOpenAIVoice   = "alloy"
 	DefaultOpenAIFormat  = FormatWAV
+
+	DefaultPiperVoice = "zh_CN-huayan-medium"
 )
 
 // SpeedPresets lists the playback rates offered in the reader bar and settings.
@@ -96,6 +99,8 @@ func NormalizeProvider(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case ProviderOpenAI:
 		return ProviderOpenAI
+	case ProviderPiper:
+		return ProviderPiper
 	default:
 		return ProviderSystem
 	}
