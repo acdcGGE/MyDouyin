@@ -4107,46 +4107,47 @@ func (a *app) volumeButton(c *ui.Context) {
 		}
 	}
 
-	// The speaker and its slider are one hover target: the pointer's place
-	// over the button, read from its own box, also counts when it is inside
-	// (or crossing the gap into) the slider laid out last frame. nearby's pad
-	// bridges the gap so moving from one to the other never closes it, and
-	// covers a little of the way a drag of the slider may stray.
-	hover := b.Hovered() || a.volumeHeld // a drag of the slider may stray far
-	if bb := b.Bounds(); bb.W > 0 {
-		if px, py, _ := b.PointerPosition(); a.volumeRect.W > 0 {
-			hover = hover || nearby(a.volumeRect, bb.X+px, bb.Y+py, 12)
-		}
-	}
-	if hover {
-		a.volumeOpen = true
-	} else {
-		a.volumeOpen = false
+	a.volumeOpen = volumeHovered(b, a.volumeRect, a.volumeHeld)
+	if !a.volumeOpen {
 		a.volumeRect, a.volumeHeld = ui.Rect{}, false
 	}
-
 	barMenuRect(c, "volume-menu", b, &a.volumeOpen, 48, func() {
-		ui.Text(c, tl(fmt.Sprint(int(math.Round(a.loudness()*100))))).FontSize(12).TextColor(vid.text).AlignSelf(ui.Center).Margin(4, 0)
-		const knob, track = 14, 4
-		v := a.volume
-		if a.muted {
-			v = 0
-		}
-		sl := ui.SliderBase(c.Key("volume-slider"), &v, 0, 1).Vertical().Size(knob+12, 110).PaddingY(knob / 2).Step(0.01).
-			AlignSelf(ui.Center).FocusRing(false).Label(tl("音量大小"))
-		_, a.volumeHeld = sl.PressedButton() // wherever the pointer goes, unlike Pressed
-		if sl.Changed() {
+		v := a.loudness()
+		ui.Text(c, tl(fmt.Sprint(int(math.Round(v*100))))).FontSize(12).TextColor(vid.text).AlignSelf(ui.Center).Margin(4, 0)
+		if volumeSlider(c.Key("volume-slider"), &v, 1, 0.01, "音量大小", &a.volumeHeld) {
 			a.setVolume(v, false)
 		}
-		sl.Draw(func(p *ui.Painter, r ui.Rect) {
-			top, foot := r.Y+knob/2, r.Y+r.H-knob/2
-			x := r.X + (r.W-track)/2
-			y := foot - (foot-top)*float32(v)
-			p.Fill(ui.Rect{X: x, Y: top - track/2, W: track, H: foot - top + track}, ui.RGBA(255, 255, 255, 0.2), track/2)
-			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, vid.accent, track/2)
-			p.Fill(ui.Rect{X: r.X + (r.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
-		})
 	}, &a.volumeRect)
+}
+
+// Bridge the gap between speaker and panel, and keep a drag alive outside it.
+func volumeHovered(b ui.Element, panel ui.Rect, held bool) bool {
+	if held || b.Hovered() {
+		return true
+	}
+	bb := b.Bounds()
+	if bb.W == 0 || panel.W == 0 {
+		return false
+	}
+	px, py, _ := b.PointerPosition()
+	return nearby(panel, bb.X+px, bb.Y+py, 12)
+}
+
+func volumeSlider(c *ui.Context, value *float64, maxVolume, step float64, label string, held *bool) bool {
+	const knob, track = 14, 4
+	sl := ui.SliderBase(c, value, 0, maxVolume).Vertical().Size(knob+12, 110).PaddingY(knob / 2).Step(step).
+		AlignSelf(ui.Center).FocusRing(false).Label(tl(label))
+	_, *held = sl.PressedButton()
+	v := *value
+	sl.Draw(func(p *ui.Painter, r ui.Rect) {
+		top, foot := r.Y+knob/2, r.Y+r.H-knob/2
+		x := r.X + (r.W-track)/2
+		y := foot - (foot-top)*float32(v/maxVolume)
+		p.Fill(ui.Rect{X: x, Y: top - track/2, W: track, H: foot - top + track}, ui.RGBA(255, 255, 255, 0.2), track/2)
+		p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, vid.accent, track/2)
+		p.Fill(ui.Rect{X: r.X + (r.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
+	})
+	return sl.Changed()
 }
 
 // rail is the column down the right of the video, as Douyin's: the author,
