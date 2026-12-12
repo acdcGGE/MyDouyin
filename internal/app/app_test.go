@@ -3345,15 +3345,30 @@ func TestRepliesVerifyOnce(t *testing.T) {
 			t.Fatal("no answer")
 		}
 	}
-	waiting := &thread{next: held}
+	a.sheet = &sheet{}
+	waiting := &thread{next: held, open: true}
 	run(waiting)
 	if len(a.login.retry) != 1 {
 		t.Fatalf("a second held back did not wait for the verification open: %d", len(a.login.retry))
 	}
-	passed := &thread{next: held, verified: true}
+	passed := &thread{next: held, open: true, verified: true}
 	run(passed)
 	if len(a.login.retry) != 1 || !strings.Contains(passed.msg, "验证过了") {
 		t.Fatalf("verified, held back still: %d waiting, %q", len(a.login.retry), passed.msg)
+	}
+
+	// The user moved to another video while an expansion was in flight.
+	late := &thread{next: held, open: true}
+	a.moreReplies(late)
+	a.sheet = &sheet{}
+	select {
+	case fn := <-a.posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("late reply did not settle")
+	}
+	if late.verifying || len(a.login.retry) != 1 || late.msg == "" {
+		t.Fatal("a previous video's replies requested verification or lost the retry")
 	}
 }
 

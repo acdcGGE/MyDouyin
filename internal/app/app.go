@@ -2633,9 +2633,6 @@ func (a *app) showSheetTab(sh *sheet, t sheetTab) {
 		if len(sh.items) == 0 && sh.next != nil {
 			a.moreComments(sh)
 		}
-		if a.signedIn && !a.isTikTok() {
-			a.web.warm()
-		}
 	} else if f := sh.feed(t); len(f.items) == 0 && f.page == nil {
 		a.moreFeed(sh, t)
 	}
@@ -2738,6 +2735,7 @@ func (a *app) moreReplies(th *thread) {
 	if th.fetching || th.verifying || th.done {
 		return
 	}
+	sh := a.sheet
 	th.fetching = true
 	go func() {
 		cs, err := th.next()
@@ -2755,6 +2753,8 @@ func (a *app) moreReplies(th *thread) {
 						a.verifyTikTok(th.video, func() { th.verified = true; a.moreReplies(th) })
 					}
 				case !errors.Is(err, dy.ErrVerify):
+				case sh == nil || a.sheet != sh || sh.tab != sheetTabComments || !th.open:
+					th.verified = false
 				case th.verified: // passed, and held back still: asking again would only flash the verification
 					th.msg = "验证过了，抖音仍没给回复，稍后点「展开」再试"
 					th.verified = false
@@ -3119,7 +3119,7 @@ func (a *app) moreComments(sh *sheet) {
 					sh.msg = "验证过了，抖音仍没给评论，稍后点「重试」再试"
 					sh.verified = false
 				default:
-					if a.sheet == sh {
+					if a.sheet == sh && sh.tab == sheetTabComments {
 						sh.msg += "，完成后会自动载入"
 						sh.verifying = true
 						path := "/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=" + sh.v.ID +
