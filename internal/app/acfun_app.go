@@ -414,6 +414,8 @@ type acfunArticle struct {
 	author  string
 	time    string
 	channel string
+	// tags are the article's 标签, shown as chips under its title.
+	tags    []string
 	blocks  []acfunArticleBlock
 	images  []string
 	loading bool
@@ -3093,7 +3095,7 @@ func (a *app) acfunOpenArticleItem(d *acfunApp, it acfun.Article) {
 	ar := &acfunArticle{
 		id: it.ID, title: it.Title, author: it.Author, time: it.Time,
 		channel: it.Channel, views: it.Views, commentCount: it.Comments,
-		loading: true,
+		tags: it.Tags, loading: true,
 	}
 	d.article = ar
 	a.acfunRememberWatch(acfun.HistoryItem{Kind: 3, ID: it.ID, Title: it.Title, Cover: it.Cover})
@@ -3147,6 +3149,9 @@ func (a *app) acfunApplyArticle(d *acfunApp, ar *acfunArticle, full acfun.Articl
 	}
 	if full.Channel != "" {
 		ar.channel = full.Channel
+	}
+	if len(full.Tags) > 0 {
+		ar.tags = full.Tags
 	}
 	ar.authorID, ar.authorAvatar = full.AuthorID, full.Avatar
 	ar.authorFans, ar.authorFollows, ar.authorPosts = full.AuthorFans, full.AuthorFollowCount, full.AuthorPosts

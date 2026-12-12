@@ -2518,6 +2518,24 @@ func (a *app) acfunArticleView(c *ui.Context, d *acfunApp) {
 						meta += " · " + ar.commentCount + " 评论"
 					}
 					ui.Text(c, tl(meta)).FontSize(12).TextColor(pal.faint).SingleLine()
+					if len(ar.tags) > 0 {
+						ui.Row(c.Key("acfun-article-tags")).Gap(6).Wrap().Children(func() {
+							for i, tag := range ar.tags {
+								b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-article-tag:%d", i))).Height(22).
+									PaddingX(9).Radius(11).FocusRing(false).Background(pal.searchTint).
+									Border(1, pal.searchBorder).Cursor(ui.CursorPointer).Label(tl(tag))
+								b.Children(func() {
+									ui.Text(c, tl("#"+tag)).FontSize(11).
+										TextColor(onOff(b.Hovered(), pal.accent, pal.muted)).SingleLine()
+								})
+								if b.Clicked() {
+									// A tag searches AcFun for itself, leaving the reader.
+									d.article = nil
+									a.acfunSearch(d, tag)
+								}
+							}
+						})
+					}
 				})
 			})
 			if len(ar.blocks) == 0 {
@@ -3478,6 +3496,17 @@ func (a *app) acfunEndScreen(c *ui.Context, d *acfunApp, dp *acfunPlayer, stage 
 				}
 			})
 			a.acfunFollowButton(c, "acfun-end-follow", dp.author, true)
+			// 鼓励 sits beside 关注 as it does on the site's end card; AcFun's
+			// 鼓励 for a video is a banana handed to its UP.
+			enc := ui.ButtonBase(c.Key("acfun-end-encourage")).Height(24).PaddingX(12).Radius(7).
+				FocusRing(false).Label(tl("鼓励"))
+			enc.Background(ui.RGBA(255, 255, 255, 0.14)).Border(1, ui.RGBA(255, 255, 255, 0.3)).Children(func() {
+				ui.Text(c, tl("鼓励")).FontSize(12).FontWeight(600).
+					TextColor(onOff(enc.Hovered(), white, ui.RGBA(255, 255, 255, 0.85))).SingleLine()
+			})
+			if enc.Clicked() {
+				a.acfunThrowBanana(d)
+			}
 			ui.Box(c).Grow(1)
 			ui.Row(c.Key("acfun-end-actions")).Gap(16).AlignItems(ui.Center).Children(func() {
 				a.acfunEndAction(c, "acfun-end-replay", iconPlay, "重播", false, func() { a.acfunOpenStream(d) })

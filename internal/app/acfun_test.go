@@ -244,7 +244,8 @@ func (f *fakeAcfunService) ArticleFeed(_ context.Context, cursor string) ([]acfu
 }
 
 func (f *fakeAcfunService) Article(_ context.Context, articleID string) (acfun.Article, error) {
-	return acfun.Article{ID: articleID, Title: "文章频道最新文章", Author: "文章作者", Body: "<p>正文</p>"}, nil
+	return acfun.Article{ID: articleID, Title: "文章频道最新文章", Author: "文章作者", Body: "<p>正文</p>",
+		Tags: []string{"测试标签A", "测试标签B"}}, nil
 }
 
 func (f *fakeAcfunService) VideoDuration(_ context.Context, videoID string) (time.Duration, error) {
@@ -683,6 +684,14 @@ func TestAcfunBananaRank(t *testing.T) {
 	if d.article == nil || d.article.id != "49070003" {
 		t.Fatalf("article did not open: %+v", d.article)
 	}
+	// The reader shows the article's 标签 as chips under its title.
+	if !drainDrama(a, tt, func() bool { return len(d.article.blocks) > 0 }) {
+		t.Fatalf("article body did not load: %+v", d.article)
+	}
+	tt.Frame()
+	if !tt.HasText("#测试标签A") || !tt.HasText("#测试标签B") {
+		t.Fatalf("article tags missing: %q", tt.Texts())
+	}
 }
 
 func TestAcfunEndScreen(t *testing.T) {
@@ -718,7 +727,7 @@ func TestAcfunEndScreen(t *testing.T) {
 	if !tt.HasText("阿婆主甲") || !tt.HasText("1.2万 粉丝") || !tt.HasText("关注") {
 		t.Fatalf("end card missing the UP: %q", tt.Texts())
 	}
-	for _, want := range []string{"重播", "点赞", "收藏", "投蕉", "分享"} {
+	for _, want := range []string{"重播", "点赞", "收藏", "投蕉", "分享", "鼓励"} {
 		if !tt.HasText(want) {
 			t.Fatalf("end card missing %q: %q", want, tt.Texts())
 		}
