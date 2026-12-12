@@ -2051,6 +2051,9 @@ func (a *app) acfunUserView(c *ui.Context, d *acfunApp) {
 					a.acfunOpenWebPage(d, "举报 UP 主", acfunReportURL(5, "", u.id, u.id,
 						"https://www.acfun.cn/u/"+u.id))
 				}
+				if ui.Button(c.Key("acfun-user-share"), tl("分享")).Clicked() && u.id != "" {
+					a.acfunShareUser(d)
+				}
 			})
 		})
 		ui.Row(c.Key("acfun-user-tabs")).Padding(0, 24, 10, 24).Gap(6).AlignItems(ui.Center).Children(func() {

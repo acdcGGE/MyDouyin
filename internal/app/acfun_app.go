@@ -2648,6 +2648,16 @@ func (a *app) acfunShareLive(d *acfunApp) {
 	a.toast = "直播间链接已复制"
 }
 
+// acfunShareUser copies the 主页 link into the clipboard.
+func (a *app) acfunShareUser(d *acfunApp) {
+	u := d.user
+	if u == nil || u.id == "" {
+		return
+	}
+	mygo.Clipboard.WriteText(acfun.BaseURL + "/u/" + u.id)
+	a.toast = "主页链接已复制"
+}
+
 // acfunToggleLiveFollow follows the room's host.
 func (a *app) acfunToggleLiveFollow(d *acfunApp) {
 	dp := d.player
