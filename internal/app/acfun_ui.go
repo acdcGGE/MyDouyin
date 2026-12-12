@@ -1924,9 +1924,15 @@ func (a *app) acfunTheaterDetail(c *ui.Context, d *acfunApp) {
 				if s.loaded {
 					ui.Text(c, tl(fmt.Sprintf("共 %d 集", len(s.episodes)))).FontSize(12).TextColor(pal.faint).SingleLine()
 				}
-				if ui.Button(c.Key("acfun-series-follow"), tl(onOff(followed, "已追剧", "追剧"))).Clicked() {
-					a.acfunToggleShow(d)
-				}
+				ui.Row(c).Gap(8).Children(func() {
+					if ui.Button(c.Key("acfun-series-follow"), tl(onOff(followed, "已追剧", "追剧"))).Clicked() {
+						a.acfunToggleShow(d)
+					}
+					if ui.Button(c.Key("acfun-series-report"), tl("举报")).Clicked() {
+						a.acfunOpenWebPage(d, "举报剧集", acfunReportURL(1, s.title, s.id, "",
+							"https://www.acfun.cn/bangumi/"+s.id))
+					}
+				})
 				if s.intro != "" {
 					ui.Text(c, tl(s.intro)).FontSize(12.5).TextColor(pal.muted).MaxLines(5)
 				}
@@ -2036,7 +2042,16 @@ func (a *app) acfunUserView(c *ui.Context, d *acfunApp) {
 					ui.Text(c, tl(u.bio)).FontSize(12).TextColor(pal.muted).MaxLines(3)
 				}
 			})
-			a.acfunFollowButton(c, "acfun-user-follow", acfunAuthor{ID: u.id, Name: u.name, Following: u.following}, false)
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				a.acfunFollowButton(c, "acfun-user-follow", acfunAuthor{ID: u.id, Name: u.name, Following: u.following}, false)
+				if ui.Button(c.Key("acfun-user-msg"), tl("私信")).Clicked() && u.id != "" {
+					a.acfunOpenWebPage(d, "私信 "+u.name, acfunMessageURL(u.id))
+				}
+				if ui.Button(c.Key("acfun-user-report"), tl("举报")).Clicked() && u.id != "" {
+					a.acfunOpenWebPage(d, "举报 UP 主", acfunReportURL(5, "", u.id, u.id,
+						"https://www.acfun.cn/u/"+u.id))
+				}
+			})
 		})
 		ui.Row(c.Key("acfun-user-tabs")).Padding(0, 24, 10, 24).Gap(6).AlignItems(ui.Center).Children(func() {
 			for i, label := range []string{"TA 的视频", "动态", "关注", "粉丝"} {
@@ -2453,25 +2468,30 @@ func (a *app) acfunArticleCommentsPane(c *ui.Context, d *acfunApp, ar *acfunArti
 				})
 				return
 			}
-			a.acfunCommentRow(c, d, ar.comments.items[i], ar.comments.sourceID, ar.comments.sourceType)
+			a.acfunCommentRow(c, d, &ar.comments.items[i], &ar.comments)
 		}).Grow(1).MinHeight(0)
-		ui.Row(c.Key("acfun-article-compose")).FillWidth().Height(46).Padding(8, 10, 8, 10).Gap(8).
-			AlignItems(ui.Center).Border(1, pal.hairline).Children(func() {
-			in := ui.TextInputBase(c.Key("acfun-article-comment-input"), &ar.draft).Grow(1).MinWidth(0).Height(30).
-				Placeholder(tl("发一条评论吧")).PlaceholderColor(pal.faint).TextColor(pal.strong).
-				FontSize(12.5).Label(tl("评论内容"))
-			if in.Submitted() {
-				a.acfunArticleSubmitComment(d)
-			}
-			ready := strings.TrimSpace(ar.draft) != ""
-			b := ui.ButtonBase(c.Key("acfun-article-comment-send")).Height(30).PaddingX(12).Radius(8).Center().
-				FocusRing(false).Label(tl("发送评论"))
-			b.Background(onOff(ready, pal.accent, pal.well)).Children(func() {
-				ui.Text(c, tl("发送")).FontSize(12).FontWeight(600).TextColor(onOff(ready, white, pal.faint))
+		ui.Column(c.Key("acfun-article-compose-box")).FillWidth().Children(func() {
+			a.acfunReplyBanner(c, d, &ar.comments, func() {
+				ar.draft = ""
 			})
-			if b.Clicked() {
-				a.acfunArticleSubmitComment(d)
-			}
+			ui.Row(c.Key("acfun-article-compose")).FillWidth().Height(46).Padding(8, 10, 8, 10).Gap(8).
+				AlignItems(ui.Center).Border(1, pal.hairline).Children(func() {
+				in := ui.TextInputBase(c.Key("acfun-article-comment-input"), &ar.draft).Grow(1).MinWidth(0).Height(30).
+					Placeholder(tl(acfunCommentPlaceholder(&ar.comments))).PlaceholderColor(pal.faint).TextColor(pal.strong).
+					FontSize(12.5).Label(tl("评论内容"))
+				if in.Submitted() {
+					a.acfunArticleSubmitComment(d)
+				}
+				ready := strings.TrimSpace(ar.draft) != ""
+				b := ui.ButtonBase(c.Key("acfun-article-comment-send")).Height(30).PaddingX(12).Radius(8).Center().
+					FocusRing(false).Label(tl("发送评论"))
+				b.Background(onOff(ready, pal.accent, pal.well)).Children(func() {
+					ui.Text(c, tl("发送")).FontSize(12).FontWeight(600).TextColor(onOff(ready, white, pal.faint))
+				})
+				if b.Clicked() {
+					a.acfunArticleSubmitComment(d)
+				}
+			})
 		})
 	})
 }
@@ -2554,6 +2574,10 @@ func (a *app) acfunArticleActions(c *ui.Context, d *acfunApp, ar *acfunArticle) 
 		act("acfun-article-like", iconHeart, ar.likes, ar.liked, "点赞", func() { a.acfunArticleToggleLike(d) })
 		act("acfun-article-stow", iconStar, ar.stows, ar.favorited, "收藏", func() { a.acfunArticleToggleFavorite(d) })
 		act("acfun-article-banana", iconBanana, ar.bananas, ar.bananaed, "投蕉", func() { a.acfunArticleThrowBanana(d) })
+		act("acfun-article-report", iconFlag, 0, false, "举报", func() {
+			a.acfunOpenWebPage(d, "举报文章", acfunReportURL(3, ar.title, ar.id, ar.authorID,
+				"https://www.acfun.cn/a/ac"+ar.id))
+		})
 	})
 }
 
@@ -3193,6 +3217,7 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 							action("acfun-ctrl-later", onOff(inLater, iconLaterOn, iconLater), "", white, inLater, func() { a.acfunToggleLater(d) })
 						}
 						action("acfun-ctrl-share", iconShare, "", white, false, func() { a.acfunShare(d) })
+						action("acfun-ctrl-report", iconFlag, "", white, false, func() { a.acfunReportPlayer(d) })
 						clock := biliClock(at) + " / " + biliClock(dur)
 						if dp.live {
 							clock = "直播中"
@@ -4142,22 +4167,53 @@ func (a *app) acfunCommentComposer(c *ui.Context, d *acfunApp) {
 	if dp == nil {
 		return
 	}
-	ui.Row(c.Key("acfun-comment-compose")).FillWidth().Height(46).Padding(8, 10, 8, 10).Gap(8).
-		AlignItems(ui.Center).Border(1, pal.hairline).Children(func() {
-		in := ui.TextInputBase(c.Key("acfun-comment-input"), &dp.commentDraft).Grow(1).MinWidth(0).Height(30).
-			Placeholder(tl("发一条评论吧")).PlaceholderColor(pal.faint).TextColor(pal.strong).
-			FontSize(12.5).Label(tl("评论内容"))
-		if in.Submitted() {
-			a.acfunSubmitComment(d)
-		}
-		ready := strings.TrimSpace(dp.commentDraft) != ""
-		b := ui.ButtonBase(c.Key("acfun-comment-send")).Height(30).PaddingX(12).Radius(8).Center().
-			FocusRing(false).Label(tl("发送评论"))
-		b.Background(onOff(ready, pal.accent, pal.well)).Children(func() {
-			ui.Text(c, tl("发送")).FontSize(12).FontWeight(600).TextColor(onOff(ready, white, pal.faint))
+	ui.Column(c.Key("acfun-comment-compose-box")).FillWidth().Children(func() {
+		a.acfunReplyBanner(c, d, &dp.comments, func() {
+			dp.commentDraft = ""
 		})
-		if b.Clicked() {
-			a.acfunSubmitComment(d)
+		ui.Row(c.Key("acfun-comment-compose")).FillWidth().Height(46).Padding(8, 10, 8, 10).Gap(8).
+			AlignItems(ui.Center).Border(1, pal.hairline).Children(func() {
+			in := ui.TextInputBase(c.Key("acfun-comment-input"), &dp.commentDraft).Grow(1).MinWidth(0).Height(30).
+				Placeholder(tl(acfunCommentPlaceholder(&dp.comments))).PlaceholderColor(pal.faint).TextColor(pal.strong).
+				FontSize(12.5).Label(tl("评论内容"))
+			if in.Submitted() {
+				a.acfunSubmitComment(d)
+			}
+			ready := strings.TrimSpace(dp.commentDraft) != ""
+			b := ui.ButtonBase(c.Key("acfun-comment-send")).Height(30).PaddingX(12).Radius(8).Center().
+				FocusRing(false).Label(tl("发送评论"))
+			b.Background(onOff(ready, pal.accent, pal.well)).Children(func() {
+				ui.Text(c, tl("发送")).FontSize(12).FontWeight(600).TextColor(onOff(ready, white, pal.faint))
+			})
+			if b.Clicked() {
+				a.acfunSubmitComment(d)
+			}
+		})
+	})
+}
+
+// acfunCommentPlaceholder is the composer's hint, which names the comment
+// being answered while a reply is pending.
+func acfunCommentPlaceholder(list *acfunComments) string {
+	if list != nil && list.replyTo != 0 && list.replyToUser != "" {
+		return "回复 @" + list.replyToUser
+	}
+	return "发一条评论吧"
+}
+
+// acfunReplyBanner shows who the next comment answers, with a way out.
+func (a *app) acfunReplyBanner(c *ui.Context, d *acfunApp, list *acfunComments, clearDraft func()) {
+	if list == nil || list.replyTo == 0 {
+		return
+	}
+	ui.Row(c.Key("acfun-comment-reply-banner")).FillWidth().Height(30).PaddingX(12).Gap(8).
+		AlignItems(ui.Center).Background(pal.accent.Alpha(0.08)).Children(func() {
+		ui.Text(c, tl("回复 @"+list.replyToUser)).FontSize(11.5).TextColor(pal.accent).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		if ui.Button(c.Key("acfun-comment-reply-cancel"), tl("取消回复")).Clicked() {
+			a.acfunCancelReply(list)
+			if clearDraft != nil {
+				clearDraft()
+			}
 		}
 	})
 }
@@ -4213,12 +4269,16 @@ func (a *app) acfunCommentList(c *ui.Context, d *acfunApp) {
 				})
 				return
 			}
-			a.acfunCommentRow(c, d, cm.items[i], cm.sourceID, cm.sourceType)
+			a.acfunCommentRow(c, d, &cm.items[i], cm)
 		}).Grow(1)
 	}
 }
 
-func (a *app) acfunCommentRow(c *ui.Context, d *acfunApp, cm acfun.Comment, sourceID, sourceType string) {
+func (a *app) acfunCommentRow(c *ui.Context, d *acfunApp, cm *acfun.Comment, list *acfunComments) {
+	sourceID, sourceType := "", ""
+	if list != nil {
+		sourceID, sourceType = list.sourceID, list.sourceType
+	}
 	ui.Column(c.Key(fmt.Sprintf("acfun-comment:%d", cm.ID))).FillWidth().Padding(10, 12, 10, 12).Gap(5).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			who := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-comment-user:%d", cm.ID))).Height(22).Padding(0).Gap(8).
@@ -4249,9 +4309,7 @@ func (a *app) acfunCommentRow(c *ui.Context, d *acfunApp, cm acfun.Comment, sour
 			ui.Text(c, tl(cm.Date)).FontSize(11).TextColor(pal.faint).SingleLine()
 		})
 		a.acfunRichText(c, d, cm.Text, 12.5, 4)
-		if cm.Likes > 0 {
-			ui.Text(c, tl(fmt.Sprintf("赞 %d", cm.Likes))).FontSize(11).TextColor(pal.faint).SingleLine()
-		}
+		a.acfunCommentActions(c, d, cm, list, fmt.Sprintf("acfun-comment-act:%d", cm.ID))
 		if cm.ReplyCount > 0 {
 			if d.commentReplies == nil {
 				d.commentReplies = map[int64]*acfunCommentReplies{}
@@ -4272,8 +4330,8 @@ func (a *app) acfunCommentRow(c *ui.Context, d *acfunApp, cm acfun.Comment, sour
 			} else {
 				ui.Column(c.Key(fmt.Sprintf("acfun-comment-replies:%d", cm.ID))).FillWidth().Gap(4).
 					Padding(0, 0, 2, 22).Children(func() {
-					for _, r := range st.items {
-						a.acfunCommentReplyRow(c, d, r, cm.ID)
+					for i := range st.items {
+						a.acfunCommentReplyRow(c, d, &st.items[i], cm.ID, list)
 					}
 					if st.loading {
 						ui.Text(c, tl("载入回复中…")).FontSize(11.5).TextColor(pal.faint).SingleLine()
@@ -4297,7 +4355,7 @@ func (a *app) acfunCommentRow(c *ui.Context, d *acfunApp, cm acfun.Comment, sour
 
 // acfunCommentReplyRow is one reply under a root comment; a reply to another
 // reply is indented one step further, as on AcFun's page.
-func (a *app) acfunCommentReplyRow(c *ui.Context, d *acfunApp, cm acfun.Comment, rootID int64) {
+func (a *app) acfunCommentReplyRow(c *ui.Context, d *acfunApp, cm *acfun.Comment, rootID int64, list *acfunComments) {
 	indent := float32(0)
 	if cm.ReplyToID != 0 && cm.ReplyToID != rootID {
 		indent = 18
@@ -4338,10 +4396,42 @@ func (a *app) acfunCommentReplyRow(c *ui.Context, d *acfunApp, cm acfun.Comment,
 				ui.Text(c, tl(cm.Date)).FontSize(10.5).TextColor(pal.faint).SingleLine()
 			})
 			a.acfunRichText(c, d, cm.Text, 12, 3)
-			if cm.Likes > 0 {
-				ui.Text(c, tl(fmt.Sprintf("赞 %d", cm.Likes))).FontSize(10.5).TextColor(pal.faint).SingleLine()
-			}
+			a.acfunCommentActions(c, d, cm, list, fmt.Sprintf("acfun-reply-act:%d", cm.ID))
 		})
+	})
+}
+
+// acfunCommentActions is a comment's 赞 / 回复 / 举报 line.
+func (a *app) acfunCommentActions(c *ui.Context, d *acfunApp, cm *acfun.Comment, list *acfunComments, keyPrefix string) {
+	if cm == nil || list == nil {
+		return
+	}
+	ui.Row(c.Key(keyPrefix)).Gap(14).AlignItems(ui.Center).Children(func() {
+		link := func(key, label string, on bool) bool {
+			b := ui.ButtonBase(c.Key(key)).Height(20).Padding(0).FocusRing(false).
+				Cursor(ui.CursorPointer).Label(tl(label))
+			b.Children(func() {
+				col := onOff(on, pal.accent, pal.faint)
+				if b.Hovered() {
+					col = pal.accent
+				}
+				ui.Text(c, tl(label)).FontSize(11).TextColor(col).SingleLine()
+			})
+			return b.Clicked()
+		}
+		likeLabel := "赞"
+		if cm.Likes > 0 {
+			likeLabel = fmt.Sprintf("赞 %d", cm.Likes)
+		}
+		if link(keyPrefix+"-like", likeLabel, cm.Liked) {
+			a.acfunToggleCommentLike(d, cm, list.sourceID, list.sourceType)
+		}
+		if link(keyPrefix+"-reply", "回复", false) {
+			a.acfunReplyToComment(d, *cm, list)
+		}
+		if link(keyPrefix+"-report", "举报", false) {
+			a.acfunOpenWebPage(d, "举报评论", acfunCommentReportURL(*cm, acfunCommentsPageURL(d, list)))
+		}
 	})
 }
 

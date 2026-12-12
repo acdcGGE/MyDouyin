@@ -905,6 +905,7 @@ func (a *app) view(c *ui.Context) {
 	}
 	if a.mode == modeAcfun {
 		a.acfunLoginDialog(c)
+		a.acfunWebPageDialog(c)
 		a.acfunAccountDialog(c)
 	}
 	if a.mode == modeTVBox {
@@ -6149,12 +6150,12 @@ var (
 	iconBack           = strokeIcon(`<path d="m15 18-6-6 6-6"/>`)
 	iconBackToTop      = strokeIcon(`<path d="M5 5h14"/><path d="M12 19V9"/><path d="m7 14 5-5 5 5"/>`)
 	iconComment        = fillIcon(`<path d="M12 3C6.5 3 2 6.8 2 11.5c0 2.6 1.4 4.9 3.6 6.5L5 21.5l4-2c.9.2 1.9.3 3 .3 5.5 0 10-3.8 10-8.5S17.5 3 12 3z"/>`)
-	iconBanana      = fillIcon(`<path d="M4.5 3.4c-.6 0-1.1.5-1.1 1.1 0 8.9 6.1 15 15 15 .6 0 1.1-.5 1.1-1.1 0-.4-.2-.8-.5-1-1.4-1.1-3.1-1.7-5.6-1.9C7.4 14.6 5 11.8 5.6 4.2c.1-.5-.4-.9-1.1-.8z"/>`)
-	iconLoop        = strokeIcon(`<path d="m17 2 4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>`)
-	iconRewind      = fillIcon(`<path d="M11 5v14L2 12z"/><path d="M21 5v14l-9-7z"/>`)
-	iconForward     = fillIcon(`<path d="M13 5v14l9-7z"/><path d="M3 5v14l9-7z"/>`)
-	iconPrevEp      = fillIcon(`<path d="M5 5h2v14H5z"/><path d="M20 5v14L9 12z"/>`)
-	iconNextEp      = fillIcon(`<path d="M17 5h2v14h-2z"/><path d="M4 5v14l11-7z"/>`)
+	iconBanana         = fillIcon(`<path d="M4.5 3.4c-.6 0-1.1.5-1.1 1.1 0 8.9 6.1 15 15 15 .6 0 1.1-.5 1.1-1.1 0-.4-.2-.8-.5-1-1.4-1.1-3.1-1.7-5.6-1.9C7.4 14.6 5 11.8 5.6 4.2c.1-.5-.4-.9-1.1-.8z"/>`)
+	iconLoop           = strokeIcon(`<path d="m17 2 4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>`)
+	iconRewind         = fillIcon(`<path d="M11 5v14L2 12z"/><path d="M21 5v14l-9-7z"/>`)
+	iconForward        = fillIcon(`<path d="M13 5v14l9-7z"/><path d="M3 5v14l9-7z"/>`)
+	iconPrevEp         = fillIcon(`<path d="M5 5h2v14H5z"/><path d="M20 5v14L9 12z"/>`)
+	iconNextEp         = fillIcon(`<path d="M17 5h2v14h-2z"/><path d="M4 5v14l11-7z"/>`)
 	iconDownload       = strokeIcon(`<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>`)
 	iconCheck          = strokeIcon(`<path d="M20 6 9 17l-5-5"/>`)
 	iconMinus          = strokeIcon(`<path d="M5 12h14"/>`)
@@ -6181,6 +6182,7 @@ var (
 	iconShare          = fillIcon(`<path d="M13.5 4.5v3.6C7.2 8.8 3.6 12.7 3 19.5c2.3-3.2 5.4-4.9 10.5-5v3.9L21 11z"/>`)
 	iconHeadphones     = strokeIcon(`<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>`)
 	iconMore           = fillIcon(`<circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>`)
+	iconFlag           = strokeIcon(`<path d="M5 21V4"/><path d="M5 4h9l-1.2 3L14 10H5"/><path d="M5 13h8l-1 2.6L13 18H5"/>`)
 	iconLink           = strokeIcon(`<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>`)
 	iconGlobe          = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/>`)
 	iconChat           = strokeIcon(`<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/>`)

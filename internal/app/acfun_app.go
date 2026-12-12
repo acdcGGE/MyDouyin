@@ -6,6 +6,7 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -91,6 +92,13 @@ type acfunApp struct {
 	webLoginStatus string
 	webLoginErr    string
 	webLoginSaving bool
+	// webPage is the in-app browser used by 举报 / 私信, which AcFun only serves
+	// as signed-in web pages; webTitle names it and webGen invalidates a stale
+	// one when another target is opened.
+	webOpen  bool
+	webTitle string
+	webPage  *mygo.WebView
+	webGen   int
 }
 
 // acfunBananaLimit is how many bananas one user may throw at a video or
@@ -327,6 +335,10 @@ type acfunComments struct {
 	list    ui.ListState
 	// sourceID/sourceType are what a comment's replies are fetched with.
 	sourceID, sourceType string
+	// replyTo / replyToUser hold the comment the composer writes to; 0 means a
+	// new root comment.
+	replyTo     int64
+	replyToUser string
 }
 
 // acfunCommentReplies is one root comment's expanded reply list.
@@ -2253,9 +2265,14 @@ func (a *app) acfunSubmitComment(d *acfunApp) {
 	}
 	dp.commentBusy = true
 	videoID := dp.video.ID
+	sourceType := dp.comments.sourceType
+	if sourceType == "" {
+		sourceType = "3"
+	}
+	replyTo := dp.comments.replyTo
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		err := d.svc.SendComment(ctx, videoID, text)
+		err := d.svc.ReplyComment(ctx, videoID, sourceType, text, replyTo)
 		cancel()
 		a.post(func() {
 			if a.ac != d || d.player != dp {
@@ -2267,10 +2284,195 @@ func (a *app) acfunSubmitComment(d *acfunApp) {
 				return
 			}
 			dp.commentDraft = ""
-			a.toast = "评论成功"
+			dp.comments.replyTo, dp.comments.replyToUser = 0, ""
+			a.toast = onOff(replyTo > 0, "回复成功", "评论成功")
 			a.acfunLoadComments(d, 1)
 		})
 	}()
+}
+
+// acfunToggleCommentLike 赞 / 取消赞 one comment, flipping the row in place
+// once the call returns.
+func (a *app) acfunToggleCommentLike(d *acfunApp, cm *acfun.Comment, sourceID, sourceType string) {
+	if d == nil || cm == nil || cm.ID == 0 {
+		return
+	}
+	if a.acfunNeedLogin(d) {
+		return
+	}
+	like := !cm.Liked
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := d.svc.SetCommentLike(ctx, sourceID, sourceType, cm.ID, like)
+		cancel()
+		a.post(func() {
+			if a.ac != d {
+				return
+			}
+			if err != nil {
+				a.toast = onOff(like, "点赞失败：", "取消赞失败：") + err.Error()
+				return
+			}
+			cm.Liked = like
+			if like {
+				cm.Likes++
+			} else if cm.Likes > 0 {
+				cm.Likes--
+			}
+		})
+	}()
+}
+
+// acfunReplyToComment points the rail's composer at one comment.
+func (a *app) acfunReplyToComment(d *acfunApp, cm acfun.Comment, list *acfunComments) {
+	if d == nil || list == nil || cm.ID == 0 {
+		return
+	}
+	if a.acfunNeedLogin(d) {
+		return
+	}
+	list.replyTo, list.replyToUser = cm.ID, cm.User
+	switch {
+	case d.player != nil && &d.player.comments == list:
+		d.player.commentDraft = ""
+	case d.article != nil && &d.article.comments == list:
+		d.article.draft = ""
+	}
+}
+
+// acfunCancelReply drops the composer's reply target.
+func (a *app) acfunCancelReply(list *acfunComments) {
+	if list == nil {
+		return
+	}
+	list.replyTo, list.replyToUser = 0, ""
+}
+
+// acfunReportURL builds AcFun's own 举报 link for one object. The site routes
+// every report through /report with a type (1 剧集, 2 视频, 3 文章, 4 直播,
+// 5 用户, 6 评论), the object's id, its author and the page it came from.
+func acfunReportURL(kind int, title, id, authorID, pageURL string) string {
+	q := url.Values{}
+	q.Set("type", strconv.Itoa(kind))
+	if title != "" {
+		q.Set("proof", title)
+	}
+	if id != "" {
+		q.Set("rid", id)
+	}
+	if authorID != "" {
+		q.Set("duid", authorID)
+	}
+	if pageURL != "" {
+		q.Set("url", pageURL)
+	}
+	return acfun.BaseURL + "/report?" + q.Encode()
+}
+
+// acfunMessageURL is AcFun's 私信 page for one user.
+func acfunMessageURL(userID string) string {
+	return "https://message.acfun.cn/im?targetId=" + url.QueryEscape(userID)
+}
+
+// acfunCommentReportURL reports one comment the way AcFun's own comment widget
+// does: report type 6, the comment's first 50 characters as proof, its id and
+// author, and the page it sits on.
+func acfunCommentReportURL(cm acfun.Comment, pageURL string) string {
+	proof := strings.Join(strings.Fields(cm.Text), " ")
+	if r := []rune(proof); len(r) > 50 {
+		proof = string(r[:50])
+	}
+	q := url.Values{}
+	q.Set("type", "6")
+	q.Set("proof", proof)
+	q.Set("rid", strconv.FormatInt(cm.ID, 10))
+	if cm.UserID != "" {
+		q.Set("duid", cm.UserID)
+	}
+	if pageURL != "" {
+		q.Set("url", pageURL)
+	}
+	return acfun.BaseURL + "/report?" + q.Encode()
+}
+
+// acfunOpenWebPage shows an AcFun page (举报 form or 私信) in the in-app
+// browser, sharing the signed-in cookies so the site does not ask to log in.
+func (a *app) acfunOpenWebPage(d *acfunApp, title, pageURL string) {
+	if d == nil || pageURL == "" {
+		return
+	}
+	if a.win == nil {
+		a.toast = "无法打开应用内页面：窗口不可用"
+		return
+	}
+	a.acfunCloseWebPage(d)
+	v, err := a.win.NewWebView(mygo.WebViewOptions{
+		URL:  pageURL,
+		Page: acfunWebViewPageOptions(),
+	})
+	if err != nil {
+		a.toast = "无法打开应用内页面：" + err.Error()
+		return
+	}
+	v.Page().SetAudioMuted(true)
+	_ = v.SetBackgroundColor(onOff(pal.dark, "#1b1c23", "#ffffff"))
+	d.webPage, d.webTitle, d.webOpen = v, title, true
+	d.webGen++
+}
+
+// acfunCloseWebPage tears the in-app page down.
+func (a *app) acfunCloseWebPage(d *acfunApp) {
+	if d == nil {
+		return
+	}
+	d.webGen++
+	if d.webPage != nil {
+		d.webPage.Destroy()
+		d.webPage = nil
+	}
+	d.webOpen, d.webTitle = false, ""
+}
+
+// acfunCommentsPageURL is the page a comment thread lives on, which AcFun's
+// report form wants beside the comment itself.
+func acfunCommentsPageURL(d *acfunApp, list *acfunComments) string {
+	if d == nil || list == nil {
+		return ""
+	}
+	if dp := d.player; dp != nil && &dp.comments == list {
+		switch {
+		case dp.live:
+			return "https://live.acfun.cn/live/" + dp.liveAuthorID
+		case dp.bangumiID != "":
+			return "https://www.acfun.cn/bangumi/" + dp.bangumiID
+		default:
+			return "https://www.acfun.cn/v/ac" + dp.video.ID
+		}
+	}
+	if ar := d.article; ar != nil && &ar.comments == list {
+		return "https://www.acfun.cn/a/ac" + ar.id
+	}
+	return ""
+}
+
+// acfunReportPlayer 举报 the open video, episode or live room through AcFun's
+// own report form.
+func (a *app) acfunReportPlayer(d *acfunApp) {
+	dp := d.player
+	if dp == nil {
+		return
+	}
+	switch {
+	case dp.live:
+		a.acfunOpenWebPage(d, "举报直播间", acfunReportURL(4, dp.video.Title, dp.liveAuthorID,
+			dp.liveAuthorID, "https://live.acfun.cn/live/"+dp.liveAuthorID))
+	case dp.bangumiID != "":
+		a.acfunOpenWebPage(d, "举报剧集", acfunReportURL(1, dp.video.Title, dp.bangumiID,
+			dp.author.ID, "https://www.acfun.cn/bangumi/"+dp.bangumiID))
+	default:
+		a.acfunOpenWebPage(d, "举报视频", acfunReportURL(2, dp.video.Title, dp.video.ID,
+			dp.author.ID, "https://www.acfun.cn/v/ac"+dp.video.ID))
+	}
 }
 
 // acfunLoadLiveSide fills the live rail's profile, audience, ranks and gifts.
@@ -3248,9 +3450,14 @@ func (a *app) acfunArticleSubmitComment(d *acfunApp) {
 		return
 	}
 	ar.commentBusy = true
+	sourceType := ar.comments.sourceType
+	if sourceType == "" {
+		sourceType = "3"
+	}
+	replyTo := ar.comments.replyTo
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		err := d.svc.SendComment(ctx, ar.id, text)
+		err := d.svc.ReplyComment(ctx, ar.id, sourceType, text, replyTo)
 		cancel()
 		a.post(func() {
 			if a.ac != d || d.article != ar {
@@ -3262,6 +3469,8 @@ func (a *app) acfunArticleSubmitComment(d *acfunApp) {
 				return
 			}
 			ar.draft = ""
+			ar.comments.replyTo, ar.comments.replyToUser = 0, ""
+			a.toast = onOff(replyTo > 0, "回复成功", "评论成功")
 			a.acfunLoadArticleComments(d, ar, 1)
 		})
 	}()

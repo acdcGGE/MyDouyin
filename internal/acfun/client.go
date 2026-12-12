@@ -72,6 +72,7 @@ type Service interface {
 	Unread(ctx context.Context) (Notices, error)
 	Messages(ctx context.Context, kind int) ([]Message, error)
 	ReplyComment(ctx context.Context, sourceID, sourceType, content string, replyTo int64) error
+	SetCommentLike(ctx context.Context, sourceID, sourceType string, commentID int64, like bool) error
 	Follow(ctx context.Context, userID string, follow bool) error
 	SetLike(ctx context.Context, videoID string, like bool) error
 	SetFavorite(ctx context.Context, videoID string, favorite bool) error
@@ -529,6 +530,7 @@ type Comment struct {
 	Text       string
 	Date       string
 	Likes      int
+	Liked      bool // the signed-in user already 赞'd this comment
 	IsUp       bool
 	ReplyCount int    // replies under this root comment
 	ReplyTo    string // the user a reply answers, empty on root comments
@@ -1889,6 +1891,7 @@ type commentJSON struct {
 	Content         string     `json:"content"`
 	PostDate        string     `json:"postDate"`
 	LikeCount       int        `json:"likeCount"`
+	Liked           bool       `json:"liked"`
 	IsUp            bool       `json:"isUp"`
 	SubCommentCount int        `json:"subCommentCount"`
 	ReplyTo         int64      `json:"replyTo"`
@@ -1914,6 +1917,7 @@ func commentsFromJSON(items []commentJSON) []Comment {
 			Text:       text,
 			Date:       strings.TrimSpace(it.PostDate),
 			Likes:      it.LikeCount,
+			Liked:      it.Liked,
 			IsUp:       it.IsUp,
 			ReplyCount: it.SubCommentCount,
 			ReplyTo:    plainText(it.ReplyToUserName),
@@ -2042,13 +2046,13 @@ func (c *Client) UserInfo(ctx context.Context, userID string) (Profile, error) {
 	var env struct {
 		Result  int `json:"result"`
 		Profile struct {
-			UserID    flexString `json:"userId"`
-			Name      string     `json:"name"`
-			HeadURL   string     `json:"headUrl"`
-			Followed  string     `json:"followed"`
-			Following string     `json:"following"`
-			Signature string     `json:"signature"`
-			IPLocation string    `json:"ipLocation"`
+			UserID     flexString `json:"userId"`
+			Name       string     `json:"name"`
+			HeadURL    string     `json:"headUrl"`
+			Followed   string     `json:"followed"`
+			Following  string     `json:"following"`
+			Signature  string     `json:"signature"`
+			IPLocation string     `json:"ipLocation"`
 		} `json:"profile"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -3047,19 +3051,19 @@ func (c *Client) articleFromSSR(ctx context.Context, articleID string) (Article,
 		chName = info.Channels[0].Name
 	}
 	a := Article{
-		ID:       strconv.FormatInt(info.ArticleID, 10),
-		Title:    plainText(info.Title),
-		Cover:    cleanCover(info.CoverURL),
-		Author:   plainText(info.User.Name),
-		AuthorID: strings.TrimLeft(info.User.Href, "/u/"),
-		Avatar:   cleanCover(firstNonEmpty(info.User.Head, info.User.Avatar)),
-		Time:     strings.TrimSpace(info.Create),
-		Channel:  plainText(chName),
-		Desc:     plainText(info.Desc),
-		Views:    strings.TrimSpace(info.Views),
-		Comments: strings.TrimSpace(info.Comments),
-		LikeCount: info.Likes,
-		StowCount: info.Stows,
+		ID:          strconv.FormatInt(info.ArticleID, 10),
+		Title:       plainText(info.Title),
+		Cover:       cleanCover(info.CoverURL),
+		Author:      plainText(info.User.Name),
+		AuthorID:    strings.TrimLeft(info.User.Href, "/u/"),
+		Avatar:      cleanCover(firstNonEmpty(info.User.Head, info.User.Avatar)),
+		Time:        strings.TrimSpace(info.Create),
+		Channel:     plainText(chName),
+		Desc:        plainText(info.Desc),
+		Views:       strings.TrimSpace(info.Views),
+		Comments:    strings.TrimSpace(info.Comments),
+		LikeCount:   info.Likes,
+		StowCount:   info.Stows,
 		BananaCount: info.Bananas,
 	}
 	var body strings.Builder
@@ -4186,6 +4190,56 @@ func (c *Client) ReplyComment(ctx context.Context, sourceID, sourceType, content
 		return errors.New("acfun: " + env.ErrorMsg)
 	}
 	return nil
+}
+
+// SetCommentLike 赞 or 取消赞 one comment. AcFun keeps the two directions on
+// separate routes (/comment/like and /comment/unlike), both taking the comment,
+// its source and the operator's identity from the session.
+func (c *Client) SetCommentLike(ctx context.Context, sourceID, sourceType string, commentID int64, like bool) error {
+	sourceID = strings.TrimSpace(sourceID)
+	if !videoIDRe.MatchString(sourceID) {
+		return errors.New("acfun: invalid source id")
+	}
+	if commentID <= 0 {
+		return errors.New("acfun: invalid comment id")
+	}
+	if sourceType == "" {
+		sourceType = "3"
+	}
+	path := "/rest/pc-direct/comment/unlike"
+	if like {
+		path = "/rest/pc-direct/comment/like"
+	}
+	form := url.Values{
+		"commentId":  {strconv.FormatInt(commentID, 10)},
+		"sourceId":   {sourceID},
+		"sourceType": {sourceType},
+	}
+	raw, err := c.postForm(ctx, path, form)
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return err
+	}
+	if env.Result != 0 {
+		if env.ErrorMsg == "" {
+			env.ErrorMsg = onOffLike(like, "点赞失败", "取消赞失败")
+		}
+		return errors.New("acfun: " + env.ErrorMsg)
+	}
+	return nil
+}
+
+func onOffLike(on bool, yes, no string) string {
+	if on {
+		return yes
+	}
+	return no
 }
 
 // SendLiveComment posts a chat line into a live room. It signs in with the

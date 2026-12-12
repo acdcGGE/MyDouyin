@@ -168,6 +168,10 @@ func (f *fakeAcfunService) ReplyComment(context.Context, string, string, string,
 	return nil
 }
 
+func (f *fakeAcfunService) SetCommentLike(context.Context, string, string, int64, bool) error {
+	return nil
+}
+
 func (f *fakeAcfunService) Play(_ context.Context, id string) (acfun.Play, error) {
 	url := f.playURL
 	if url == "" {
@@ -492,6 +496,50 @@ func TestAcfunAuthorClick(t *testing.T) {
 	}
 	if d.user == nil || d.player != nil {
 		t.Fatalf("author click left player=%v user=%v", d.player != nil, d.user != nil)
+	}
+}
+
+func TestAcfunReportLinks(t *testing.T) {
+	video := acfunReportURL(2, "标题 A", "12345", "9001", "https://www.acfun.cn/v/ac12345")
+	for _, want := range []string{"type=2", "proof=%E6%A0%87%E9%A2%98+A", "rid=12345", "duid=9001"} {
+		if !strings.Contains(video, want) {
+			t.Fatalf("video report url %q missing %q", video, want)
+		}
+	}
+	article := acfunReportURL(3, "文章", "888", "9001", "https://www.acfun.cn/a/ac888")
+	if !strings.Contains(article, "type=3") || !strings.Contains(article, "rid=888") {
+		t.Fatalf("article report url: %s", article)
+	}
+	user := acfunReportURL(5, "", "4537972", "4537972", "https://www.acfun.cn/u/4537972")
+	if !strings.Contains(user, "type=5") || !strings.Contains(user, "rid=4537972") {
+		t.Fatalf("user report url: %s", user)
+	}
+	comment := acfunCommentReportURL(acfun.Comment{ID: 77, UserID: "9002", Text: "第一行\n第二行 内容"},
+		"https://www.acfun.cn/v/ac12345")
+	if !strings.Contains(comment, "type=6") || !strings.Contains(comment, "rid=77") ||
+		!strings.Contains(comment, "duid=9002") || strings.Contains(comment, "%0A") {
+		t.Fatalf("comment report url: %s", comment)
+	}
+	if got := acfunMessageURL("9001"); got != "https://message.acfun.cn/im?targetId=9001" {
+		t.Fatalf("message url: %s", got)
+	}
+}
+
+func TestAcfunCommentReplyTarget(t *testing.T) {
+	a := &app{posted: make(chan func(), 16), mode: modeAcfun}
+	d := &acfunApp{svc: &fakeAcfunService{}, signedIn: true}
+	a.ac = d
+	list := &acfunComments{sourceID: "12345", sourceType: "3"}
+	a.acfunReplyToComment(d, acfun.Comment{ID: 77, User: "路人甲"}, list)
+	if list.replyTo != 77 || list.replyToUser != "路人甲" {
+		t.Fatalf("reply target not set: %+v", list)
+	}
+	if got := acfunCommentPlaceholder(list); got != "回复 @路人甲" {
+		t.Fatalf("placeholder: %q", got)
+	}
+	a.acfunCancelReply(list)
+	if list.replyTo != 0 || acfunCommentPlaceholder(list) != "发一条评论吧" {
+		t.Fatalf("reply target not cleared: %+v", list)
 	}
 }
 

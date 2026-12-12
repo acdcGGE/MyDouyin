@@ -427,6 +427,47 @@ func (a *app) acfunLoginDialog(c *ui.Context) {
 	}
 }
 
+// acfunWebPageDialog is the in-app page behind 举报 and 私信: AcFun only
+// exposes both as signed-in web forms, so they open here with the session's
+// cookies rather than in the user's own browser.
+func (a *app) acfunWebPageDialog(c *ui.Context) {
+	d := a.ac
+	if a.mode != modeAcfun || d == nil || !d.webOpen {
+		return
+	}
+	open := d.webOpen
+	ui.DialogBase(c.Key("acfun-web-dialog"), &open, func(back, panel ui.Element) {
+		back.Background(ui.RGBA(0, 0, 0, 0.56))
+		w, h := c.Size()
+		panel.Width(min(880, w-48)).Height(min(640, h-48)).Radius(16).Clip().
+			Background(pal.popover).Border(1, pal.popoverBd).
+			Shadow(0, 20, 48, -12, pal.cardShadow).Label(tl(d.webTitle))
+		dlgTheme := *c.Theme()
+		dlgTheme.Background = pal.popover
+		ui.Themed(c, &dlgTheme).Fill().Background(ui.Transparent).Children(func() {
+			ui.Row(c.Key("acfun-web-bar")).FillWidth().Height(52).PaddingX(16).Gap(10).AlignItems(ui.Center).Children(func() {
+				if acfunLogo != nil {
+					ui.Image(c, acfunLogo).Size(22, 22).Radius(6).Fit(ui.Cover)
+				}
+				ui.Text(c, tl(d.webTitle)).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				if d.webPage != nil && ui.Button(c.Key("acfun-web-reload"), tl("刷新")).Clicked() {
+					d.webPage.Page().Reload()
+				}
+				if iconButton(c.Key("acfun-web-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
+					open = false
+				}
+			})
+			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+			if d.webPage != nil {
+				ui.WebView(c.Key("acfun-web-page"), d.webPage).Grow(1)
+			}
+		})
+	})
+	if !open {
+		a.acfunCloseWebPage(d)
+	}
+}
+
 func (a *app) acfunAccountDialog(c *ui.Context) {
 	d := a.ac
 	if a.mode != modeAcfun || d == nil || !d.accountOpen {
@@ -501,7 +542,7 @@ func (a *app) acfunAccountDialog(c *ui.Context) {
 
 // acfunModalOpen reports whether one of AcFun's dialogs is up.
 func (a *app) acfunModalOpen() bool {
-	return a.mode == modeAcfun && a.ac != nil && (a.ac.loginOpen || a.ac.accountOpen)
+	return a.mode == modeAcfun && a.ac != nil && (a.ac.loginOpen || a.ac.accountOpen || a.ac.webOpen)
 }
 
 func acfunFirstNonEmpty(values ...string) string {
