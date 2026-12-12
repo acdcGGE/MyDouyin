@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -50,7 +51,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -58,6 +61,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
@@ -65,33 +69,83 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.margbug.mydouyin.tv.core.VideoScaleMode
 import dev.margbug.mydouyin.tv.ui.PillButton
 import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import kotlinx.coroutines.delay
 import kotlin.math.roundToLong
 
-internal enum class TouchVideoScale { FIT, ZOOM }
+@OptIn(UnstableApi::class)
+internal fun VideoScaleMode.playerResizeMode(): Int = when (this) {
+    VideoScaleMode.FIT_CENTER, VideoScaleMode.FIT_TOP -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    VideoScaleMode.CROP_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+    VideoScaleMode.STRETCH_FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+}
+
+internal fun VideoScaleMode.coverContentScale(): ContentScale = when (this) {
+    VideoScaleMode.FIT_CENTER, VideoScaleMode.FIT_TOP -> ContentScale.Fit
+    VideoScaleMode.CROP_ZOOM -> ContentScale.Crop
+    VideoScaleMode.STRETCH_FILL -> ContentScale.FillBounds
+}
+
+internal data class TouchStageLayout(
+    val mode: VideoScaleMode,
+    val resizeMode: Int,
+    val coverScale: ContentScale,
+    val alignment: Alignment,
+    val topPadding: Dp,
+    val stageSize: DpSize?,
+) {
+    val fillsParent: Boolean get() = stageSize == null
+}
 
 /**
- * Picks [TouchVideoScale.ZOOM] vs [TouchVideoScale.FIT] for the mobile short-video stage (#407).
- *
- * On portrait phones (e.g. 9:18..9:21), vertical short dramas (~9:16) are close enough in aspect
- * ratio that center-cropping fills the screen edge-to-edge behind the translucent status bar
- * without top, bottom, or side black bars. Landscape screens, wider videos (3:4, 1:1, 16:9), and
- * wide portrait tablets stay [TouchVideoScale.FIT] so picture content and subtitles stay uncropped.
+ * Resolves the mobile short-video stage geometry and Media3 resize mode for a user-selected
+ * [VideoScaleMode] (#519).
  */
-internal fun touchShortVideoScale(stageWidth: Dp, stageHeight: Dp, videoAspect: Float): TouchVideoScale {
-    if (stageWidth <= 0.dp || stageHeight <= 0.dp) return TouchVideoScale.FIT
-    if (!videoAspect.isFinite() || videoAspect <= 0f) return TouchVideoScale.FIT
-    val stageAspect = stageWidth.value / stageHeight.value
-    if (stageAspect >= 1f || videoAspect >= 0.7f) return TouchVideoScale.FIT
-    val zoom = if (videoAspect >= stageAspect) {
-        videoAspect / stageAspect <= 1.38f
-    } else {
-        stageAspect / videoAspect <= 1.15f
+@OptIn(UnstableApi::class)
+internal fun resolveTouchStageLayout(
+    mode: VideoScaleMode,
+    stageWidth: Dp,
+    stageHeight: Dp,
+    videoAspect: Float,
+    topSafeInset: Dp = 0.dp,
+): TouchStageLayout {
+    val safeW = stageWidth.coerceAtLeast(0.dp)
+    val safeH = stageHeight.coerceAtLeast(0.dp)
+    val safeTop = topSafeInset.coerceIn(0.dp, safeH)
+    val portrait = safeH >= safeW
+    return when (mode) {
+        VideoScaleMode.FIT_CENTER -> TouchStageLayout(
+            mode = mode,
+            resizeMode = mode.playerResizeMode(),
+            coverScale = mode.coverContentScale(),
+            alignment = Alignment.Center,
+            topPadding = 0.dp,
+            stageSize = if (safeW > 0.dp && safeH > 0.dp) fittedVideoSize(safeW, safeH, videoAspect) else null,
+        )
+        VideoScaleMode.FIT_TOP -> {
+            val topPad = if (portrait) safeTop else 0.dp
+            val availH = (safeH - topPad).coerceAtLeast(0.dp)
+            TouchStageLayout(
+                mode = mode,
+                resizeMode = mode.playerResizeMode(),
+                coverScale = mode.coverContentScale(),
+                alignment = Alignment.TopCenter,
+                topPadding = topPad,
+                stageSize = if (safeW > 0.dp && availH > 0.dp) fittedVideoSize(safeW, availH, videoAspect) else null,
+            )
+        }
+        VideoScaleMode.CROP_ZOOM, VideoScaleMode.STRETCH_FILL -> TouchStageLayout(
+            mode = mode,
+            resizeMode = mode.playerResizeMode(),
+            coverScale = mode.coverContentScale(),
+            alignment = Alignment.Center,
+            topPadding = 0.dp,
+            stageSize = null,
+        )
     }
-    return if (zoom) TouchVideoScale.ZOOM else TouchVideoScale.FIT
 }
 
 @OptIn(UnstableApi::class)
@@ -99,27 +153,35 @@ internal fun touchShortVideoScale(stageWidth: Dp, stageHeight: Dp, videoAspect: 
 internal fun TouchPlayerSurface(
     pb: PlaybackController,
     modifier: Modifier,
-    scale: TouchVideoScale = TouchVideoScale.FIT,
+    scale: VideoScaleMode = VideoScaleMode.FIT_CENTER,
+    keepContentOnReset: Boolean = false,
 ) {
-    val targetResizeMode = when (scale) {
-        TouchVideoScale.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-        TouchVideoScale.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-    }
+    val targetResizeMode = scale.playerResizeMode()
     AndroidView(
         factory = { context -> PlayerView(context).apply {
             useController = false
             resizeMode = targetResizeMode
             setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+            setKeepContentOnPlayerReset(keepContentOnReset)
             setEnableComposeSurfaceSyncWorkaround(true)
         } },
         modifier = modifier,
         onRelease = { it.player = null },
         update = { view ->
             if (view.resizeMode != targetResizeMode) view.resizeMode = targetResizeMode
+            view.setKeepContentOnPlayerReset(keepContentOnReset)
             if (view.player !== pb.player) view.player = pb.player
         },
     )
 }
+
+internal const val TOUCH_STATUS_BAR_SCRIM_TAG = "touch_status_bar_scrim"
+
+/**
+ * Whether the subtle top status-bar legibility scrim should render when touch player controls are
+ * hidden. In portrait the status bar stays visible over video; in landscape it is hidden (#568).
+ */
+internal fun shouldShowTouchStatusBarScrim(landscape: Boolean): Boolean = !landscape
 
 @Composable
 internal fun TouchPlayerHeader(title: String, visible: Boolean, modifier: Modifier, onBack: () -> Unit) {
@@ -132,16 +194,19 @@ internal fun TouchPlayerHeader(title: String, visible: Boolean, modifier: Modifi
             }
         }
     }
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     if (!visible) {
-        Box(
-            modifier.fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color(0x40000000), Color.Transparent)))
-                .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
-                .height(12.dp),
-        )
+        if (shouldShowTouchStatusBarScrim(landscape)) {
+            Box(
+                modifier.fillMaxWidth()
+                    .testTag(TOUCH_STATUS_BAR_SCRIM_TAG)
+                    .background(Brush.verticalGradient(listOf(Color(0x40000000), Color.Transparent)))
+                    .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+                    .height(12.dp),
+            )
+        }
         return
     }
-    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Row(
         modifier.fillMaxWidth()
             .background(Brush.verticalGradient(listOf(Color(0xA6000000), Color(0x4D000000), Color.Transparent)))
@@ -164,6 +229,11 @@ internal fun TouchPlayerHeader(title: String, visible: Boolean, modifier: Modifi
         }
     }
 }
+
+internal const val SHORT_SEEK_STEP_SEC = 10
+
+internal fun shortSeekTarget(positionMs: Long, durationMs: Long, deltaSec: Int): Long =
+    (positionMs + deltaSec * 1000L).coerceIn(0L, durationMs.coerceAtLeast(0L))
 
 internal fun touchSeekPosition(fraction: Float, durationMs: Long): Long =
     (fraction.coerceIn(0f, 1f).toDouble() * durationMs.coerceAtLeast(0)).roundToLong()
@@ -232,6 +302,67 @@ internal fun TouchSeekBar(positionMs: Long, durationMs: Long, onSeek: (Long) -> 
         drawCircle(accent, 7.dp.toPx(), thumb)
     }
     Text("${formatTime(displayMs / 1000)} / ${formatTime(durationMs / 1000)}", style = MaterialTheme.typography.labelLarge, color = Color.White)
+}
+
+/** Compact single-row seek bar + inline timestamp for the mobile short-feed controls. */
+@Composable
+internal fun TouchShortSeekBar(positionMs: Long, durationMs: Long, onSeek: (Long) -> Unit, modifier: Modifier = Modifier) {
+    var previewMs by remember(durationMs) { mutableStateOf<Long?>(null) }
+    val displayMs = previewMs ?: positionMs
+    val fraction = (displayMs.toFloat() / durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val accent = LocalAccent.current
+    val dragging = previewMs != null
+    Row(
+        modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Canvas(
+            Modifier.weight(1f).height(36.dp)
+                .semantics {
+                    contentDescription = "播放进度"
+                    progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                    if (durationMs > 0) setProgress {
+                        onSeek(touchSeekPosition(it, durationMs))
+                        true
+                    }
+                }
+                .seekBarInput(durationMs, 8.dp, { previewMs = it }, onSeek),
+        ) {
+            val inset = 8.dp.toPx()
+            val stroke = (if (dragging) 5.dp else 3.dp).toPx()
+            val thumbRadius = (if (dragging) 8.dp else 6.dp).toPx()
+            val start = Offset(inset, center.y)
+            val end = Offset(size.width - inset, center.y)
+            val thumb = Offset(inset + (end.x - inset) * fraction, center.y)
+            drawLine(Color(0x66FFFFFF), start, end, stroke, StrokeCap.Round)
+            drawLine(accent, start, thumb, stroke, StrokeCap.Round)
+            drawCircle(accent, thumbRadius, thumb)
+        }
+        Text(
+            "${formatTime(displayMs / 1000)} / ${formatTime(durationMs / 1000)}",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (dragging) accent else Color.White,
+            maxLines = 1,
+        )
+    }
+}
+
+/** Non-interactive Douyin-style bottom progress hairline shown while short-feed controls are hidden. */
+@Composable
+internal fun AmbientProgressBar(positionMs: Long, durationMs: Long, modifier: Modifier = Modifier) {
+    val fraction = (positionMs.toFloat() / durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val accent = LocalAccent.current
+    Canvas(
+        modifier.fillMaxWidth().height(2.5.dp)
+            .semantics {
+                contentDescription = "播放进度条"
+                progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+            },
+    ) {
+        drawRect(Color(0x38FFFFFF))
+        drawRect(accent, size = Size(size.width * fraction, size.height))
+    }
 }
 
 /**

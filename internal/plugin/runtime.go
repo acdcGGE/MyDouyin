@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/md5"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +25,7 @@ import (
 const (
 	pluginMemoryLimit   = 32 << 20
 	maxDecodeBytes      = 16 << 20
-	maxDecodeNodes      = 200_000
+	maxDecodeNodes      = 600_000
 	maxIdleWorkers      = 8
 	allEpisodesPageSize = 100
 	maxAllEpisodesTotal = 2000
@@ -68,6 +70,8 @@ type scriptInstance struct {
 
 	kvMu sync.RWMutex
 	kv   map[string]string
+
+	legacyHostConfig bool
 
 	poolMu sync.Mutex
 	idle   []*runtimeWorker
@@ -259,11 +263,15 @@ func (s *scriptInstance) hostGlobals() map[string]any {
 	return map[string]any{
 		"config": moejs.NativeFunc(func(r *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
 			baseURL, proxyURL, _, direct := s.net.snapshotConfig()
-			return r.FromGo(map[string]any{
+			cfg := map[string]any{
 				"baseUrl":  baseURL,
 				"proxyUrl": proxyURL,
 				"direct":   direct,
-			})
+			}
+			if !s.legacyHostConfig {
+				cfg["hevcAudioProbe"] = true
+			}
+			return r.FromGo(cfg)
 		}),
 		"hmacSHA256Hex": moejs.NativeFunc(func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			secret, err := jsArgToString(r, args, 0)
@@ -813,12 +821,13 @@ func (s *scriptInstance) DanmakuStream(ctx context.Context, episodeID string, on
 	if !s.compiled.hooks.danmaku.ok {
 		return []DanmakuItem{}, nil
 	}
-	var out []DanmakuItem
+	var (
+		out      []DanmakuItem
+		streamed []DanmakuItem
+		gotBatch bool
+	)
 	err := s.callHook(ctx, s.compiled.hooks.danmaku, func(rt *moejs.Runtime) ([]moejs.Value, error) {
 		emitFn := rt.Function("emitBatch", 1, moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
-			if onBatch == nil {
-				return moejs.Undefined(), nil
-			}
 			arg := moejs.Arg(args, 0)
 			if arg.IsNullish() {
 				return moejs.Undefined(), nil
@@ -827,10 +836,15 @@ func (s *scriptInstance) DanmakuStream(ctx context.Context, episodeID string, on
 			if derr := rt.UnmarshalWith(arg, &batch, pluginDecodeOpts); derr != nil {
 				return moejs.Undefined(), derr
 			}
+			gotBatch = true
 			if len(batch) > 0 {
-				onBatch(cloneDanmakuItems(batch))
+				cloned := cloneDanmakuItems(batch)
+				streamed = append(streamed, cloned...)
+				if onBatch != nil {
+					onBatch(cloneDanmakuItems(cloned))
+				}
 			}
-			return moejs.Undefined(), nil
+			return moejs.Bool(true), nil
 		}))
 		return []moejs.Value{moejs.String(episodeID), emitFn}, nil
 	}, &out)
@@ -839,6 +853,12 @@ func (s *scriptInstance) DanmakuStream(ctx context.Context, episodeID string, on
 			return []DanmakuItem{}, nil
 		}
 		return nil, err
+	}
+	if gotBatch && len(out) == 0 {
+		slices.SortStableFunc(streamed, func(a, b DanmakuItem) int {
+			return cmp.Compare(a.TimeMs, b.TimeMs)
+		})
+		return streamed, nil
 	}
 	return cloneDanmakuItems(out), nil
 }

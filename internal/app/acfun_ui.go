@@ -2961,12 +2961,8 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 				overBar := over && stageBounds.H > 0 && py >= stageBounds.H-132
 				pinned := dp.paused || dp.finished || dp.dragging || dp.loading || dp.err != "" ||
 					dp.qualityOpen || dp.speedOpen || c.Focused(dp.dmBox) || overBar
-				hudKey := dp.video.ID
-				if dp.live {
-					hudKey += ":live"
-				}
 				var hideIn time.Duration
-				wantControls, hideIn = dp.hud.want(hudKey, now, px, py, over, pinned)
+				wantControls, hideIn = dp.hud.want(now, px, py, over, pinned)
 				if hideIn > 0 {
 					c.After(hideIn)
 				}

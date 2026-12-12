@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -135,6 +136,11 @@ func (f *fanqieMode) syncCloudShelf(ctx context.Context, force bool) {
 	}
 }
 
+func (f *fanqieMode) videoFavoritesForMerge(ctx context.Context) []fq.CloudVideoFavorite {
+	f.syncCloudShelf(ctx, false)
+	return f.svc.ListVideoFavorites()
+}
+
 func parseFanqieImportCookies(raw []byte) (map[string]string, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" {
@@ -217,11 +223,13 @@ func (f *fanqieMode) Trim() {
 }
 
 const (
-	fqChShelf    = "shelf"
-	fqChRecent   = "recent"
-	fqChDiscover = "discover"
-	fqChRank     = "rank"
-	fqTOCRoute   = "toc"
+	fqChShelf        = "shelf"
+	fqChRecent       = "recent"
+	fqChDiscover     = "discover"
+	fqChRank         = "rank"
+	fqTOCRoute       = "toc"
+	fqShelfKindNovel = "novel"
+	fqShelfKindComic = "comic"
 )
 
 func (f *fanqieMode) Channels(context.Context) ([]ChannelTab, error) {
@@ -237,9 +245,22 @@ func (f *fanqieMode) Channels(context.Context) ([]ChannelTab, error) {
 func (f *fanqieMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	switch q.Channel {
 	case fqChShelf:
+		filters := []FilterGroup{{
+			Key:   "kind",
+			Label: "分类",
+			Options: []FilterOption{
+				{Value: fqShelfKindNovel, Label: "小说"},
+				{Value: fqShelfKindComic, Label: "漫剧"},
+			},
+		}}
+		if q.Filter.Get("kind") == fqShelfKindComic {
+			return FeedPage{Items: f.comicShelfCards(ctx), Filters: filters}, nil
+		}
 		f.syncCloudShelf(ctx, false)
-		return FeedPage{Items: f.shelfCards(f.svc.ListShelf())}, nil
+		f.svc.EnrichShelfScores(ctx)
+		return FeedPage{Items: f.shelfCards(f.svc.ListShelf()), Filters: filters}, nil
 	case fqChRecent:
+		f.svc.EnrichShelfScores(ctx)
 		return FeedPage{Items: f.shelfCards(f.svc.ListRecent(60))}, nil
 	case fqChDiscover, "":
 		res, err := f.svc.Discover(ctx, q.Cursor)
@@ -291,7 +312,7 @@ func (f *fanqieMode) bookCards(bs []fq.BookSummary) []MediaCard {
 		}
 		out = append(out, MediaCard{
 			Source: ModeFanqie, ID: b.BookID, Title: b.Title, Author: b.Author,
-			Subtitle: joinNonEmpty(" · ", b.Category, fqStatus(b.CreationStatus, "")), Score: b.Score,
+			Subtitle: joinNonEmpty(" · ", b.Category, fqStatus(b.CreationStatus, "")), Score: fq.NormalizeBookScore(b.Score),
 			Cover: f.e.ImageURL(ModeFanqie, b.CoverURL), Aspect: Aspect3x4, TotalEpisodes: b.ChapterCount,
 		})
 	}
@@ -307,6 +328,7 @@ func (f *fanqieMode) shelfCards(items []fq.ShelfItem) []MediaCard {
 		}
 		c := MediaCard{
 			Source: ModeFanqie, ID: it.BookID, Title: it.Title, Author: it.Author,
+			Score: fq.NormalizeBookScore(it.Score),
 			Cover: f.e.ImageURL(ModeFanqie, it.CoverURL), Aspect: Aspect3x4,
 			Episode: it.LastOrder, TotalEpisodes: it.ChapterTotal, Subtitle: "未开始",
 		}
@@ -320,6 +342,81 @@ func (f *fanqieMode) shelfCards(items []fq.ShelfItem) []MediaCard {
 			c.WatchedAt = &t
 		}
 		out = append(out, c)
+	}
+	return out
+}
+
+func (f *fanqieMode) comicShelfCards(ctx context.Context) []MediaCard {
+	f.syncCloudShelf(ctx, false)
+	favs := f.svc.ListVideoFavorites()
+	if len(favs) == 0 {
+		return []MediaCard{}
+	}
+	var hm *hongguoMode
+	if a, err := f.e.peerMode(ModeHongguo); err == nil {
+		hm, _ = a.(*hongguoMode)
+	}
+	if hm != nil {
+		favs = hm.hydrateFanqieVideoFavorites(ctx, f.svc, favs)
+	}
+	out := make([]MediaCard, 0, len(favs))
+	for _, vf := range favs {
+		if vf.SeriesID == "" {
+			continue
+		}
+		badge := "番茄"
+		if vf.IsComic() {
+			badge = "漫剧"
+		}
+		totalEps := vf.EpisodeCount
+		subtitle := "番茄收藏"
+		if totalEps > 0 {
+			subtitle = "共" + strconv.Itoa(totalEps) + "集"
+		}
+		var ep, progressSec int
+		var watchedAt *time.Time
+		if hm != nil && hm.hist != nil {
+			if e, ok := hm.hist.Get(vf.SeriesID); ok && e.EpisodeIndex > 0 {
+				ep = e.EpisodeIndex
+				progressSec = int(e.Position.Seconds())
+				subtitle = "看到第" + strconv.Itoa(e.EpisodeIndex) + "集"
+				totalEps = cmp.Or(vf.EpisodeCount, e.EpisodeCount)
+				if !e.UpdatedAt.IsZero() {
+					at := e.UpdatedAt.UTC()
+					watchedAt = &at
+				}
+			}
+		}
+		if watchedAt == nil {
+			ts := vf.UpdatedAt
+			if vf.CollectedAt.After(ts) {
+				ts = vf.CollectedAt
+			}
+			if !ts.IsZero() {
+				at := ts.UTC()
+				watchedAt = &at
+			}
+		}
+		out = append(out, MediaCard{
+			Source:        ModeHongguo,
+			ID:            vf.SeriesID,
+			Title:         firstNonEmptyString(vf.Title, "剧集 "+vf.SeriesID),
+			Subtitle:      subtitle,
+			Cover:         f.e.ImageURL(ModeHongguo, vf.CoverURL),
+			CoverFormat:   hgCoverFormat(vf.CoverURL),
+			Aspect:        Aspect3x4,
+			Badge:         badge,
+			Episode:       ep,
+			TotalEpisodes: totalEps,
+			ProgressSec:   progressSec,
+			WatchedAt:     watchedAt,
+			IsVertical:    true,
+			Extra: map[string]any{
+				"contentType": vf.ContentType,
+				"favSource":   "fanqie",
+				"fanqieOnly":  true,
+			},
+		})
 	}
 	return out
 }
@@ -385,6 +482,9 @@ func (f *fanqieMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) 
 	}
 	if it, ok := f.svc.GetShelfItem(fq.BuiltinSourceID, q.ID); ok {
 		det.Collected = it.InShelf
+		if det.Card.Score == "" && it.Score != "" {
+			det.Card.Score = fq.NormalizeBookScore(it.Score)
+		}
 		if i := chapterIndex(d, it.LastItemID); i >= 0 {
 			det.ResumeRouteID, det.ResumeEpisodeIndex = fqTOCRoute, i
 		}
@@ -463,7 +563,7 @@ func (f *fanqieMode) shelfMeta(b fq.BookDetail) fq.ShelfItem {
 	}
 	return fq.ShelfItem{
 		BookID: b.BookID, SourceID: fq.BuiltinSourceID, Title: b.Title, Author: b.Author,
-		CoverURL: b.CoverURL, Category: b.Category, ChapterTotal: n,
+		CoverURL: b.CoverURL, Category: b.Category, Score: fq.NormalizeBookScore(b.Score), ChapterTotal: n,
 	}
 }
 
@@ -556,7 +656,7 @@ func (f *fanqieMode) SaveProgress(ctx context.Context, p ReadProgress) error {
 	item := fq.ShelfItem{BookID: p.BookID, SourceID: fq.BuiltinSourceID, ParagraphIndex: max(p.Paragraph, 0), LastItemID: p.ItemID}
 	if b, err := f.book(ctx, p.BookID); err == nil {
 		meta := f.shelfMeta(b)
-		item.Title, item.Author, item.CoverURL, item.Category, item.ChapterTotal = meta.Title, meta.Author, meta.CoverURL, meta.Category, meta.ChapterTotal
+		item.Title, item.Author, item.CoverURL, item.Category, item.Score, item.ChapterTotal = meta.Title, meta.Author, meta.CoverURL, meta.Category, meta.Score, meta.ChapterTotal
 	}
 	if d, ok := f.dirs.get(p.BookID); ok {
 		if i := chapterIndex(d, p.ItemID); i >= 0 {

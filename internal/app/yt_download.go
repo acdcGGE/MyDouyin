@@ -16,6 +16,7 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/media"
 	"douyin/internal/yt"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -135,7 +136,11 @@ func (a *app) ytQueueDownload(o *ytDownloadOptions) {
 		return
 	}
 	h := o.heights[i]
-	v, audio := yt.PickFormats(ws.Formats, h, h <= 1080, true)
+	wantAudio := ""
+	if yp != nil {
+		wantAudio = yp.wantAudioTrackID
+	}
+	v, audio := yt.PickFormatsWithAudio(ws.Formats, h, wantAudio, h <= 1080, true)
 	if v == nil || v.Res() != h {
 		a.toast = "这个视频没有可下载的画质"
 		return
@@ -394,7 +399,17 @@ func (a *app) ytDownloadDialogs(c *ui.Context) {
 						if ui.Button(c.Key(j.Dst+":pause"), tl("暂停")).Clicked() {
 							j.cancel()
 						}
-					} else if !j.Completed && ui.Button(c.Key(j.Dst+":resume"), tl("继续下载")).Clicked() {
+					} else if j.Completed {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							if onDiskFile(j.Dst) && ui.Button(c.Key(j.Dst+":play"), tl("播放")).Clicked() {
+								y.downloadsOpen = false
+								a.biliPlayLocalFile(j.Dst, j.Title, "", "")
+							}
+							if ui.Button(c.Key(j.Dst+":reveal"), tl(revealLabel)).Clicked() {
+								mygo.Shell.ShowItemInFolder(j.Dst)
+							}
+						})
+					} else if ui.Button(c.Key(j.Dst+":resume"), tl("继续下载")).Clicked() {
 						a.ytRunDownload(j, nil)
 					}
 				})

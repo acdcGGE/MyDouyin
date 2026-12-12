@@ -1,10 +1,12 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -120,8 +122,8 @@ func TestSeeThroughKeys(t *testing.T) {
 	tt := newTester(a)
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyBracketRight)
 	tt.Frame()
-	if !a.alwaysOnTop || !tt.HasText("透明度 10%") {
-		t.Fatalf("after ⌘⇧]: pinned %v, texts %q", a.alwaysOnTop, tt.Texts())
+	if a.alwaysOnTop || a.seeThrough != 0.1 || math.Abs(a.mainWindowOpacity()-0.9) > 1e-6 || !tt.HasText("透明度 10%") {
+		t.Fatalf("after ⌘⇧]: pinned %v, seeThrough %v, opacity %v, texts %q", a.alwaysOnTop, a.seeThrough, a.mainWindowOpacity(), tt.Texts())
 	}
 	for range 9 {
 		tt.Key(ui.Cmd|ui.Shift, ui.KeyBracketRight)
@@ -184,8 +186,8 @@ func TestSeeThroughMenuAndSlider(t *testing.T) {
 	tvClickScrolled(t, a, tt, "窗口透明度")
 	tt.Key(0, ui.KeyEnd)
 	tt.Frame()
-	if a.seeThrough != maxSeeThrough || a.alwaysOnTop || !tt.HasText("70%") {
-		t.Fatalf("slider at its end: see-through %v, pinned %v", a.seeThrough, a.alwaysOnTop)
+	if a.seeThrough != maxSeeThrough || a.alwaysOnTop || math.Abs(a.mainWindowOpacity()-(1-maxSeeThrough)) > 1e-6 || !tt.HasText("70%") {
+		t.Fatalf("slider at its end: see-through %v, opacity %v, pinned %v", a.seeThrough, a.mainWindowOpacity(), a.alwaysOnTop)
 	}
 	flushTestSettings(t, a)
 	next := &app{}
@@ -875,5 +877,237 @@ func TestSettingsKeysScopeFilterPills(t *testing.T) {
 	tt.Frame()
 	if a.settingsKeyScope != "all" || !tt.HasText("老板键") || !tt.HasText("三连") {
 		t.Fatalf("all scope filter did not restore groups: scope=%q texts=%q", a.settingsKeyScope, tt.Texts())
+	}
+}
+
+func TestSettingsPreserveUnknownFieldsOnSave(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	initial := `{
+  "autoNext": true,
+  "danmaku": true,
+  "volume": 0.8,
+  "playbackSpeed": 1,
+  "autoUpdate": true,
+  "theme": "dark",
+  "closeToTray": true,
+  "futureFeatureFlag": true,
+  "futureNumeric": 42,
+  "futureNested": {
+    "endpoint": "https://example.test/v2",
+    "tags": ["alpha", "beta"]
+  }
+}`
+	if err := os.WriteFile(file, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	a.loadSettings(file)
+	if !a.autoNext || a.orbit.theme != "dark" || !a.closeToTray {
+		t.Fatalf("loaded known fields mismatch: autoNext=%v theme=%q closeToTray=%v", a.autoNext, a.orbit.theme, a.closeToTray)
+	}
+
+	// Mutate known fields, including clearing omitempty fields so we verify they are not resurrected.
+	a.setVolume(0.55, false)
+	a.orbit.theme = ""
+	a.closeToTray = false
+	flushTestSettings(t, a)
+
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal saved settings: %v\n%s", err, raw)
+	}
+	if got["volume"] != 0.55 {
+		t.Fatalf("volume = %v, want 0.55", got["volume"])
+	}
+	if _, exists := got["theme"]; exists {
+		t.Fatalf("cleared omitempty field theme was resurrected: %v", got["theme"])
+	}
+	if _, exists := got["closeToTray"]; exists {
+		t.Fatalf("cleared omitempty field closeToTray was resurrected: %v", got["closeToTray"])
+	}
+	if got["futureFeatureFlag"] != true {
+		t.Fatalf("futureFeatureFlag = %v, want true", got["futureFeatureFlag"])
+	}
+	if got["futureNumeric"] != float64(42) {
+		t.Fatalf("futureNumeric = %v, want 42", got["futureNumeric"])
+	}
+	nested, ok := got["futureNested"].(map[string]any)
+	if !ok || nested["endpoint"] != "https://example.test/v2" {
+		t.Fatalf("futureNested = %#v, want preserved object", got["futureNested"])
+	}
+}
+
+func TestAlwaysShowTraySettingToggleAndPersistence(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	factory, created := fakeTrayFactory()
+	a := withRoots(&app{
+		pages:   []*page{stub("推荐", 1)},
+		newTray: factory,
+	})
+	a.loadSettings(file)
+	tt := newTester(a)
+	tt.SetSize(1024, 720)
+	a.openSettings(settingsLook)
+	tt.Frame()
+
+	if !tt.HasText("托盘图标常驻") {
+		t.Fatalf("settings look page missing 托盘图标常驻: %q", tt.Texts())
+	}
+	tvClickScrolled(t, a, tt, "托盘图标常驻开关")
+	tt.Frame()
+	if !a.alwaysShowTray || len(*created) != 1 || a.tray == nil {
+		t.Fatalf("enabling 托盘图标常驻 in settings failed: alwaysShowTray=%v created=%d tray=%v", a.alwaysShowTray, len(*created), a.tray)
+	}
+	flushTestSettings(t, a)
+	raw, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(raw), `"alwaysShowTray": true`) {
+		t.Fatalf("expected alwaysShowTray persisted, got %s (%v)", raw, err)
+	}
+
+	next := &app{}
+	next.loadSettings(file)
+	if !next.alwaysShowTray {
+		t.Fatal("reloaded settings lost alwaysShowTray")
+	}
+
+	tvClickScrolled(t, a, tt, "托盘图标常驻开关")
+	tt.Frame()
+	if a.alwaysShowTray || a.tray != nil || !(*created)[0].destroyed {
+		t.Fatalf("disabling 托盘图标常驻 in settings did not tear down tray: alwaysShowTray=%v tray=%v destroyed=%v", a.alwaysShowTray, a.tray, (*created)[0].destroyed)
+	}
+}
+
+func TestSettingsBackupCreationAndRecovery(t *testing.T) {
+	origDelay := settingsIODelay
+	settingsIODelay = 0
+	t.Cleanup(func() { settingsIODelay = origDelay })
+
+	dir := t.TempDir()
+	file := filepath.Join(dir, "settings.json")
+	bak := settingsBackupPath(file)
+
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	a.loadSettings(file)
+	a.autoNext = true
+	a.orbit.theme = "dark"
+	a.setVolume(0.72, false)
+	flushTestSettings(t, a)
+
+	// First write creates both settings.json and settings.json.bak.
+	if _, err := os.Stat(bak); err != nil {
+		t.Fatalf("expected backup created on initial save: %v", err)
+	}
+
+	// Second write rotates the previous valid JSON into settings.json.bak.
+	a.setVolume(0.64, false)
+	flushTestSettings(t, a)
+	bakBytes, err := os.ReadFile(bak)
+	if err != nil || !strings.Contains(string(bakBytes), "0.72") {
+		t.Fatalf("expected rotated backup to hold previous valid volume 0.72, got %s (%v)", bakBytes, err)
+	}
+
+	// Case 1: Truncated / corrupt settings.json recovers from settings.json.bak,
+	// restores settings.json, and quarantines non-empty corrupt bytes.
+	if err := os.WriteFile(file, []byte(`{"volume": 0.64, "broken`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recovered := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	recovered.loadSettings(file)
+	if !recovered.autoNext || recovered.orbit.theme != "dark" || recovered.volume != 0.72 {
+		t.Fatalf("corrupt recovery mismatch: autoNext=%v theme=%q volume=%v", recovered.autoNext, recovered.orbit.theme, recovered.volume)
+	}
+	restoredBytes, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(restoredBytes), "0.72") {
+		t.Fatalf("expected settings.json restored from backup, got %s (%v)", restoredBytes, err)
+	}
+	matches, err := filepath.Glob(file + ".corrupt-*")
+	if err != nil || len(matches) == 0 {
+		t.Fatalf("expected corrupt file quarantined next to settings.json, matches=%v err=%v", matches, err)
+	}
+
+	// Case 2: Empty or JSON "null" settings.json also recovers from settings.json.bak.
+	for _, bad := range []string{"", "   \n", "null"} {
+		if err := os.WriteFile(file, []byte(bad), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+		r.loadSettings(file)
+		if !r.autoNext || r.volume != 0.72 {
+			t.Fatalf("bad content %q did not recover from backup: autoNext=%v volume=%v", bad, r.autoNext, r.volume)
+		}
+	}
+
+	// Case 3: Missing settings.json with surviving settings.json.bak recovers automatically.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	missingRec := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	missingRec.loadSettings(file)
+	if !missingRec.autoNext || missingRec.orbit.theme != "dark" || missingRec.volume != 0.72 {
+		t.Fatalf("missing-primary recovery mismatch: autoNext=%v theme=%q volume=%v", missingRec.autoNext, missingRec.orbit.theme, missingRec.volume)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("expected missing settings.json restored from backup: %v", err)
+	}
+}
+
+func TestSettingsLoadFailureDoesNotClobberExistingFile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX chmod 000 unreadability test requires non-root Unix")
+	}
+	origDelay := settingsIODelay
+	settingsIODelay = 0
+	t.Cleanup(func() { settingsIODelay = origDelay })
+
+	dir := t.TempDir()
+	file := filepath.Join(dir, "settings.json")
+	origContent := `{"autoNext":true,"danmaku":true,"volume":0.66,"playbackSpeed":1,"autoUpdate":true,"theme":"dark"}`
+	if err := os.WriteFile(file, []byte(origContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(file, 0o644) })
+
+	// Without .bak: loadSettings warns and blocks saving defaults over the unreadable file.
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	a.loadSettings(file)
+	if !strings.Contains(a.toast, "设置没读出来") {
+		t.Fatalf("expected read-failure toast, got %q", a.toast)
+	}
+	a.setVolume(0.25, false)
+	a.autoNext = false
+	if err := a.flushSettings(); err != nil {
+		t.Fatalf("flushSettings on blocked file returned err: %v", err)
+	}
+
+	if err := os.Chmod(file, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != origContent {
+		t.Fatalf("unreadable settings.json was clobbered:\ngot:  %s\nwant: %s", got, origContent)
+	}
+
+	// With readable .bak: loadSettings recovers from .bak even when primary is unreadable.
+	if err := os.WriteFile(settingsBackupPath(file), []byte(origContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	b := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	b.loadSettings(file)
+	if !b.autoNext || b.orbit.theme != "dark" || b.volume != 0.66 {
+		t.Fatalf("unreadable primary did not recover from backup: autoNext=%v theme=%q volume=%v", b.autoNext, b.orbit.theme, b.volume)
 	}
 }

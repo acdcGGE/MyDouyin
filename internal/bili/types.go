@@ -189,16 +189,40 @@ func (a Account) IsVIP() bool {
 	return a.VIPType > 0
 }
 
-// Session persists authenticated Bilibili Web cookies and refresh token.
+// Session persists authenticated Bilibili Web cookies, refresh token, and
+// optional TV/App OAuth credentials used for personalized app.bilibili.com feeds.
 type Session struct {
-	SESSDATA      string  `json:"sessdata"`
-	BiliJCT       string  `json:"bili_jct"`
-	DedeUserID    string  `json:"dede_user_id"`
-	DedeUserIDMd5 string  `json:"dede_user_id_ckmd5"`
-	SID           string  `json:"sid,omitempty"`
-	BNut          string  `json:"b_nut,omitempty"`
-	RefreshToken  string  `json:"refresh_token"`
-	Account       Account `json:"account"`
+	SESSDATA          string    `json:"sessdata"`
+	BiliJCT           string    `json:"bili_jct"`
+	DedeUserID        string    `json:"dede_user_id"`
+	DedeUserIDMd5     string    `json:"dede_user_id_ckmd5"`
+	SID               string    `json:"sid,omitempty"`
+	BNut              string    `json:"b_nut,omitempty"`
+	RefreshToken      string    `json:"refresh_token"`
+	AccessKey         string    `json:"access_key,omitempty"`
+	AppRefreshToken   string    `json:"app_refresh_token,omitempty"`
+	AppTokenExpiresAt time.Time `json:"app_token_expires_at,omitempty"`
+	Account           Account   `json:"account"`
+}
+
+// HasAppAuth reports whether s holds a non-empty App OAuth access_key that has
+// not expired as of now.
+func (s Session) HasAppAuth(now time.Time) bool {
+	if strings.TrimSpace(s.AccessKey) == "" {
+		return false
+	}
+	if !s.AppTokenExpiresAt.IsZero() && !s.AppTokenExpiresAt.After(now) {
+		return false
+	}
+	return true
+}
+
+// AppAuthManager exposes Bilibili TV/App OAuth QR authorization for obtaining
+// an access_key while keeping the Service interface backwards compatible.
+type AppAuthManager interface {
+	HasAppAuth() bool
+	AppQRGenerate(ctx context.Context) (QRCode, error)
+	AppQRPoll(ctx context.Context, authCode string) (QRPollResult, error)
 }
 
 // QRCode holds a freshly generated Web login QR code.
@@ -269,10 +293,16 @@ type Video struct {
 	// Link is the page of a 关注动态 post that is no video (图文), opened in
 	// the browser; "" for a video, which plays.
 	Link string
+	// Dynamic holds the full text, images, and optional forwarded post when
+	// this item came from a Bilibili dynamic feed.
+	Dynamic *DynamicPost
 	// PayBadge marks a video that plays in full only to some viewers, as
 	// bilibili.com labels it: "充电专属" (UP 主充电), "付费" (UGC 付费) or
 	// "付费合集"; "" for a free video or a list that does not say.
 	PayBadge string
+	// Invalid marks an expired or deleted video (e.g. a favorite folder entry
+	// whose attr != 0 or title is "已失效视频").
+	Invalid bool
 }
 
 // Page is one part (分P) of a multi-part Bilibili video.
@@ -484,13 +514,34 @@ type HotWord struct {
 
 // --- Phase 3 Types: Dynamic, Library, Space, Live, and PGC ---
 
+// DynamicPost holds the full body, pictures, and forwarded content of one
+// Bilibili dynamic feed post.
+type DynamicPost struct {
+	ID           string
+	Kind         string // "draw", "word", "forward"
+	Title        string
+	Text         string
+	Topic        string
+	Pictures     []string
+	ForwardText  string
+	OrigAuthor   Author
+	OrigTitle    string
+	OrigText     string
+	OrigPictures []string
+	OrigBVID     string
+	OrigCover    string
+	OrigLink     string
+}
+
 // DynamicQuery picks a page of 关注动态: from Offset on, every post that
 // makes a card (All, 综合) or videos only (视频), of one followed uploader
-// when MID is set.
+// when MID is set. IncludeText also retains text-only posts (DYNAMIC_TYPE_WORD)
+// and forwarded text posts when All is true.
 type DynamicQuery struct {
-	Offset string
-	All    bool
-	MID    int64
+	Offset      string
+	All         bool
+	IncludeText bool
+	MID         int64
 }
 
 // DynamicUp is a followed uploader of 动态's side panel; Updated when they
@@ -726,6 +777,7 @@ type Service interface {
 	Related(ctx context.Context, bvid string) ([]Video, error)
 	PlayURL(ctx context.Context, bvid string, cid int64, qn int) (Playback, error)
 	Danmaku(ctx context.Context, cid int64, duration time.Duration) ([]Danmaku, error)
+	VideoShot(ctx context.Context, bvid string, cid int64) (*media.Frames, error)
 	Comments(ctx context.Context, aid int64, offset string, sortMode int) (CommentPage, error)
 	Replies(ctx context.Context, aid, rootRPID int64, page int) (CommentPage, error)
 	FetchImage(ctx context.Context, rawURL string) ([]byte, error)
@@ -754,6 +806,9 @@ type Service interface {
 	TripleVideo(ctx context.Context, bvid string) (VideoRelation, error)
 	FavFolders(ctx context.Context, aid int64) ([]FavFolder, error)
 	FavoriteVideo(ctx context.Context, aid int64, addIDs, delIDs []int64) error
+	BatchDeleteFavResources(ctx context.Context, folderID int64, aids []int64) error
+	MoveFavResources(ctx context.Context, srcFolderID, dstFolderID int64, aids []int64) error
+	CleanInvalidFavResources(ctx context.Context, folderID int64) error
 	FollowAuthor(ctx context.Context, mid int64, follow bool) error
 	SetAuthorBlocked(ctx context.Context, mid int64, blocked bool) error
 	PostComment(ctx context.Context, aid, rootRPID, parentRPID int64, message string) (Comment, error)

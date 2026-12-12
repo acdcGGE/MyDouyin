@@ -23,13 +23,14 @@ import (
 func init() { constructors[ModeTVBox] = newTVBoxMode }
 
 const (
-	tvboxRequestTimeout = 20 * time.Second
-	tvboxSpiderTimeout  = 45 * time.Second // a T3 engine may wait on a netdisk login
-	tvboxConfigTimeout  = 30 * time.Second
-	tvboxSearchTimeout  = 15 * time.Second
-	tvboxSearchSites    = 24
-	tvboxCacheTTL       = 15 * time.Minute
-	tvboxDetailCache    = 32
+	tvboxRequestTimeout    = 20 * time.Second
+	tvboxSpiderTimeout     = 45 * time.Second // a T3 engine may wait on a netdisk login
+	tvboxSpiderInitTimeout = 90 * time.Second // cold JAR download + dex2jar + unidbg init on Home
+	tvboxConfigTimeout     = 30 * time.Second
+	tvboxSearchTimeout     = 15 * time.Second
+	tvboxSearchSites       = 24
+	tvboxCacheTTL          = 15 * time.Minute
+	tvboxDetailCache       = 32
 
 	// Card ids are the desktop hub's siteKey::vodID. A site key with one of
 	// these prefixes is not a site: a netdisk library (the desktop's own
@@ -89,9 +90,17 @@ type tvboxSession struct {
 	siteName, flag, epName, title, cover string
 }
 
+func tvboxProxyConfig(s Settings) (tvbox.ProxyMode, string) {
+	if !s.TVBoxUseProxy {
+		return tvbox.ProxyDirect, ""
+	}
+	return tvbox.ProxyEnabled, strings.TrimSpace(s.ProxyURL)
+}
+
 func newTVBoxMode(e *env) (adapter, error) {
 	dir := filepath.Join(e.profileDir, "tvbox")
-	svc := tvbox.New(tvbox.Config{ProfileDir: dir, ProxyURL: strings.TrimSpace(e.settings.Get().ProxyURL)})
+	mode, proxyURL := tvboxProxyConfig(e.settings.Get())
+	svc := tvbox.New(tvbox.Config{ProfileDir: dir, ProxyURL: proxyURL, ProxyMode: mode})
 	t := &tvboxMode{
 		e:           e,
 		svc:         svc,
@@ -112,7 +121,21 @@ func newTVBoxMode(e *env) (adapter, error) {
 
 func (t *tvboxMode) Info(context.Context) ModeInfo { return ModeInfo{Ready: true} }
 
-func (t *tvboxMode) SetProxy(raw string) error { return t.svc.SetProxy(strings.TrimSpace(raw)) }
+// applyProxySettings updates MyTV's independent proxy toggle and URL live.
+// MyTV inherits base.SetProxy (no-op) so global overseas proxy updates for
+// YouTube/TikTok never route domestic TVBox sources unless TVBoxUseProxy is on.
+func (t *tvboxMode) applyProxySettings(s Settings) error {
+	mode, proxyURL := tvboxProxyConfig(s)
+	if mode == tvbox.ProxyDirect {
+		t.svc.SetProxyMode(tvbox.ProxyDirect)
+		return t.svc.SetProxy("")
+	}
+	if err := t.svc.SetProxy(proxyURL); err != nil {
+		return err
+	}
+	t.svc.SetProxyMode(tvbox.ProxyEnabled)
+	return nil
+}
 
 // Trim drops every cache; the next call fetches again.
 func (t *tvboxMode) Trim() {
@@ -148,6 +171,10 @@ func activeSubscription(st tvbox.State) (tvbox.Subscription, bool) {
 	return tvbox.Subscription{}, false
 }
 
+func subConfigKey(sub tvbox.Subscription, depot string) string {
+	return sub.URL + "\x00" + depot + "\x00" + sub.UserAgent
+}
+
 // config is the active subscription's config, loaded once per subscription
 // and depot; nil with no subscription.
 func (t *tvboxMode) config(ctx context.Context) (*tvbox.LoadedConfig, error) {
@@ -156,7 +183,7 @@ func (t *tvboxMode) config(ctx context.Context) (*tvbox.LoadedConfig, error) {
 	if !ok {
 		return nil, nil
 	}
-	key := sub.URL + "\x00" + st.ActiveDepotURL
+	key := subConfigKey(sub, st.ActiveDepotURL)
 	if cfg := t.cachedConfig(key); cfg != nil {
 		return cfg, nil
 	}
@@ -167,7 +194,7 @@ func (t *tvboxMode) config(ctx context.Context) (*tvbox.LoadedConfig, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, tvboxConfigTimeout)
 	defer cancel()
-	cfg, err := t.svc.LoadConfig(ctx, sub.URL, st.ActiveDepotURL)
+	cfg, err := t.svc.LoadSubscription(ctx, sub, st.ActiveDepotURL)
 	if err == nil && cfg == nil {
 		err = tvbox.ErrEmptySubscription
 	}
@@ -177,7 +204,7 @@ func (t *tvboxMode) config(ctx context.Context) (*tvbox.LoadedConfig, error) {
 	if cfg.ActiveDepot != "" && cfg.ActiveDepot != st.ActiveDepotURL {
 		st.ActiveDepotURL = cfg.ActiveDepot
 		_ = t.store.SaveState(st)
-		key = sub.URL + "\x00" + cfg.ActiveDepot
+		key = subConfigKey(sub, cfg.ActiveDepot)
 	}
 	t.setConfig(key, cfg)
 	return cfg, nil
@@ -283,7 +310,11 @@ func (t *tvboxMode) home(ctx context.Context, site tvbox.Site) (*tvbox.HomeResul
 	if ok && time.Since(h.at) < tvboxCacheTTL {
 		return h.res, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, siteTimeout(site))
+	homeTimeout := siteTimeout(site)
+	if site.Type == tvbox.SiteSpider {
+		homeTimeout = tvboxSpiderInitTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, homeTimeout)
 	defer cancel()
 	res, err := t.svc.Home(ctx, site)
 	if err != nil {

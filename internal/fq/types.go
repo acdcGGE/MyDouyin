@@ -46,6 +46,15 @@ const (
 	LockReasonWebSVIP = "web_svip_required"
 	LockReasonPaid    = "paid"
 
+	// Video content types matching ByteDance's VideoContentType.
+	VideoContentShortSeries     = 1
+	VideoContentShortPlay       = 7
+	VideoContentPUGC            = 1001
+	VideoContentUnrealShortPlay = 1002
+	VideoContentAlbum           = 1003
+	VideoContentMotionComic     = 1004
+	VideoContentUnrealComic     = 1007
+
 	defaultWebBaseURL    = "https://fanqienovel.com"
 	defaultSearchBaseURL = "https://novel.snssdk.com"
 	defaultUserAgent     = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -187,6 +196,7 @@ type SearchResult struct {
 // BookDetail extends BookSummary with SSR book page metadata and chapter list.
 type BookDetail struct {
 	BookSummary
+	ScoreCount       int64         `json:"score_count,omitempty"`
 	CategoryV2       string        `json:"category_v2,omitempty"`
 	Status           string        `json:"status,omitempty"`
 	LastChapterID    string        `json:"last_chapter_id,omitempty"`
@@ -352,6 +362,7 @@ type ShelfItem struct {
 	Author         string         `json:"author,omitempty"`
 	CoverURL       string         `json:"cover_url,omitempty"`
 	Category       string         `json:"category,omitempty"`
+	Score          string         `json:"score,omitempty"`
 	ChapterTotal   int            `json:"chapter_total,omitempty"`
 	LastItemID     string         `json:"last_item_id,omitempty"`
 	LastTitle      string         `json:"last_title,omitempty"`
@@ -380,12 +391,31 @@ type Bookmark struct {
 	UpdatedAt      time.Time `json:"updated_at"`
 }
 
+// CloudVideoFavorite tracks one video or motion-comic series synced from Fanqie's cloud shelf.
+type CloudVideoFavorite struct {
+	SeriesID     string    `json:"series_id"`
+	Title        string    `json:"title,omitempty"`
+	CoverURL     string    `json:"cover_url,omitempty"`
+	Abstract     string    `json:"abstract,omitempty"`
+	EpisodeCount int       `json:"episode_count,omitempty"`
+	ContentType  int       `json:"content_type,omitempty"`
+	BookType     int       `json:"book_type,omitempty"`
+	CollectedAt  time.Time `json:"collected_at,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at,omitempty"`
+}
+
+// IsComic reports whether the favorite is a motion comic or unreal comic series.
+func (v CloudVideoFavorite) IsComic() bool {
+	return v.ContentType == VideoContentMotionComic || v.ContentType == VideoContentUnrealComic
+}
+
 // ShelfExport is the versioned JSON envelope for bookshelf backup/restore.
 type ShelfExport struct {
-	Version    int         `json:"version"`
-	ExportedAt time.Time   `json:"exported_at"`
-	Items      []ShelfItem `json:"items"`
-	Bookmarks  []Bookmark  `json:"bookmarks,omitempty"`
+	Version        int                  `json:"version"`
+	ExportedAt     time.Time            `json:"exported_at"`
+	Items          []ShelfItem          `json:"items"`
+	Bookmarks      []Bookmark           `json:"bookmarks,omitempty"`
+	VideoFavorites []CloudVideoFavorite `json:"video_favorites,omitempty"`
 }
 
 // CachedSearchHit represents a single paragraph match inside cached chapters.

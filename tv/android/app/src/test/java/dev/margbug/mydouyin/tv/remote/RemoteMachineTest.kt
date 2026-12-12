@@ -50,14 +50,31 @@ class RemoteMachineTest {
     }
 
     @Test
-    fun menuOpensModePickerAndBackRestoresTheZone() {
+    fun menuOpensContextMenuAndBackOrMenuRestoresTheZoneAndCanReachModePicker() {
         val d = Driver(RemoteState.BrowseRail).down(MENU)
-        assertEquals(RemoteState.ModePicker(RemoteState.BrowseRail), d.state)
+        assertEquals(RemoteState.Modal(ModalKind.CONTEXT_MENU, RemoteState.BrowseRail), d.state)
         d.down(BACK)
         assertEquals(RemoteState.BrowseRail, d.state)
-        d.down(MENU).intent(UiIntent.ModeChosen)
+        d.down(MENU).down(MENU)
+        assertEquals(RemoteState.BrowseRail, d.state)
+        d.down(MENU).intent(UiIntent.OpenModePicker)
+        assertEquals(RemoteState.ModePicker(RemoteState.BrowseRail), d.state)
+        d.intent(UiIntent.ModeChosen)
         assertEquals(RemoteState.BrowseContent, d.state)
-        assertEquals(listOf(Effect.FocusRail, Effect.FocusContent), d.effects)
+        assertEquals(listOf(Effect.FocusRail, Effect.FocusRail, Effect.FocusContent), d.effects)
+    }
+
+    @Test
+    fun openModePickerFromPlayerClosesPlayerAndEntersModePicker() {
+        val long = Driver(RemoteState.LongPlayer(false, RemoteState.BrowseContent))
+            .intent(UiIntent.OpenModePicker)
+        assertEquals(RemoteState.ModePicker(RemoteState.BrowseContent), long.state)
+        assertEquals(listOf(Effect.ClosePlayer), long.effects)
+
+        val shorts = Driver(RemoteState.ShortFeed(RemoteState.BrowseContent))
+            .intent(UiIntent.OpenModePicker)
+        assertEquals(RemoteState.ModePicker(RemoteState.BrowseContent), shorts.state)
+        assertEquals(listOf(Effect.ClosePlayer), shorts.effects)
     }
 
     @Test
@@ -241,8 +258,10 @@ class RemoteMachineTest {
 
     @Test
     fun okOnACardPicksTheRightLayer() {
-        fun card(source: Mode, live: Boolean = false, vertical: Boolean = false, episodes: Int = 0) =
-            MediaCard(source = source, id = "x", isLive = live, isVertical = vertical, totalEpisodes = episodes)
+        fun card(source: Mode, live: Boolean = false, vertical: Boolean = false, episodes: Int = 0, id: String = "x") =
+            MediaCard(source = source, id = id, isLive = live, isVertical = vertical, totalEpisodes = episodes)
+        assertEquals(OpenAction.CREATOR, openActionFor(card(Mode.DOUYIN, id = "user:sec-1")))
+        assertEquals(OpenAction.LIVE_PLAYER, openActionFor(card(Mode.DOUYIN, live = true)))
         assertEquals(OpenAction.LIVE_PLAYER, openActionFor(card(Mode.BILI, live = true)))
         assertEquals(OpenAction.LIVE_PLAYER, openActionFor(card(Mode.LIVE)))
         assertEquals(OpenAction.SHORT_FEED, openActionFor(card(Mode.HONGGUO)))
@@ -254,6 +273,24 @@ class RemoteMachineTest {
         assertEquals(OpenAction.DETAIL, openActionFor(card(Mode.FANQIE)))
         assertEquals(OpenAction.DETAIL, openActionFor(card(Mode.XIMALAYA)))
         assertEquals(OpenAction.DETAIL, openActionFor(card(Mode.XIMALAYA, episodes = 240)))
+    }
+
+    @Test
+    fun creatorSheetRoundTripsWithShortFeedAndClosesPlayerWhenOpenedFromPlayback() {
+        val fromBrowse = Driver(RemoteState.BrowseContent)
+            .intent(UiIntent.OpenCreator)
+            .intent(UiIntent.PlayShort)
+        assertEquals(RemoteState.ShortFeed(RemoteState.CreatorSheet), fromBrowse.state)
+        fromBrowse.down(BACK)
+        assertEquals(RemoteState.CreatorSheet, fromBrowse.state)
+        fromBrowse.down(BACK)
+        assertEquals(RemoteState.BrowseContent, fromBrowse.state)
+        assertEquals(listOf(Effect.ClosePlayer, Effect.FocusContent), fromBrowse.effects)
+
+        val fromPlayer = Driver(RemoteState.ShortFeed(RemoteState.BrowseContent))
+            .intent(UiIntent.OpenCreator)
+        assertEquals(RemoteState.CreatorSheet, fromPlayer.state)
+        assertEquals(listOf(Effect.ClosePlayer), fromPlayer.effects)
     }
 
     @Test

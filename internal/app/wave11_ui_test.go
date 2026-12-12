@@ -107,9 +107,10 @@ func TestWave11TheaterNoWhiteRoundedCorners(t *testing.T) {
 	})
 }
 
-// #426: Clear-screen mode on VOD renders a subtle pass-through bottom progress
-// bar while full controls are faded out, cross-fades cleanly when controls
-// reveal, and stays hidden for non-clear, live, album, or zero-duration videos.
+// #426, #335: a VOD renders a subtle pass-through bottom progress bar while
+// full controls are faded out, 清屏 or not, as bilibili.com's, cross-fades
+// cleanly when controls reveal, and stays hidden for live, album, or
+// zero-duration videos.
 func TestWave11ClearScreenMiniProgressBar(t *testing.T) {
 	p := stub("推荐", 1)
 	s := p.list[0]
@@ -126,7 +127,7 @@ func TestWave11ClearScreenMiniProgressBar(t *testing.T) {
 		tt.Frame()
 	}
 
-	// Non-clear mode: hiding controls does NOT show the clear-screen mini progress bar.
+	// Non-clear mode: hiding controls shows the mini progress bar too.
 	tt.Frame()
 	bar, ok := tt.Find("进度")
 	if !ok {
@@ -138,11 +139,11 @@ func TestWave11ClearScreenMiniProgressBar(t *testing.T) {
 	if _, ok := tt.Find("进度"); ok {
 		t.Fatal("controls did not hide in non-clear mode")
 	}
-	if _, ok := tt.Find("迷你进度条"); ok {
-		t.Fatal("clear-screen mini progress bar should not show when a.clear is false")
+	if _, ok := tt.Find("迷你进度条"); !ok {
+		t.Fatal("mini progress bar should show once the controls hide, without 清屏")
 	}
 
-	// Enable clear-screen mode: with controls hidden, subtle 2.5 DIP mini progress bar renders at bottom edge.
+	// Enable clear-screen mode: with controls hidden, the 3 DIP mini progress bar stays at the bottom edge.
 	a.setClear(true)
 	settle(300 * time.Millisecond)
 	if _, ok := tt.Find("进度"); ok {
@@ -153,7 +154,7 @@ func TestWave11ClearScreenMiniProgressBar(t *testing.T) {
 		t.Fatal("expected clear-screen mini progress bar when controls are faded")
 	}
 	if mini.H < 2 || mini.H > 3 {
-		t.Fatalf("unexpected mini progress bar height: %v (want ~2.5)", mini.H)
+		t.Fatalf("unexpected mini progress bar height: %v (want 3)", mini.H)
 	}
 
 	// Verify rendered pixels: played left portion (at 50%) is visibly brighter than unplayed right portion.
@@ -404,17 +405,23 @@ func TestWave11MyFanqieScrollModeChapterEndAutoAdvance(t *testing.T) {
 		t.Fatalf("last chapter downward wheel should not advance, got itemID=%q loading=%v", rd.itemID, rd.loading)
 	}
 
-	// In paged mode on chapter 1 at bottom, scroll-mode auto-advance must not trigger.
+	// In paged mode on chapter 1, downward wheel uses whole-page pagination
+	// (#577): page 0 steps to page 1 (not chapter 2), and stepping past the
+	// last page advances to chapter 2.
 	a.fqPageMode = "paged"
 	a.fqOpenChapter(fq.BuiltinSourceID, bookID, ch1ID, 1)
 	waitFQ(t, a, tt, func() bool { return a.fq.reader.itemID == ch1ID && a.fq.reader.chapter != nil }, "reload ch1 in paged mode")
 	tt.Frame()
 	tt.Frame()
-	rd.scroll.Y = rd.scroll.MaxY
-	tt.Frame()
 	tt.Wheel(cx, cy, 0, 120)
 	tt.Frame()
-	if rd.itemID != ch1ID || rd.loading {
-		t.Fatalf("paged mode downward wheel should not trigger scroll-mode auto-advance, got itemID=%q loading=%v", rd.itemID, rd.loading)
+	if rd.itemID != ch1ID || rd.loading || rd.pageIdx != 1 {
+		t.Fatalf("paged mode downward wheel on page 0 should step to page 1, got itemID=%q loading=%v pageIdx=%d", rd.itemID, rd.loading, rd.pageIdx)
 	}
+	rd.pageIdx = rd.totalPages - 1
+	rd.pageSnap = true
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+	tt.Wheel(cx, cy, 0, 120)
+	waitFQ(t, a, tt, func() bool { return a.fq.reader.itemID == ch2ID && a.fq.reader.chapter != nil }, "paged mode wheel on last page turns to chapter 2")
 }

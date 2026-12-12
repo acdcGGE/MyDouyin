@@ -1,11 +1,15 @@
 package dev.margbug.mydouyin.tv.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,6 +42,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -47,6 +56,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.margbug.mydouyin.tv.core.ChannelKind
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.core.ToastLevel
@@ -67,9 +77,10 @@ import dev.margbug.mydouyin.tv.ui.theme.TvDims
 import dev.margbug.mydouyin.tv.ui.theme.accentOf
 
 @Composable
-fun AppRoot(vm: AppViewModel) {
+fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
     val isTv = LocalIsTv.current
-    MyDouyinTvTheme(accentOf(vm.mode, vm.modeInfo())) {
+    val darkTheme = vm.themeMode.isDark(isSystemInDarkTheme())
+    MyDouyinTvTheme(accentOf(vm.mode, vm.modeInfo()), darkTheme = darkTheme) {
         CompositionLocalProvider(LocalImageLoader provides vm.imageLoader, LocalCoverUrl provides vm::coverUrl) {
             Box(Modifier.fillMaxSize().background(TvColors.ground)) {
                 when (val core = vm.core) {
@@ -81,7 +92,7 @@ fun AppRoot(vm: AppViewModel) {
                     )
                     is CoreUi.Failed -> CoreProblem("内核启动失败", core.message, vm::startCore)
                     is CoreUi.Crashed -> CoreProblem("内核上次启动时崩溃了", core.report, vm::startCore, log = true)
-                    CoreUi.Ready -> ReadyRoot(vm)
+                    CoreUi.Ready -> ReadyRoot(vm, onExit)
                 }
                 ToastHost(vm.toast, Modifier.align(Alignment.BottomCenter).then(if (isTv) Modifier else Modifier.safeDrawingPadding()))
             }
@@ -121,10 +132,11 @@ private fun CoreProblem(title: String, detail: String, retry: () -> Unit, log: B
 private fun baseOf(state: RemoteState): RemoteState = if (state is RemoteState.Modal) baseOf(state.returnTo) else state
 
 @Composable
-private fun ReadyRoot(vm: AppViewModel) {
+private fun ReadyRoot(vm: AppViewModel, onExit: () -> Unit) {
     val isTv = LocalIsTv.current
     val remote = vm.remote
     val base = baseOf(remote)
+    val sleepExpired = vm.sleepTimer.state.isExpired
     val holder = rememberSaveableStateHolder()
     val railFocus = remember { FocusRequester() }
     val contentFocus = remember { FocusRequester() }
@@ -138,34 +150,47 @@ private fun ReadyRoot(vm: AppViewModel) {
             withFrameNanos { }
             when (effect) {
                 Effect.FocusRail -> runCatching { railFocus.requestFocus() }
-                // A feed still loading takes focus itself through FOCUS_FIRST; other panes take it here.
-                Effect.FocusContent -> if (vm.page != Page.FEED) {
-                    if (runCatching { contentFocus.requestFocus() }.getOrDefault(false) && vm.restoreFocusKey == FOCUS_FIRST) vm.restoreFocusKey = null
+                Effect.FocusContent -> {
+                    val keepSpecific = vm.restoreFocusKey != null && vm.restoreFocusKey != FOCUS_FIRST
+                    if (!keepSpecific && runCatching { contentFocus.requestFocus() }.getOrDefault(false) && vm.restoreFocusKey == FOCUS_FIRST) {
+                        vm.restoreFocusKey = null
+                    }
                 }
                 else -> Unit
             }
         }
     }
 
+    val webLoginOpen = vm.webLogin != null
     val browseVisible = base is RemoteState.Browse || base is RemoteState.ModePicker
     if (browseVisible) {
         holder.SaveableStateProvider("browse") {
-            BrowseLayout(vm, railFocus, contentFocus, blocked = remote !is RemoteState.Browse)
+            BrowseLayout(vm, railFocus, contentFocus, blocked = remote !is RemoteState.Browse || sleepExpired || webLoginOpen)
         }
     }
     if (remote is RemoteState.ModePicker) ModePickerOverlay(vm)
-    if (base == RemoteState.DetailSheet) holder.SaveableStateProvider("detail") { DetailScreen(vm, blocked = remote is RemoteState.Modal) }
-    if (base is RemoteState.LongPlayer) LongPlayerScreen(vm, base)
-    if (base is RemoteState.ShortFeed) ShortFeedScreen(vm, base)
+    if (base == RemoteState.DetailSheet) holder.SaveableStateProvider("detail") { DetailScreen(vm, blocked = remote is RemoteState.Modal || sleepExpired || webLoginOpen) }
+    if (base == RemoteState.CreatorSheet) holder.SaveableStateProvider("creator") { CreatorScreen(vm, blocked = remote is RemoteState.Modal || sleepExpired || webLoginOpen) }
+    if (base is RemoteState.LongPlayer) MyDouyinTvTheme(LocalAccent.current, darkTheme = true) { LongPlayerScreen(vm, base) }
+    if (base is RemoteState.ShortFeed) MyDouyinTvTheme(LocalAccent.current, darkTheme = true) { ShortFeedScreen(vm, base) }
     if (base is RemoteState.Reader) ReaderScreen(vm, base)
     if (remote is RemoteState.Modal) {
         when (remote.kind) {
             ModalKind.PHONE_REMOTE -> PhoneRemoteModal(vm)
             ModalKind.LOGIN -> LoginModal(vm)
             ModalKind.LOGOUT -> AccountModal(vm)
+            ModalKind.SLEEP_TIMER -> SleepTimerModal(vm)
+            ModalKind.CONTEXT_MENU -> ContextMenuModal(vm, remote.returnTo)
+            ModalKind.DYNAMIC_POST -> DynamicPostModal(vm)
         }
     }
     WebLoginDialog(vm)
+    if (sleepExpired) {
+        SleepExpiredOverlay(
+            onContinue = vm::dismissSleepExpired,
+            onExit = onExit,
+        )
+    }
 }
 
 @Composable
@@ -179,11 +204,35 @@ private fun BrowseLayout(vm: AppViewModel, railFocus: FocusRequester, contentFoc
         }
         return
     }
+    val contentLoadKey: Any? = when (vm.page) {
+        Page.FEED -> when (val tab = vm.currentChannel()) {
+            null -> vm.channels
+            else -> when (tab.kind) {
+                ChannelKind.SOURCES -> vm.sources
+                ChannelKind.DISK -> vm.disk?.entries ?: vm.sources
+                ChannelKind.LIVE -> if (vm.mode == Mode.TVBOX) vm.liveGroups else vm.feeds[vm.feedKey(vm.mode, tab.id)]?.load
+                else -> vm.feeds[vm.feedKey(vm.mode, tab.id)]?.load
+            }
+        }
+        Page.HISTORY -> vm.history
+        else -> vm.page
+    }
+    LaunchedEffect(vm.page, vm.mode, vm.channelId, contentLoadKey, vm.restoreFocusKey, blocked) {
+        if (!blocked && vm.restoreFocusKey == FOCUS_FIRST) {
+            withFrameNanos { }
+            if (runCatching { contentFocus.requestFocus() }.getOrDefault(false) && vm.restoreFocusKey == FOCUS_FIRST) {
+                vm.restoreFocusKey = null
+            }
+        }
+    }
     Box(
-        Modifier.fillMaxSize().focusProperties {
-            // While a modal or the mode picker is up, D-pad focus cannot wander into the page beneath.
-            onEnter = { if (blocked) cancelFocusChange() }
-        },
+        Modifier
+            .fillMaxSize()
+            .focusProperties {
+                // While a modal or the mode picker is up, D-pad focus cannot wander into the page beneath.
+                onEnter = { if (blocked) cancelFocusChange() }
+            }
+            .focusGroup(),
     ) {
         if (vm.page == Page.FEED && !vm.modeInfo().isVertical) HeroBackdrop(vm)
         Box(
@@ -192,7 +241,8 @@ private fun BrowseLayout(vm: AppViewModel, railFocus: FocusRequester, contentFoc
                 .padding(start = TvDims.overscanH + TvDims.railCollapsed + TvDims.gap, end = TvDims.overscanH, top = TvDims.overscanV)
                 .focusRequester(contentFocus)
                 .focusRestorer()
-                .onFocusChanged { if (it.hasFocus) vm.intent(UiIntent.FocusedContent) },
+                .onFocusChanged { if (it.hasFocus) vm.intent(UiIntent.FocusedContent) }
+                .focusGroup(),
         ) {
             ContentPane(vm)
         }
@@ -283,7 +333,7 @@ private fun ModePickerOverlay(vm: AppViewModel) {
         vm.chooseMode(m)
         vm.intent(UiIntent.ModeChosen)
     }
-    OverlayFrame(Color(0xE6000000), { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }) {
+    OverlayFrame(TvColors.ground.copy(alpha = if (TvColors.isDark) 0.90f else 0.95f), { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }) {
         BoxWithConstraints(contentAlignment = Alignment.Center) {
             val padH = if (isTv) 8.dp else 4.dp
             val rows = modePickerGroupRows(groups, maxWidth - padH * 2)
@@ -481,13 +531,42 @@ private fun ModeGroupTile(
 }
 
 @Composable
-private fun OverlayFrame(color: Color, onClose: () -> Unit, content: @Composable () -> Unit) {
+internal fun OverlayFrame(
+    color: Color,
+    onClose: () -> Unit,
+    alignment: Alignment = Alignment.Center,
+    dismissOnBackdropClick: Boolean = true,
+    content: @Composable () -> Unit,
+) {
     val isTv = LocalIsTv.current
-    Box(Modifier.fillMaxSize().background(color), contentAlignment = Alignment.Center) {
+    BackHandler(onBack = onClose)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(color)
+            .onPreviewKeyEvent { e ->
+                if (e.type == KeyEventType.KeyDown && (e.key == Key.Back || e.key == Key.Escape)) {
+                    onClose()
+                    true
+                } else {
+                    false
+                }
+            }
+            .focusProperties {
+                // Keep D-pad traversal trapped inside the modal so focus never leaks to nodes beneath.
+                onExit = { cancelFocusChange() }
+            }
+            .focusGroup(),
+        contentAlignment = alignment,
+    ) {
         val backdrop = Modifier.matchParentSize()
-        if (isTv) Box(backdrop.tvPointerClick(onClick = onClose))
-        else Box(backdrop.pointerInput(onClose) { detectTapGestures { onClose() } })
-        Box(if (isTv) Modifier else Modifier.safeDrawingPadding().padding(16.dp), contentAlignment = Alignment.Center) {
+        if (dismissOnBackdropClick) {
+            if (isTv) Box(backdrop.tvPointerClick(onClick = onClose))
+            else Box(backdrop.pointerInput(onClose) { detectTapGestures { onClose() } })
+        } else {
+            Box(backdrop.pointerInput(Unit) { detectTapGestures {} })
+        }
+        Box(if (isTv) Modifier else Modifier.safeDrawingPadding().padding(16.dp), contentAlignment = alignment) {
             content()
         }
     }
@@ -497,9 +576,10 @@ private fun OverlayFrame(color: Color, onClose: () -> Unit, content: @Composable
 private fun ModalFrame(title: String, onClose: () -> Unit, content: @Composable () -> Unit) {
     val close = remember { FocusRequester() }
     val isTv = LocalIsTv.current
-    OverlayFrame(Color(0xEB000000), onClose) {
+    OverlayFrame(TvColors.scrim, onClose) {
         Column(
             Modifier.width(620.dp).background(TvColors.surface, RoundedCornerShape(20.dp))
+                .border(1.dp, TvColors.border, RoundedCornerShape(20.dp))
                 .pointerInput(Unit) { detectTapGestures {} }
                 .then(if (isTv) Modifier else Modifier.verticalScroll(rememberScrollState()))
                 .padding(if (isTv) 28.dp else 20.dp),
@@ -512,8 +592,10 @@ private fun ModalFrame(title: String, onClose: () -> Unit, content: @Composable 
         }
     }
     if (isTv) LaunchedEffect(Unit) {
-        withFrameNanos { }
-        runCatching { close.requestFocus() }
+        repeat(3) {
+            withFrameNanos { }
+            if (runCatching { close.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+        }
     }
 }
 
@@ -529,6 +611,7 @@ private fun AccountModal(vm: AppViewModel) {
 
 @Composable
 private fun PhoneRemoteModal(vm: AppViewModel) {
+    val isTv = LocalIsTv.current
     val loginMode = vm.phoneRemoteLoginMode
     val loginLabel = loginMode?.let { vm.modeInfo(it).label }
     val title = if (loginLabel != null) "登录 $loginLabel" else "手机扫码助手"
@@ -571,6 +654,7 @@ private fun PhoneRemoteModal(vm: AppViewModel) {
                 PillButton("去桌面伴侣同步", {
                     vm.closeModal()
                     vm.showPage(Page.COMPANION)
+                    if (isTv) vm.intent(UiIntent.EnterContent)
                 }, selected = true)
                 if (WebLoginSite.forMode(loginMode) != null) {
                     PillButton("网页登录", {
@@ -588,6 +672,9 @@ private fun PhoneRemoteModal(vm: AppViewModel) {
 private fun LoginModal(vm: AppViewModel) {
     val login = vm.login ?: return
     val isTv = LocalIsTv.current
+    val readyQr = (login.start as? Load.Ready)?.value
+    val code = readyQr?.let { it.qrUrl.ifEmpty { it.verificationUrl } }.orEmpty()
+    val showFallbacks = login.retry || login.start is Load.Failed || (readyQr != null && code.isEmpty())
     ModalFrame("扫码登录 ${vm.modeInfo(login.mode).label}", vm::closeLogin) {
         when (val s = login.start) {
             Load.Loading -> Text("正在获取二维码…", color = TvColors.textDim)
@@ -595,8 +682,16 @@ private fun LoginModal(vm: AppViewModel) {
             is Load.Ready -> {
                 val q = s.value
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val code = q.qrUrl.ifEmpty { q.verificationUrl }
-                    if (code.isNotEmpty() && !login.retry) QrCode(code, 220.dp)
+                    if (code.isNotEmpty() && !login.retry) {
+                        QrCode(code, 220.dp)
+                    } else if (!login.retry) {
+                        Box(
+                            Modifier.size(220.dp).background(TvColors.surfaceHigh, RoundedCornerShape(12.dp)).padding(16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("正在加载二维码…", style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim)
+                        }
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.width(300.dp)) {
                         if (q.userCode.isNotEmpty()) {
                             Text("设备码", style = MaterialTheme.typography.labelMedium, color = TvColors.textDim)
@@ -604,13 +699,33 @@ private fun LoginModal(vm: AppViewModel) {
                             if (q.verificationUrl.isNotEmpty()) Text(q.verificationUrl, style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
                         }
                         Text(q.hint.ifEmpty { "打开对应 App 扫一扫" }, style = MaterialTheme.typography.bodyMedium, color = TvColors.text)
-                        Text(login.message.ifEmpty { "等待扫码…" }, style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
+                        Text(
+                            login.message.ifEmpty { if (code.isEmpty()) "正在获取二维码…" else "等待扫码…" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (login.retry) TvColors.danger else TvColors.textDim,
+                        )
                     }
                 }
             }
         }
-        if (login.retry || login.start is Load.Failed) {
-            PillButton("刷新二维码", { vm.startLogin(login.mode, preferWeb = !isTv) })
+        if (showFallbacks) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (login.retry || login.start is Load.Failed) {
+                    PillButton("刷新二维码", { vm.startLogin(login.mode, preferWeb = !isTv) }, selected = true)
+                }
+                if (WebLoginSite.forMode(login.mode) != null) {
+                    PillButton("网页登录", { vm.startLogin(login.mode, preferWeb = true) })
+                }
+                PillButton("手机扫码导入", {
+                    vm.closeLogin()
+                    vm.openPhoneRemote(login.mode)
+                })
+                PillButton("桌面伴侣同步", {
+                    vm.closeLogin()
+                    vm.showPage(Page.COMPANION)
+                    if (isTv) vm.intent(UiIntent.EnterContent)
+                })
+            }
         }
     }
 }

@@ -52,8 +52,12 @@ type Client struct {
 	// pageGet, and reads Douyin holds back for verification go to the page:
 	// after the page passed it, or answered replies the client could not.
 	replyPageUntil atomic.Int64
-	replyCooldown  time.Duration
-	nowFunc        func() time.Time
+	// generalVerifyUntil holds a UnixNano deadline after /general/search/single/
+	// returned ErrVerify so SearchGeneralElseVideos goes straight to /search/item/
+	// instead of repeatedly poking the more strictly rate-limited general endpoint.
+	generalVerifyUntil atomic.Int64
+	replyCooldown      time.Duration
+	nowFunc            func() time.Time
 
 	liveTTWIDMu  sync.Mutex
 	liveTTWID    string
@@ -81,6 +85,7 @@ func (c *Client) cooldown() time.Duration {
 // verification: Douyin keeps holding back the client's then, not the page's.
 func (c *Client) KeepReplyPage() {
 	c.replyPageUntil.Store(c.now().Add(c.cooldown()).UnixNano())
+	c.generalVerifyUntil.Store(0)
 }
 
 // onPage tells whether reads go through the page (KeepReplyPage). Out of
@@ -91,7 +96,23 @@ func (c *Client) KeepReplyPage() {
 func (c *Client) onPage() bool { return c.now().UnixNano() < c.replyPageUntil.Load() }
 
 // ResetReplyPage lets the next Replies call try the direct Go client again.
-func (c *Client) ResetReplyPage() { c.replyPageUntil.Store(0) }
+func (c *Client) ResetReplyPage() {
+	c.replyPageUntil.Store(0)
+	c.generalVerifyUntil.Store(0)
+}
+
+func (c *Client) generalBlocked() bool {
+	return !c.onPage() && c.now().UnixNano() < c.generalVerifyUntil.Load()
+}
+
+// GeneralBlocked reports whether 综合 search is currently on verify cooldown.
+func (c *Client) GeneralBlocked() bool {
+	return c.generalBlocked()
+}
+
+func (c *Client) markGeneralVerify() {
+	c.generalVerifyUntil.Store(c.now().Add(c.cooldown()).UnixNano())
+}
 
 // Video is one entry of a feed: a playable video, a live room (Live), or a
 // 图文 post (Album), which has pictures and maybe music in place of PlayURL.
@@ -102,7 +123,8 @@ type Video struct {
 	AuthorHandle     string // uniqueId / @handle (TikTok profile fallback)
 	AuthorFollow     int    // 0: not following, 1: following, 2: mutual
 	Size             int64
-	PlayURL          string // carries audio; the bit_rate gears named adapt_* are video-only
+	PlayURL          string   // carries audio; the bit_rate gears named adapt_* are video-only
+	PlayBackupURLs   []string // backup HTTP(S) CDN addresses for PlayURL, tried on preflight failure
 	W, H             int
 	Duration         time.Duration
 	Likes, Comments  int
@@ -129,8 +151,8 @@ type Video struct {
 
 	Mentions []Mention // the @某人 in Desc that Douyin names, each with their sec_uid
 
-	Chapters []Chapter // the 章节 Douyin marks on the progress bar, by time; nil for most videos
-	Thumbs   *Thumbs   // the frames shown over the progress bar where the pointer is, if Douyin gave them
+	Chapters []Chapter     // the 章节 Douyin marks on the progress bar, by time; nil for most videos
+	Thumbs   *media.Frames // the frames shown over the progress bar where the pointer is, if Douyin gave them (big_thumbs)
 
 	Loudness media.LoudnessMeta // the integrated loudness and peak the service measured, if it gave them
 }
@@ -140,34 +162,6 @@ type Video struct {
 type Chapter struct {
 	At    time.Duration
 	Title string
-}
-
-// Thumbs is video.big_thumbs: small frames of the video every Interval,
-// laid out Cols×Rows to a sheet, the sheets at URLs in order. Read on
-// 2026-12-07: a 5:57 video had 119 frames of 136×240 every 3.003 s on 5
-// sheets of 5×5.
-type Thumbs struct {
-	URLs       []string
-	N          int // frames in all
-	Cols, Rows int // frames across and down a sheet
-	W, H       int // a frame's pixels
-	Interval   time.Duration
-}
-
-// At is where the frame for t is: the sheet's address and the frame's
-// box in it, in the sheet's pixels. ok is false where there is none.
-func (t *Thumbs) At(d time.Duration) (url string, x, y, w, h int, ok bool) {
-	if t == nil || t.N <= 0 || t.Cols <= 0 || t.Rows <= 0 || t.Interval <= 0 || t.W <= 0 || t.H <= 0 {
-		return "", 0, 0, 0, 0, false
-	}
-	i := min(max(int(d/t.Interval), 0), t.N-1)
-	per := t.Cols * t.Rows
-	sheet := i / per
-	if sheet >= len(t.URLs) || t.URLs[sheet] == "" {
-		return "", 0, 0, 0, 0, false
-	}
-	k := i % per
-	return t.URLs[sheet], k % t.Cols * t.W, k / t.Cols * t.H, t.W, t.H, true
 }
 
 // ChapterAt is the chapter playing at t: the last one starting at or before
@@ -194,8 +188,15 @@ func (v Video) HasLivePhoto() bool {
 	return v.IsAlbum() && slices.ContainsFunc(v.Album.Photos, Photo.IsLive)
 }
 
-// PageURL is v's page on www.douyin.com: /note/ for a 图文 post, /video/ else.
+// PageURL is v's page on Douyin: live.douyin.com for a live room,
+// www.douyin.com/note/ for a 图文 post, /video/ else.
 func (v Video) PageURL() string {
+	if v.Live != nil {
+		if v.Live.WebRID == "" {
+			return ""
+		}
+		return "https://live.douyin.com/" + v.Live.WebRID
+	}
 	if v.IsAlbum() {
 		return "https://www.douyin.com/note/" + v.ID
 	}
@@ -268,9 +269,10 @@ type SubtitleTrack struct {
 // because Douyin only serves UHD gears in H.265, and only on a machine that
 // decodes HEVC (#127).
 type Quality struct {
-	Name string
-	URL  string
-	Size int64
+	Name       string
+	URL        string
+	Size       int64
+	BackupURLs []string
 }
 
 // login holds the formatted cookie header and tokens extracted from cookies.json.
@@ -334,6 +336,7 @@ type Live struct {
 	Ended          bool
 	Streams        []LiveStream // finest first
 	Viewers        string       // as Douyin says it, 41 or 1.2万
+	FetchedAt      time.Time    // when the stream URLs were parsed or refreshed
 }
 
 type rawStreamURL struct {
@@ -699,7 +702,8 @@ func decodeRoom(raw []byte, onAir bool) (v Video, ok bool) {
 		AuthorUID: r.Owner.ID, AuthorFollow: r.Owner.Follow.Status,
 		Cover: r.Cover.first(), Poster: r.Cover.first(), Avatar: r.Owner.Avatar.first(), Qualities: qualities,
 		Live: &Live{RoomID: r.ID, WebRID: r.Owner.WebRID, OwnerID: r.Owner.ID,
-			HLS: hls, H264HLS: h264, DefaultQuality: defaultQuality, Streams: streams, Viewers: r.Stats.Viewers}}, true
+			HLS: hls, H264HLS: h264, DefaultQuality: defaultQuality, Streams: streams, Viewers: r.Stats.Viewers,
+			FetchedAt: time.Now()}}, true
 }
 
 func liveH264(streamData string) string {
@@ -1130,12 +1134,31 @@ func playURL(top addr, gears []struct {
 	}
 	for _, cl := range qualityClasses {
 		if a, ok := h264ByClass[cl.name]; ok {
-			qs = append(qs, Quality{cl.name, find(a), a.Size})
+			pu := find(a)
+			qs = append(qs, Quality{Name: cl.name, URL: pu, Size: a.Size, BackupURLs: playBackupURLs(a, pu)})
 		} else if a, ok := h265ByClass[cl.name]; ok {
-			qs = append(qs, Quality{cl.name, find(a), a.Size})
+			pu := find(a)
+			qs = append(qs, Quality{Name: cl.name, URL: pu, Size: a.Size, BackupURLs: playBackupURLs(a, pu)})
 		}
 	}
 	return find(best), best, qs
+}
+
+func playBackupURLs(a addr, primary string) []string {
+	var out []string
+	seen := map[string]bool{strings.TrimSpace(primary): true}
+	for _, raw := range a.URLs {
+		u := strings.TrimSpace(raw)
+		if u == "" || seen[u] {
+			continue
+		}
+		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+			continue
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	return out
 }
 
 type aweme struct {
@@ -1193,16 +1216,7 @@ type aweme struct {
 			Format string
 			Addr   addr `json:"play_addr"`
 		} `json:"bit_rate"`
-		Thumbs []struct {
-			N        int      `json:"img_num"`
-			URL      string   `json:"img_url"`
-			URLs     []string `json:"img_urls"` // one a sheet
-			Cols     int      `json:"img_x_len"`
-			Rows     int      `json:"img_y_len"`
-			W        int      `json:"img_x_size"`
-			H        int      `json:"img_y_size"`
-			Interval float64  `json:"interval"` // s
-		} `json:"big_thumbs"`
+		Thumbs []media.BigThumb `json:"big_thumbs"` // read 2026-12-07: a 5:57 video had 119 frames of 136×240 every 3.003 s on 5 sheets of 5×5
 	}
 	Mix *struct {
 		ID     string `json:"mix_id"`
@@ -1232,30 +1246,6 @@ type aweme struct {
 		Desc      string `json:"desc"`
 		Timestamp int64  `json:"timestamp"` // ms from the start
 	} `json:"chapter_list"` // null on a video without chapters (2026-12-07)
-}
-
-// maxThumbSheet is the most pixels a side of a big_thumbs sheet may have;
-// Douyin's are 680×1200 (2026-12-07).
-const maxThumbSheet = 4096
-
-// thumbs is a's big_thumbs, nil if it has none or they make no sense.
-func (a aweme) thumbs() *Thumbs {
-	if len(a.Video.Thumbs) == 0 {
-		return nil
-	}
-	b := a.Video.Thumbs[0]
-	urls := b.URLs
-	if len(urls) == 0 && b.URL != "" {
-		urls = []string{b.URL}
-	}
-	t := &Thumbs{URLs: urls, N: b.N, Cols: b.Cols, Rows: b.Rows, W: b.W, H: b.H,
-		Interval: time.Duration(b.Interval * float64(time.Second))}
-	// A sheet is decoded whole for its frames: one past maxThumbSheet a side
-	// is not a sprite sheet worth its pixels.
-	if _, _, _, _, _, ok := t.At(0); !ok || b.Cols*b.W > maxThumbSheet || b.Rows*b.H > maxThumbSheet {
-		return nil
-	}
-	return t
 }
 
 // chapters is a's chapter_list in order of time, the untitled left out.
@@ -1355,7 +1345,7 @@ func videos(list []aweme) []Video {
 			Cover: a.Video.Cover.first(), Poster: firstNonEmpty(a.Video.Origin.first(), a.Video.Cover.first()), WideCover: a.Video.Wide.first(),
 			Avatar: a.Author.Avatar.first(), Created: time.Unix(a.Created, 0),
 			Liked: a.Digged == 1, Saved: a.Saved == 1, Recommended: a.Recommended == 2, Pinned: a.Top == 1, CommentSearch: a.commentSearchPrompt(),
-			Mentions: a.mentions(), Chapters: a.chapters(), Thumbs: a.thumbs()}
+			Mentions: a.mentions(), Chapters: a.chapters(), Thumbs: media.BigThumbFrames(a.Video.Thumbs)}
 		if album := a.album(); album != nil {
 			first := album.Photos[0]
 			v.Album, v.W, v.H = album, first.W, first.H
@@ -1367,7 +1357,7 @@ func videos(list []aweme) []Video {
 		if play == "" {
 			continue
 		}
-		v.PlayURL, v.W, v.H, v.Size, v.Qualities = play, pa.W, pa.H, pa.Size, qs
+		v.PlayURL, v.PlayBackupURLs, v.W, v.H, v.Size, v.Qualities = play, playBackupURLs(pa, play), pa.W, pa.H, pa.Size, qs
 		v.Duration = time.Duration(a.Video.Duration) * time.Millisecond
 		v.Loudness = parseVideoMetaLoudness(a.Video.Meta)
 		out = append(out, v)
@@ -1638,7 +1628,11 @@ func (c *Client) Search(keyword string) Pager[Video] {
 const generalSearchPath = "/aweme/v1/web/general/search/single/"
 
 func generalSearchQuery(keyword string, offset int) string {
-	return fmt.Sprintf("search_channel=aweme_general&enable_history=1&keyword=%s&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=&offset=%d&count=10&need_filter_settings=1&list_type=single", url.QueryEscape(keyword), offset)
+	first := 0
+	if offset == 0 {
+		first = 1
+	}
+	return fmt.Sprintf("search_channel=aweme_general&enable_history=%d&keyword=%s&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=&offset=%d&count=10&need_filter_settings=%d&list_type=single", first, url.QueryEscape(keyword), offset, first)
 }
 
 // SearchGeneralVerifyPath is SearchGeneral's first page as the app's page asks it.
@@ -1656,39 +1650,123 @@ func (c *Client) SearchGeneral(keyword string) Pager[Video] {
 	return searchPager(c, generalSearchPath, func(offset int) string { return generalSearchQuery(keyword, offset) }, searchVideos)
 }
 
+// searchGeneralMinYield is the minimum number of videos expected from
+// SearchGeneral before SearchGeneralElseVideos tops up from /search/item/
+// when general search runs out early after non-video cards are stripped.
+const searchGeneralMinYield = 10
+
 // SearchGeneralElseVideos is SearchGeneral for those that cannot show Douyin's
 // verification, which 综合 asks for sooner than 视频 does (seen 2026-12-08:
-// 视频 answered while 综合 was held back): held back on its first page, it is
-// Search.
+// 视频 answered while 综合 was held back). When 综合 hits ErrVerify (on any page),
+// it puts 综合 on cooldown so consecutive searches go straight to Search without
+// poking the throttled endpoint again, and seamlessly continues via Search
+// without duplicating already-returned video IDs. If 综合 fails on its first
+// page with a non-login error or runs dry after yielding too few videos, it
+// also falls back to Search.
 func (c *Client) SearchGeneralElseVideos(keyword string) Pager[Video] {
-	next, first := c.SearchGeneral(keyword), true
-	return func() ([]Video, error) {
-		vs, err := next()
-		if first && errors.Is(err, ErrVerify) {
-			next = c.Search(keyword)
-			vs, err = next()
+	usingVideos := c.generalBlocked()
+	var next Pager[Video]
+	if usingVideos {
+		next = c.Search(keyword)
+	} else {
+		next = c.SearchGeneral(keyword)
+	}
+	first := true
+	yielded := 0
+	seen := map[string]bool{}
+	filter := func(vs []Video) []Video {
+		out := make([]Video, 0, len(vs))
+		for _, v := range vs {
+			if v.ID != "" {
+				if seen[v.ID] {
+					continue
+				}
+				seen[v.ID] = true
+			}
+			out = append(out, v)
+			if !v.IsAlbum() {
+				yielded++
+			}
 		}
-		first = false
-		return vs, err
+		return out
+	}
+	return func() ([]Video, error) {
+		for {
+			vs, err := next()
+			if !usingVideos {
+				switch {
+				case errors.Is(err, ErrVerify):
+					c.markGeneralVerify()
+					first = false
+					usingVideos = true
+					next = c.Search(keyword)
+					continue
+				case first && err != nil && !errors.Is(err, ErrNeedLogin):
+					first = false
+					usingVideos = true
+					next = c.Search(keyword)
+					continue
+				case err == nil && len(vs) == 0 && (first || yielded < searchGeneralMinYield):
+					first = false
+					usingVideos = true
+					next = c.Search(keyword)
+					continue
+				}
+			}
+			first = false
+			if err != nil || len(vs) == 0 {
+				return nil, err
+			}
+			if out := filter(vs); len(out) > 0 {
+				return out, nil
+			}
+		}
 	}
 }
 
-// searchEntry is a search's entry: a video (type 1) or a 合集 card of some
-// (type 16, 综合 only); others have neither.
+// searchEntry is a search's entry: a video (type 1), a 合集 card of some
+// (type 16, 综合 only), or grouped sub-cards carrying aweme items; others
+// have none.
 type searchEntry struct {
-	Aweme *aweme `json:"aweme_info"`
+	Aweme *aweme  `json:"aweme_info"`
+	List  []aweme `json:"aweme_list"`
 	Mix   struct {
 		Items []aweme `json:"mix_items"`
 	} `json:"aweme_mix_info"`
+	SubCards []struct {
+		CardInfo *struct {
+			Aweme *aweme `json:"aweme_info"`
+		} `json:"card_info"`
+	} `json:"sub_card_list"`
 }
 
 func searchVideos(es []searchEntry) []Video {
 	var list []aweme
+	seen := map[string]bool{}
+	add := func(a aweme) {
+		if a.ID != "" {
+			if seen[a.ID] {
+				return
+			}
+			seen[a.ID] = true
+		}
+		list = append(list, a)
+	}
 	for _, e := range es {
 		if e.Aweme != nil {
-			list = append(list, *e.Aweme)
+			add(*e.Aweme)
 		}
-		list = append(list, e.Mix.Items...)
+		for _, a := range e.List {
+			add(a)
+		}
+		for _, a := range e.Mix.Items {
+			add(a)
+		}
+		for _, sc := range e.SubCards {
+			if sc.CardInfo != nil && sc.CardInfo.Aweme != nil {
+				add(*sc.CardInfo.Aweme)
+			}
+		}
 	}
 	return videos(list)
 }
@@ -1729,11 +1807,13 @@ func (c *Client) SearchLive(keyword string) Pager[Video] {
 	})
 }
 
+const maxEmptySearchPages = 2
+
 // searchPager pages through a search endpoint by the cursor each page gives
 // the next; later pages carry the search_id the first one returned. keep
 // turns a page's entries into what it shows.
 func searchPager[T any](c *Client, path string, query func(offset int) string, keep func([]T) []Video) Pager[Video] {
-	offset, id := 0, ""
+	offset, id, empty := 0, "", 0
 	return pager(func() ([]Video, bool, error) {
 		var r struct {
 			status
@@ -1745,6 +1825,7 @@ func searchPager[T any](c *Client, path string, query func(offset int) string, k
 			}
 			Nil struct {
 				Type string `json:"search_nil_type"`
+				Item string `json:"search_nil_item"`
 			} `json:"search_nil_info"`
 		}
 		q := query(offset)
@@ -1757,15 +1838,24 @@ func searchPager[T any](c *Client, path string, query func(offset int) string, k
 			}
 			return nil, false, err
 		}
-		if r.Nil.Type == "verify_check" {
+		switch {
+		case r.Nil.Type == "verify_check" || r.Nil.Item == "verify_check":
 			return nil, false, ErrVerify
+		case r.Nil.Type == "need_login":
+			return nil, false, ErrNeedLogin
 		}
-		more := r.HasMore != 0 && r.Cursor > offset
+		out := keep(r.Data)
+		if len(out) == 0 {
+			empty++
+		} else {
+			empty = 0
+		}
+		more := r.HasMore != 0 && r.Cursor > offset && empty < maxEmptySearchPages
 		offset = r.Cursor
 		if id == "" {
 			id = r.Extra.LogID
 		}
-		return keep(r.Data), more, nil
+		return out, more, nil
 	})
 }
 
@@ -1803,10 +1893,23 @@ func (c *Client) searchUsers(keyword string) ([]User, bool, error) {
 		List    []struct {
 			U profile `json:"user_info"`
 		} `json:"user_list"`
+		Nil struct {
+			Type string `json:"search_nil_type"`
+			Item string `json:"search_nil_item"`
+		} `json:"search_nil_info"`
 	}
 	q := "search_channel=aweme_user_web&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=&offset=0&count=10&keyword=" + url.QueryEscape(keyword)
 	if err := c.getJSONOrPage("/aweme/v1/web/discover/search/", q, &r); err != nil {
+		if r.Code == statusSearchNeedsLogin {
+			return nil, false, ErrNeedLogin
+		}
 		return nil, false, err
+	}
+	switch {
+	case r.Nil.Type == "verify_check" || r.Nil.Item == "verify_check":
+		return nil, false, ErrVerify
+	case r.Nil.Type == "need_login":
+		return nil, false, ErrNeedLogin
 	}
 	out := make([]User, len(r.List))
 	for i, x := range r.List {
@@ -1918,6 +2021,21 @@ func (c *Client) MyPostsFrom(secUID string, cursor int64) Pager[Video] {
 	return c.posts(secUID, "", cursor)
 }
 
+// PostsNewer pages upward from afterMs (a publish time in ms) toward newer
+// videos, stopping at ceilMs (inclusive of its second when > 0) or at the
+// author's newest videos (including pinned posts when ceilMs == 0). Each call
+// returns a contiguous newest-first batch immediately newer than the previous
+// boundary and reports whether more newer videos may remain above it.
+// hintSpanMs hints the time span of one page around afterMs (0 uses a default).
+func (c *Client) PostsNewer(secUID string, afterMs, ceilMs, hintSpanMs int64) func() ([]Video, bool, error) {
+	return c.postsNewer(secUID, "&publish_video_strategy_type=2", afterMs, ceilMs, hintSpanMs)
+}
+
+// MyPostsNewer is MyPosts paged upward from afterMs, as PostsNewer.
+func (c *Client) MyPostsNewer(secUID string, afterMs, ceilMs, hintSpanMs int64) func() ([]Video, bool, error) {
+	return c.postsNewer(secUID, "", afterMs, ceilMs, hintSpanMs)
+}
+
 // MyPosts pages through the logged-in user's own videos, whose secUID it
 // takes: with the strategy the web page asks others' with, they come back
 // none (8 against 0 on 2026-11-16).
@@ -1937,6 +2055,210 @@ func (c *Client) posts(secUID, strategy string, cursor int64) Pager[Video] {
 		cursor = r.Cursor
 		return videos(r.List), r.HasMore != 0, nil
 	})
+}
+
+const (
+	newerPostsDefaultSpanSec = 14 * 24 * 3600 // 14 days when no cadence hint is available
+	newerPostsMinSpanSec     = 60
+	newerPostsMaxSpanSec     = 365 * 24 * 3600
+	newerPostsTargetBatch    = 12 // target ~4 grid rows per upward batch so one call fits has_more=0
+	newerPostsMinBatch       = 6  // top up sparse windows to at least 2 grid rows when possible
+	newerPostsMaxProbes      = 32 // bounds worst-case binary search across years to a 1-second window
+)
+
+// postsNewer walks Douyin's post timeline upward using bounded (min_cursor, max_cursor)
+// windows: /aweme/v1/web/aweme/post/ returns up to 18 videos strictly between
+// min_cursor/1000 and max_cursor/1000 in descending order, with has_more=0 once
+// every video in the window fits in one page (guaranteeing zero gap to min_cursor).
+func (c *Client) postsNewer(secUID, strategy string, afterMs, ceilMs, hintSpanMs int64) func() ([]Video, bool, error) {
+	afterSec := afterMs / 1000
+	loSec := afterSec
+	hasCeil := ceilMs > 0
+	ceilSec := c.now().Unix() + 86400
+	if hasCeil {
+		ceilSec = ceilMs/1000 + 1
+	}
+	spanSec := hintSpanMs / 1000
+	if spanSec <= 0 {
+		spanSec = newerPostsDefaultSpanSec
+	}
+	spanSec = max(newerPostsMinSpanSec, min(spanSec, newerPostsMaxSpanSec))
+
+	seen := make(map[string]bool)
+	done := false
+	escapedUID := url.QueryEscape(secUID)
+
+	fetchRange := func(minMs, maxMs int64) ([]Video, bool, int64, error) {
+		var r struct {
+			awemeList
+			HasMore int   `json:"has_more"`
+			Cursor  int64 `json:"max_cursor"`
+		}
+		var q string
+		if maxMs == 0 {
+			q = fmt.Sprintf("sec_user_id=%s&max_cursor=0&count=18&locate_query=false&show_live_replay_strategy=1&need_time_list=1&time_list_query=0&whale_cut_token=&cut_version=1%s", escapedUID, strategy)
+		} else {
+			q = fmt.Sprintf("sec_user_id=%s&max_cursor=%d&min_cursor=%d&count=18&locate_query=false&show_live_replay_strategy=1&need_time_list=0&time_list_query=0&whale_cut_token=&cut_version=1%s", escapedUID, maxMs, minMs, strategy)
+		}
+		if err := c.getJSON("/aweme/v1/web/aweme/post/", q, &r); err != nil {
+			return nil, false, 0, err
+		}
+		return videos(r.List), r.HasMore != 0, r.Cursor, nil
+	}
+
+	prependUnique := func(acc *[]Video, batch []Video) int {
+		var fresh []Video
+		for _, v := range batch {
+			if v.ID != "" && seen[v.ID] {
+				continue
+			}
+			if v.ID != "" {
+				seen[v.ID] = true
+			}
+			fresh = append(fresh, v)
+		}
+		if len(fresh) == 0 {
+			return 0
+		}
+		*acc = append(fresh, *acc...)
+		return len(fresh)
+	}
+
+	finishTop := func(acc *[]Video) error {
+		if hasCeil {
+			done = true
+			return nil
+		}
+		top, _, _, err := fetchRange(0, 0)
+		if err != nil {
+			return err
+		}
+		var keep []Video
+		for _, v := range top {
+			if v.Pinned || (!v.Created.IsZero() && v.Created.Unix() > afterSec) {
+				keep = append(keep, v)
+			}
+		}
+		prependUnique(acc, keep)
+		done = true
+		return nil
+	}
+
+	return func() ([]Video, bool, error) {
+		if done {
+			return nil, false, nil
+		}
+		var acc []Video
+		var upper, nextHi int64
+		probes := 0
+		for !done && probes < newerPostsMaxProbes {
+			if loSec >= ceilSec-1 {
+				if err := finishTop(&acc); err != nil {
+					if len(acc) > 0 {
+						return acc, true, nil
+					}
+					return nil, false, err
+				}
+				break
+			}
+			var hiSec int64
+			if upper > 0 {
+				hiSec = max(loSec+2, min(nextHi, upper))
+			} else {
+				hiSec = min(loSec+max(spanSec, 2), ceilSec)
+				if hiSec < loSec+2 {
+					hiSec = loSec + 2
+				}
+			}
+			vs, hasMore, rMax, err := fetchRange(loSec*1000, hiSec*1000)
+			probes++
+			if err != nil {
+				if len(acc) > 0 {
+					return acc, true, nil
+				}
+				return nil, false, err
+			}
+			if !hasMore || len(vs) == 0 {
+				n := prependUnique(&acc, vs)
+				window := hiSec - loSec
+				loSec = hiSec - 1
+				if n == 0 {
+					grow := min(max(spanSec, window)*4, newerPostsMaxSpanSec)
+					if upper > 0 && loSec < upper-1 {
+						nextHi = min(loSec+max(grow, 2), upper)
+					} else {
+						upper = 0
+						spanSec = max(newerPostsMinSpanSec, grow)
+					}
+				} else {
+					upper = 0
+					est := window * newerPostsTargetBatch / int64(n)
+					spanSec = max(newerPostsMinSpanSec, min(est, newerPostsMaxSpanSec))
+				}
+				if loSec >= ceilSec-1 {
+					continue
+				}
+				if len(acc) >= newerPostsMinBatch || (len(acc) > 0 && probes >= 4) {
+					break
+				}
+				continue
+			}
+
+			// More than one page lies in (loSec, hiSec): narrow below the oldest
+			// item returned so the next probe converges on items contiguous with loSec.
+			oldestMs := rMax
+			if oldestMs <= 0 || oldestMs >= hiSec*1000 {
+				oldestMs = vs[len(vs)-1].Created.UnixMilli()
+			}
+			oldestSec := oldestMs / 1000
+			if oldestSec <= loSec+1 || hiSec <= loSec+2 {
+				// >18 videos share a single second (or the server ignored narrowing):
+				// drain downward inside (loSec, hiSec) within the remaining probe budget.
+				sameSec := append([]Video(nil), vs...)
+				cur := rMax
+				for hasMore && probes < newerPostsMaxProbes && cur > 0 && cur < hiSec*1000 {
+					moreVS, hm, nextC, err := fetchRange(loSec*1000, cur)
+					probes++
+					if err != nil || len(moreVS) == 0 {
+						break
+					}
+					sameSec = append(sameSec, moreVS...)
+					if !hm || nextC <= 0 || nextC >= cur {
+						break
+					}
+					cur, hasMore = nextC, hm
+				}
+				prependUnique(&acc, sameSec)
+				loSec = hiSec - 1
+				upper = 0
+				if loSec < ceilSec-1 && len(acc) >= newerPostsMinBatch {
+					break
+				}
+				continue
+			}
+
+			pageSpan := hiSec - oldestSec
+			cand := loSec + (oldestSec-loSec)/2
+			if pageSpan > 0 {
+				if est := loSec + max(pageSpan*newerPostsTargetBatch/int64(len(vs)), 2); est < cand {
+					cand = est
+				}
+			}
+			cand = max(loSec+2, min(cand, oldestSec))
+			if cand >= hiSec {
+				cand = max(loSec+2, loSec+(hiSec-loSec)/2)
+			}
+			upper = oldestSec
+			nextHi = cand
+			spanSec = max(newerPostsMinSpanSec, cand-loSec)
+		}
+		if !done && loSec >= ceilSec-1 {
+			if err := finishTop(&acc); err != nil && len(acc) == 0 {
+				return nil, false, err
+			}
+		}
+		return acc, !done, nil
+	}
 }
 
 // User is an account in a list such as the ones a user follows.
@@ -2328,6 +2650,7 @@ func (c *Client) Danmaku(videoID string, length, from, to time.Duration) ([]Danm
 // Notice is something someone did to the logged-in user: liked, commented,
 // replied or followed. Text is what they wrote, or what they liked.
 type Notice struct {
+	ID      string
 	User    User
 	Action  string // as Douyin words it: 赞了你的作品, 关注了你…
 	Text    string
@@ -2347,12 +2670,20 @@ func (u noticeUser) user() User {
 
 // Notices pages through the logged-in user's notifications, newest first,
 // leaving them unread.
-func (c *Client) Notices() Pager[Notice] {
+func (c *Client) Notices() Pager[Notice] { return c.notices(false) }
+
+// NoticesRead pages through the logged-in user's notifications, newest first,
+// marking the initial page read on Douyin's server (is_mark_read=1).
+func (c *Client) NoticesRead() Pager[Notice] { return c.notices(true) }
+
+func (c *Client) notices(markRead bool) Pager[Notice] {
 	var before int64 // 0: from now
 	return pager(func() ([]Notice, bool, error) {
 		var r struct {
 			status
 			List []struct {
+				NIDStr  string `json:"nid_str"`
+				NID     int64  `json:"nid"`
 				Type    int    `json:"type"`
 				Time    int64  `json:"create_time"`
 				VideoID string `json:"aweme_id"`
@@ -2376,13 +2707,21 @@ func (c *Client) Notices() Pager[Notice] {
 			HasMore int   `json:"has_more"`
 			MaxTime int64 `json:"max_time"` // the oldest here: the next page's start
 		}
-		q := fmt.Sprintf("is_new_notice=1&is_mark_read=0&notice_group=960&count=20&min_time=0&max_time=%d", before)
+		readFlag := 0
+		if markRead && before == 0 {
+			readFlag = 1
+		}
+		q := fmt.Sprintf("is_new_notice=1&is_mark_read=%d&notice_group=960&count=20&min_time=0&max_time=%d", readFlag, before)
 		if err := c.getJSON("/aweme/v1/web/notice/", q, &r); err != nil {
 			return nil, false, err
 		}
 		var out []Notice
 		for _, x := range r.List {
-			n := Notice{VideoID: x.VideoID, Time: time.Unix(x.Time, 0)}
+			id := x.NIDStr
+			if id == "" && x.NID != 0 {
+				id = strconv.FormatInt(x.NID, 10)
+			}
+			n := Notice{ID: id, VideoID: x.VideoID, Time: time.Unix(x.Time, 0)}
 			switch x.Type {
 			case 41:
 				if len(x.Digg.From) > 0 {
@@ -2629,7 +2968,10 @@ func (c *Client) socialFeed(method, path, query string) Pager[Video] {
 		var r struct {
 			status
 			Data []struct {
-				Aweme *aweme
+				Aweme    *aweme
+				CellRoom *struct {
+					Raw string `json:"rawdata"`
+				} `json:"cell_room"`
 			}
 			Cursor  int64
 			HasMore int `json:"has_more"`
@@ -2641,6 +2983,8 @@ func (c *Client) socialFeed(method, path, query string) Pager[Video] {
 		for _, d := range r.Data {
 			if d.Aweme != nil {
 				list = append(list, *d.Aweme)
+			} else if d.CellRoom != nil && d.CellRoom.Raw != "" {
+				list = append(list, aweme{Room: d.CellRoom})
 			}
 		}
 		// A page can come empty with more said to come; a few of those in a row is the end.
@@ -3087,6 +3431,7 @@ func (c *Client) FollowLive() ([]Video, error) {
 		}
 		seen[v.Live.WebRID] = true
 		v.ID = "live:" + firstNonEmpty(v.Live.RoomID, v.Live.WebRID)
+		v.AuthorFollow = max(v.AuthorFollow, 1)
 		rooms = append(rooms, v)
 	}
 	return rooms, nil

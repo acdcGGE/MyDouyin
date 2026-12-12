@@ -131,7 +131,24 @@ func (a *app) prewarmListHead(p *page, start, maxCount int) {
 	}
 }
 
+func (a *app) preloadPosters(p *page, step int) {
+	if a.img == nil || a.img.fetch == nil || p == nil || !p.plays() {
+		return
+	}
+	for _, idx := range []int{p.idx, p.idx + step, p.idx + 2*step} {
+		if idx < 0 || idx >= len(p.list) {
+			continue
+		}
+		if poster := p.list[idx].v.Poster; poster != "" {
+			a.img.get(poster)
+		}
+	}
+}
+
 func (a *app) preloadNextVideo(p *page) {
+	if p != nil && p.plays() {
+		a.preloadPosters(p, a.autoStep(p))
+	}
 	if a.paused || !p.plays() || !a.hasAutoNext(p) {
 		a.preload.close()
 		return
@@ -160,13 +177,16 @@ func (a *app) preloadNextVideo(p *page) {
 		a.preload.close()
 		return
 	}
-	url := videoQuality(next.v, a.quality).URL
+	vq := videoQuality(next.v, a.quality)
+	url := vq.URL
 	if a.preload.slot == next && a.preload.url == url {
 		return
 	}
 	a.preload.close()
 	if strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "http://") {
-		a.preload = nextVideo{slot: next, url: url, asset: media.PreloadStream(context.Background(), url, a.vodOptions(next.v))}
+		opts := a.vodOptions(next.v)
+		opts.FallbackSources = vq.BackupURLs
+		a.preload = nextVideo{slot: next, url: url, asset: media.PreloadStream(context.Background(), url, opts)}
 	}
 }
 

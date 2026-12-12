@@ -30,6 +30,10 @@ var (
 	// ErrNeedInteraction is a type-3 spider waiting in vain for the user to
 	// scan a netdisk QR code or verify a page in the engine's dialog.
 	ErrNeedInteraction = errors.New("tvbox: spider needs the user to scan or verify first")
+	// ErrFirewallBlocked is a site's firewall (Cloudflare) refusing the
+	// address the requests leave from: every request from there fails
+	// alike, whatever it asks.
+	ErrFirewallBlocked = errors.New("tvbox: 对方网站的防火墙拦截了当前网络出口")
 )
 
 // SiteType identifies the TVBox site protocol type.
@@ -63,10 +67,29 @@ func (t SiteType) Label() string {
 	}
 }
 
+// ProxyMode controls how Client routes external requests (local, LAN, mDNS,
+// and Tailscale/CGNAT addresses always connect directly).
+type ProxyMode int32
+
+const (
+	// ProxyAuto is the default desktop behavior: use ProxyURL if set,
+	// otherwise keep API hosts direct (except overseas-only TMDB, every.film,
+	// Movy 4K, and online subtitle hosts) and let media fallback use
+	// OS/environment proxies.
+	ProxyAuto ProxyMode = iota
+	// ProxyDirect forces all requests to connect directly, bypassing ProxyURL,
+	// runtime/OS system proxies, and HTTP(S)_PROXY environment variables.
+	ProxyDirect
+	// ProxyEnabled routes external requests through ProxyURL if set, or falls
+	// back to runtime/OS system proxies and HTTP(S)_PROXY environment variables.
+	ProxyEnabled
+)
+
 // Config configures the pure-Go TVBox client.
 type Config struct {
 	ProfileDir string
 	ProxyURL   string
+	ProxyMode  ProxyMode
 	UserAgent  string
 }
 
@@ -75,6 +98,7 @@ type Subscription struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	URL       string    `json:"url"`
+	UserAgent string    `json:"userAgent,omitempty"`
 	AddedAt   time.Time `json:"addedAt"`
 	UpdatedAt time.Time `json:"updatedAt,omitempty"`
 }
@@ -486,6 +510,12 @@ type Service interface {
 	LiveMediaClient() *http.Client
 }
 
+// SubscriptionLoader extends Service with per-subscription options (such as a
+// custom User-Agent) when fetching and resolving a subscription.
+type SubscriptionLoader interface {
+	LoadSubscription(ctx context.Context, sub Subscription, depotURL string) (*LoadedConfig, error)
+}
+
 // CineService extends Service with metadata discovery (Douban/TMDB), native
 // OpenList/WebDAV media libraries, inline text/CMS config import, and site
 // speed probing.
@@ -500,10 +530,11 @@ type CineService interface {
 	PlayRemote(ctx context.Context, lib RemoteLibrary, filePath string) (*RemotePlayResult, error)
 }
 
-// ExtraCineService extends CineService with every.film ID lookup, Movy 4K
-// overseas streaming, online subtitle search, and TMDB credential testing.
+// ExtraCineService extends CineService with every.film / TMDB ID lookup, Movy
+// 4K overseas streaming, online subtitle search, and TMDB credential testing.
 type ExtraCineService interface {
 	LookupEveryfilm(ctx context.Context, title, year string, isTV bool) (*EveryfilmMeta, error)
+	LookupTMDB(ctx context.Context, key, title, year string, isTV bool) (*EveryfilmMeta, error)
 	FetchMovy4K(ctx context.Context, tmdbID int, imdbID, title, year string, isTV bool, provider string, season, episode int) (*MovyResult, error)
 	SearchOnlineSubtitles(ctx context.Context, q OnlineSubQuery) ([]SubtitleTrack, error)
 	TestTMDBKey(ctx context.Context, key string) (string, error)
@@ -511,18 +542,19 @@ type ExtraCineService interface {
 
 // CompanionStatus describes the standalone local Android T3 spider engine.
 type CompanionStatus struct {
-	Installed   bool   // companion-service.jar found on disk or external URL configured
-	Running     bool   // companion HTTP server is currently alive and healthy
-	EngineDir   string // resolved directory containing companion-service.jar
-	JarPath     string // resolved companion-service.jar path
-	JavaPath    string // resolved java executable path (empty when missing)
-	JavaVersion string // java version reported by /health when running
-	BaseURL     string // active http://127.0.0.1:<port> or configured external URL
-	Port        int    // bound local port when running
-	Version     string // companion server version from /health
-	HasUnidbg   bool   // lib-unidbg/ present for hardened .dex/.so decryption
-	HasPyShell  bool   // pyshell/ present for Python T3 spiders
-	Err         string // human-readable last detection or startup error
+	Installed      bool   // companion-service.jar found on disk or external URL configured
+	Running        bool   // companion HTTP server is currently alive and healthy
+	EngineDir      string // resolved directory containing companion-service.jar
+	JarPath        string // resolved companion-service.jar path
+	JavaPath       string // resolved java executable path (empty when missing)
+	JavaVersion    string // java version reported by /health when running
+	BaseURL        string // active http://127.0.0.1:<port> or configured external URL
+	Port           int    // bound local port when running
+	Version        string // companion server version from /health
+	PackageVersion string // official engine release parsed from SOURCE.txt (e.g. "1.3.3")
+	HasUnidbg      bool   // lib-unidbg/ present for hardened .dex/.so decryption
+	HasPyShell     bool   // pyshell/ present for Python T3 spiders
+	Err            string // human-readable last detection or startup error
 }
 
 // CompanionService extends Service with standalone local Android T3 spider
@@ -536,4 +568,10 @@ type CompanionService interface {
 	CompanionDownloadURL(ctx context.Context) (string, error)
 	InstallCompanion(ctx context.Context, source string, onProgress func(done, total int64)) (CompanionStatus, error)
 	Close() error
+}
+
+// CompanionVersionChecker reports the latest official Android T3 engine
+// package version published in the release manifest.
+type CompanionVersionChecker interface {
+	CompanionLatestVersion(ctx context.Context) (string, error)
 }

@@ -1,5 +1,5 @@
 declare const host: {
-  config(): { baseUrl: string; proxyUrl: string; direct: boolean };
+  config(): { baseUrl: string; proxyUrl: string; direct: boolean; hevcAudioProbe?: boolean };
   hmacSHA256Hex(secret: string, message: string): string;
   sha256Hex(message: string): string;
   md5Hex(message: string): string;
@@ -210,10 +210,29 @@ const DEFAULT_USER_AGENT =
 
 const DEFAULT_PAGE_LIMIT = 24;
 const EPISODE_BATCH_LIMIT = 48;
+const EPISODE_FETCH_CONCURRENCY = 4;
 const MAX_ALL_EPISODES = 2000;
+const MAX_OFFICIAL_RESOLVE_FAILURES = 3;
+const DEAD_PROVIDER_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_DANMAKU_COLOR = 0xffffff;
-const MAX_DANMAKU_WINDOWS = 36;
-const DANMAKU_FETCH_CONCURRENCY = 6;
+const MAX_DANMAKU_WINDOWS = 64;
+const DANMAKU_FETCH_CONCURRENCY = 3;
+const LEGACY_HOST_DANMAKU_CAP = 38000;
+const TS_PACKET_SIZE = 188;
+const LEGACY_TS_SYNC_PEEK = 8192;
+const EXTENDED_TS_SYNC_PEEK = 65536;
+const LEGACY_TS_PROBE_MAX_BYTES = 131072;
+const LEGACY_TS_PROBE_TIMEOUT_MS = 3000;
+const DEMOTED_AD_SPLICE_PROVIDERS = new Set(["yyzy1080"]);
+
+const MP3_RATES_V1 = [44100, 48000, 32000];
+const MP3_RATES_V2 = [22050, 24000, 16000];
+const MP3_RATES_V25 = [11025, 12000, 8000];
+const MP3_BITRATE_L3_V1 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+const MP3_BITRATE_L3_V2 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0];
+const MP3_BITRATE_L2_V1 = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 0];
+const MP3_BITRATE_L1_V1 = [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 0];
+const MP3_BITRATE_L1_V2 = [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256, 0];
 
 const IGNORED_COOKIE_ATTRS = new Set([
   "path",
@@ -939,14 +958,10 @@ export async function episodes(variantID: string, offset: number, limit: number)
 export async function allEpisodes(variantID: string): Promise<EpisodeItem[]> {
   const all: EpisodeItem[] = [];
   const seen = new Set<string>();
-  let offset = 0;
-  while (all.length < MAX_ALL_EPISODES) {
-    const page = await episodes(variantID, offset, EPISODE_BATCH_LIMIT);
-    if (!page.episodes || page.episodes.length === 0) {
-      break;
-    }
+  const appendUnique = (list: EpisodeItem[] | undefined): number => {
+    if (!Array.isArray(list) || list.length === 0) return 0;
     let added = 0;
-    for (const ep of page.episodes) {
+    for (const ep of list) {
       const key = firstNonEmpty(ep.id, ep.token, ep.key);
       if (key && seen.has(key)) continue;
       if (key) seen.add(key);
@@ -954,6 +969,55 @@ export async function allEpisodes(variantID: string): Promise<EpisodeItem[]> {
       added++;
       if (all.length >= MAX_ALL_EPISODES) break;
     }
+    return added;
+  };
+
+  const firstPage = await episodes(variantID, 0, EPISODE_BATCH_LIMIT);
+  if (!firstPage.episodes || firstPage.episodes.length === 0) {
+    return all;
+  }
+  const firstAdded = appendUnique(firstPage.episodes);
+  let offset = firstPage.episodes.length;
+  if (!firstPage.has_more || firstAdded === 0 || all.length >= MAX_ALL_EPISODES) {
+    return all;
+  }
+
+  const targetTotal = Math.min(firstPage.total_count, MAX_ALL_EPISODES);
+  if (targetTotal > offset) {
+    const offsets: number[] = [];
+    for (let off = offset; off < targetTotal; off += EPISODE_BATCH_LIMIT) {
+      offsets.push(off);
+    }
+    const pages: Array<EpisodePage | null> = new Array(offsets.length).fill(null);
+    let nextIdx = 0;
+    const workerCount = Math.min(EPISODE_FETCH_CONCURRENCY, offsets.length);
+    const workers: Array<Promise<void>> = [];
+    for (let w = 0; w < workerCount; w++) {
+      workers.push(
+        (async () => {
+          while (nextIdx < offsets.length) {
+            const idx = nextIdx++;
+            pages[idx] = await episodes(variantID, offsets[idx], EPISODE_BATCH_LIMIT);
+          }
+        })(),
+      );
+    }
+    await Promise.all(workers);
+    for (const pg of pages) {
+      if (pg && pg.episodes) {
+        appendUnique(pg.episodes);
+      }
+      if (all.length >= MAX_ALL_EPISODES) break;
+    }
+    return all;
+  }
+
+  while (all.length < MAX_ALL_EPISODES) {
+    const page = await episodes(variantID, offset, EPISODE_BATCH_LIMIT);
+    if (!page.episodes || page.episodes.length === 0) {
+      break;
+    }
+    const added = appendUnique(page.episodes);
     offset += page.episodes.length;
     if (!page.has_more || added === 0 || (page.total_count > 0 && offset >= page.total_count)) {
       break;
@@ -1005,6 +1069,512 @@ function isHTTPStreamURL(raw: string): boolean {
   }
 }
 
+function hostSupportsExtendedHEVCProbe(): boolean {
+  return Boolean(host.config().hevcAudioProbe);
+}
+
+function isFourKLine(line: LineOption): boolean {
+  if ((line.quality ?? "").toUpperCase() === "4K") {
+    return true;
+  }
+  const prov = line.provider_id.trim().toLowerCase();
+  return prov === "bytevod-lv5" || prov === "bytevod-cloudflare-4k" || line.label.toUpperCase().includes("4K");
+}
+
+function effectiveLineSortWeight(line: LineOption): number {
+  const base = line.preference_weight ?? 0;
+  if (!line.resolve_required && DEMOTED_AD_SPLICE_PROVIDERS.has(line.provider_id.trim().toLowerCase())) {
+    return Math.min(base, 1) - 500;
+  }
+  return base;
+}
+
+function findTSSyncOffset(data: Uint8Array, maxPeek: number): number {
+  if (data.length < TS_PACKET_SIZE) {
+    return -1;
+  }
+  if (data.length < 3 * TS_PACKET_SIZE) {
+    for (let i = 0; i <= data.length - TS_PACKET_SIZE; i++) {
+      if (
+        data[i] === 0x47 &&
+        (i + TS_PACKET_SIZE >= data.length || data[i + TS_PACKET_SIZE] === 0x47)
+      ) {
+        return i;
+      }
+    }
+    return -1;
+  }
+  const limit = Math.min(data.length - 2 * TS_PACKET_SIZE - 1, maxPeek);
+  for (let i = 0; i <= limit; i++) {
+    if (
+      data[i] === 0x47 &&
+      data[i + TS_PACKET_SIZE] === 0x47 &&
+      data[i + 2 * TS_PACKET_SIZE] === 0x47
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function concatUint8Chunks(chunks: Uint8Array[], maxBytes?: number): Uint8Array {
+  if (chunks.length === 0) {
+    return new Uint8Array(0);
+  }
+  if (chunks.length === 1) {
+    const single = chunks[0];
+    return maxBytes !== undefined && single.length > maxBytes ? single.subarray(0, maxBytes) : single;
+  }
+  let total = 0;
+  for (const c of chunks) {
+    total += c.length;
+  }
+  if (maxBytes !== undefined && total > maxBytes) {
+    total = maxBytes;
+  }
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const c of chunks) {
+    if (pos >= total) break;
+    const take = Math.min(c.length, total - pos);
+    out.set(take === c.length ? c : c.subarray(0, take), pos);
+    pos += take;
+  }
+  return out;
+}
+
+function mp3FrameLengthAt(b: Uint8Array, off: number): number {
+  if (off + 4 > b.length || b[off] !== 0xff || (b[off + 1] & 0xe0) !== 0xe0) {
+    return 0;
+  }
+  const ver = (b[off + 1] >> 3) & 0x03;
+  const layer = (b[off + 1] >> 1) & 0x03;
+  const brIdx = (b[off + 2] >> 4) & 0x0f;
+  const srIdx = (b[off + 2] >> 2) & 0x03;
+  const pad = (b[off + 2] >> 1) & 0x01;
+  if (ver === 1 || layer === 0 || brIdx === 0 || brIdx === 15 || srIdx === 3) {
+    return 0;
+  }
+  const sr =
+    ver === 3 ? MP3_RATES_V1[srIdx] : ver === 2 ? MP3_RATES_V2[srIdx] : MP3_RATES_V25[srIdx];
+  if (!sr) return 0;
+  let kbps = 0;
+  let frameLen = 0;
+  if (layer === 3) {
+    kbps = ver === 3 ? MP3_BITRATE_L1_V1[brIdx] : MP3_BITRATE_L1_V2[brIdx];
+    frameLen = (Math.trunc((12 * kbps * 1000) / sr) + pad) * 4;
+  } else if (layer === 2) {
+    kbps = ver === 3 ? MP3_BITRATE_L2_V1[brIdx] : MP3_BITRATE_L3_V2[brIdx];
+    frameLen = Math.trunc((144 * kbps * 1000) / sr) + pad;
+  } else {
+    kbps = ver === 3 ? MP3_BITRATE_L3_V1[brIdx] : MP3_BITRATE_L3_V2[brIdx];
+    const mult = ver === 3 ? 144 : 72;
+    frameLen = Math.trunc((mult * kbps * 1000) / sr) + pad;
+  }
+  return kbps > 0 && frameLen >= 4 ? frameLen : 0;
+}
+
+function tsHeadDropsHEVCAudioOnLegacyHost(data: Uint8Array): boolean {
+  const start = findTSSyncOffset(data, EXTENDED_TS_SYNC_PEEK);
+  if (start < 0) {
+    return false;
+  }
+
+  let pmtPID = 0;
+  let havePMT = false;
+  let hasHEVC = false;
+  let videoPID = 0;
+  let audioPID = 0;
+  let audioType = 0;
+  let hasSPS = false;
+  let hasPPS = false;
+  let hasAudioCfg = false;
+  const vChunks: Uint8Array[] = [];
+  const aChunks: Uint8Array[] = [];
+
+  const popPESPayload = (chunks: Uint8Array[]): Uint8Array | null => {
+    if (chunks.length === 0) return null;
+    const pes = concatUint8Chunks(chunks);
+    chunks.length = 0;
+    if (pes.length < 9 || pes[0] !== 0x00 || pes[1] !== 0x00 || pes[2] !== 0x01) {
+      return null;
+    }
+    const payOff = 9 + pes[8];
+    if (payOff >= pes.length) {
+      return null;
+    }
+    return pes.subarray(payOff);
+  };
+
+  const flushVideoPES = (): void => {
+    const payload = popPESPayload(vChunks);
+    if (!payload) return;
+    for (let i = 0; i + 5 <= payload.length; i++) {
+      if (payload[i] === 0x00 && payload[i + 1] === 0x00 && payload[i + 2] === 0x01) {
+        const nalType = (payload[i + 3] >> 1) & 0x3f;
+        if (nalType === 33) hasSPS = true;
+        else if (nalType === 34) hasPPS = true;
+        i += 2;
+      }
+    }
+  };
+
+  const flushAudioPES = (): void => {
+    const payload = popPESPayload(aChunks);
+    if (!payload || hasAudioCfg) return;
+    if (audioType === 0x03 || audioType === 0x04) {
+      for (let off = 0; off + 4 <= payload.length; ) {
+        const frameLen = mp3FrameLengthAt(payload, off);
+        if (frameLen <= 0) {
+          off++;
+          continue;
+        }
+        if (off + frameLen <= payload.length) {
+          hasAudioCfg = true;
+        }
+        break;
+      }
+      return;
+    }
+    for (let off = 0; off + 7 <= payload.length; ) {
+      if (payload[off] !== 0xff || (payload[off + 1] & 0xf0) !== 0xf0) {
+        off++;
+        continue;
+      }
+      const hdrLen = (payload[off + 1] & 0x01) !== 0 ? 7 : 9;
+      const freqIdx = (payload[off + 2] >> 2) & 0x0f;
+      const frameLen =
+        ((payload[off + 3] & 0x03) << 11) |
+        (payload[off + 4] << 3) |
+        ((payload[off + 5] >> 5) & 0x07);
+      if (freqIdx >= 13 || frameLen < hdrLen) {
+        break;
+      }
+      hasAudioCfg = true;
+      break;
+    }
+  };
+
+  for (let off = start; off + TS_PACKET_SIZE <= data.length; off += TS_PACKET_SIZE) {
+    if (data[off] !== 0x47) {
+      const next = findTSSyncOffset(data.subarray(off + 1), EXTENDED_TS_SYNC_PEEK);
+      if (next < 0) break;
+      off += next - (TS_PACKET_SIZE - 1);
+      continue;
+    }
+    const pusi = (data[off + 1] & 0x40) !== 0;
+    const pid = ((data[off + 1] & 0x1f) << 8) | data[off + 2];
+    const afc = (data[off + 3] >> 4) & 0x03;
+    if (afc === 0 || afc === 2) continue;
+    let payOff = 4;
+    if (afc === 3) {
+      payOff = 5 + data[off + 4];
+      if (payOff >= TS_PACKET_SIZE) continue;
+    }
+    const payload = data.subarray(off + payOff, off + TS_PACKET_SIZE);
+
+    if (pid === 0) {
+      let sec = payload;
+      if (pusi) {
+        if (sec.length < 1 || 1 + sec[0] >= sec.length) continue;
+        sec = sec.subarray(1 + sec[0]);
+      }
+      if (sec.length >= 12 && sec[0] === 0x00) {
+        const secLen = ((sec[1] & 0x0f) << 8) | sec[2];
+        const end = Math.min(sec.length, 3 + secLen - 4);
+        for (let p = 8; p + 4 <= end; p += 4) {
+          const progNum = (sec[p] << 8) | sec[p + 1];
+          if (progNum !== 0) {
+            pmtPID = ((sec[p + 2] & 0x1f) << 8) | sec[p + 3];
+            break;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (pmtPID !== 0 && pid === pmtPID && !havePMT) {
+      let sec = payload;
+      if (pusi) {
+        if (sec.length < 1 || 1 + sec[0] >= sec.length) continue;
+        sec = sec.subarray(1 + sec[0]);
+      }
+      if (sec.length >= 12 && sec[0] === 0x02) {
+        const secLen = ((sec[1] & 0x0f) << 8) | sec[2];
+        const progInfoLen = ((sec[10] & 0x0f) << 8) | sec[11];
+        const end = Math.min(sec.length, 3 + secLen - 4);
+        let vPID = 0;
+        let aPID = 0;
+        let aTyp = 0;
+        let hevc = false;
+        for (let p = 12 + progInfoLen; p + 5 <= end; ) {
+          const st = sec[p];
+          const elemPID = ((sec[p + 1] & 0x1f) << 8) | sec[p + 2];
+          const esInfoLen = ((sec[p + 3] & 0x0f) << 8) | sec[p + 4];
+          p += 5 + esInfoLen;
+          if (st === 0x1b) {
+            if (vPID === 0) vPID = elemPID;
+          } else if (st === 0x24) {
+            if (!hevc) {
+              vPID = elemPID;
+              hevc = true;
+            }
+          } else if (st === 0x0f || st === 0x03 || st === 0x04) {
+            if (aPID === 0) {
+              aPID = elemPID;
+              aTyp = st;
+            }
+          }
+        }
+        if (vPID !== 0 || aPID !== 0) {
+          havePMT = true;
+          hasHEVC = hevc;
+          videoPID = vPID;
+          audioPID = aPID;
+          audioType = aTyp;
+          if (!hasHEVC) {
+            return false;
+          }
+          if (start > LEGACY_TS_SYNC_PEEK) {
+            return true;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (!havePMT || !hasHEVC) continue;
+
+    if (pid === videoPID) {
+      if (pusi) {
+        flushVideoPES();
+        vChunks.push(payload);
+      } else if (vChunks.length > 0) {
+        vChunks.push(payload);
+      }
+    } else if (audioPID !== 0 && pid === audioPID) {
+      if (pusi) {
+        flushAudioPES();
+        aChunks.push(payload);
+      } else if (aChunks.length > 0) {
+        aChunks.push(payload);
+      }
+    }
+
+    if (hasSPS && hasPPS && (audioPID === 0 || hasAudioCfg)) {
+      return false;
+    }
+  }
+
+  flushVideoPES();
+  flushAudioPES();
+  if (!havePMT || !hasHEVC) {
+    return false;
+  }
+  if (!hasSPS || !hasPPS) {
+    return true;
+  }
+  return audioPID !== 0 && !hasAudioCfg;
+}
+
+async function fetchTextWithTimeout(
+  rawURL: string,
+  timeoutMs: number,
+): Promise<{ text: string; finalURL: string } | null> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const resp = await fetch(rawURL, {
+      method: "GET",
+      headers: { "User-Agent": DEFAULT_USER_AGENT },
+      signal: ac.signal,
+    });
+    if (!resp.ok) {
+      try {
+        await resp.body?.cancel();
+      } catch {}
+      return null;
+    }
+    const text = await resp.text();
+    return { text, finalURL: resp.url || rawURL };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function firstPotentialHEVCVariantURL(masterText: string, baseURL: string): string {
+  let pending = false;
+  let pureAVC = false;
+  for (const rawLine of masterText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith("#EXT-X-STREAM-INF:")) {
+      pending = true;
+      pureAVC = false;
+      const m = /(?:^|,)CODECS="([^"]+)"/.exec(line.slice("#EXT-X-STREAM-INF:".length));
+      if (m && m[1]) {
+        const codecs = m[1];
+        pureAVC =
+          (codecs.startsWith("avc1.") || codecs.includes(",avc1.")) &&
+          !codecs.includes("hvc1") &&
+          !codecs.includes("hev1");
+      }
+    } else if (pending && line !== "" && !line.startsWith("#")) {
+      pending = false;
+      if (!pureAVC) {
+        try {
+          return new URL(line, baseURL).toString();
+        } catch {}
+      }
+    }
+  }
+  return "";
+}
+
+function firstMediaSegmentFromM3U8(
+  mediaText: string,
+  baseURL: string,
+): { segURL: string; brStart: number; brEnd: number; hasBR: boolean; encrypted: boolean } {
+  let pendingBR = "";
+  let encrypted = false;
+  for (const rawLine of mediaText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith("#EXT-X-KEY:")) {
+      const m = /(?:^|,)METHOD=([^,\s]+)/.exec(line.slice("#EXT-X-KEY:".length));
+      if (m && m[1] && m[1].replace(/^"+|"+$/g, "").toUpperCase() !== "NONE") {
+        encrypted = true;
+      }
+      continue;
+    }
+    if (line.startsWith("#EXT-X-BYTERANGE:")) {
+      pendingBR = line.slice("#EXT-X-BYTERANGE:".length).trim().replace(/^"+|"+$/g, "");
+      continue;
+    }
+    if (line.startsWith("#")) {
+      continue;
+    }
+    let segURL = "";
+    try {
+      segURL = new URL(line, baseURL).toString();
+    } catch {
+      return { segURL: "", brStart: 0, brEnd: 0, hasBR: false, encrypted };
+    }
+    if (pendingBR) {
+      const at = pendingBR.indexOf("@");
+      const lenStr = at >= 0 ? pendingBR.slice(0, at) : pendingBR;
+      const startStr = at >= 0 ? pendingBR.slice(at + 1) : "0";
+      const byteLen = Number.parseInt(lenStr, 10);
+      const byteStart = Number.parseInt(startStr, 10);
+      if (Number.isFinite(byteLen) && byteLen > 0 && Number.isFinite(byteStart) && byteStart >= 0) {
+        return {
+          segURL,
+          brStart: byteStart,
+          brEnd: byteStart + byteLen - 1,
+          hasBR: true,
+          encrypted,
+        };
+      }
+    }
+    return { segURL, brStart: 0, brEnd: 0, hasBR: false, encrypted };
+  }
+  return { segURL: "", brStart: 0, brEnd: 0, hasBR: false, encrypted };
+}
+
+async function fetchSegmentProbeHead(
+  segURL: string,
+  rangeStart: number,
+  rangeEnd: number,
+  maxReadBytes: number,
+  timeoutMs: number,
+): Promise<Uint8Array | null> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const resp = await fetch(segURL, {
+      method: "GET",
+      headers: {
+        "User-Agent": DEFAULT_USER_AGENT,
+        Range: `bytes=${rangeStart}-${rangeEnd}`,
+      },
+      signal: ac.signal,
+    });
+    if (!resp.ok) {
+      try {
+        await resp.body?.cancel();
+      } catch {}
+      return null;
+    }
+    if (!resp.body) {
+      const ab = await resp.arrayBuffer();
+      const view = new Uint8Array(ab);
+      return view.length > maxReadBytes ? view.subarray(0, maxReadBytes) : view;
+    }
+    const reader = resp.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (total < maxReadBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    }
+    if (total >= maxReadBytes) {
+      try {
+        await reader.cancel();
+      } catch {}
+    }
+    return concatUint8Chunks(chunks, maxReadBytes);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function legacyHostDropsHEVCAudio(m3u8URL: string): Promise<boolean> {
+  const first = await fetchTextWithTimeout(m3u8URL, LEGACY_TS_PROBE_TIMEOUT_MS);
+  if (!first) return false;
+  let mediaText = first.text;
+  let mediaURL = first.finalURL;
+  if (mediaText.includes("#EXT-X-STREAM-INF:")) {
+    const variantURL = firstPotentialHEVCVariantURL(mediaText, mediaURL);
+    if (!variantURL) return false;
+    const second = await fetchTextWithTimeout(variantURL, LEGACY_TS_PROBE_TIMEOUT_MS);
+    if (!second) return false;
+    mediaText = second.text;
+    mediaURL = second.finalURL;
+  }
+  if (!mediaText.includes("#EXTINF:") || mediaText.includes("#EXT-X-MAP:")) {
+    return false;
+  }
+  const seg = firstMediaSegmentFromM3U8(mediaText, mediaURL);
+  if (!seg.segURL || seg.encrypted) {
+    return false;
+  }
+  const rangeStart = seg.hasBR ? seg.brStart : 0;
+  const rangeEnd = seg.hasBR
+    ? Math.min(seg.brEnd, seg.brStart + LEGACY_TS_PROBE_MAX_BYTES - 1)
+    : LEGACY_TS_PROBE_MAX_BYTES - 1;
+  const maxRead = seg.hasBR
+    ? Math.min(LEGACY_TS_PROBE_MAX_BYTES * 2, seg.brEnd - seg.brStart + 1)
+    : LEGACY_TS_PROBE_MAX_BYTES * 2;
+  const head = await fetchSegmentProbeHead(
+    seg.segURL,
+    rangeStart,
+    rangeEnd,
+    maxRead,
+    LEGACY_TS_PROBE_TIMEOUT_MS,
+  );
+  if (!head || head.length < TS_PACKET_SIZE) {
+    return false;
+  }
+  return tsHeadDropsHEVCAudioOnLegacyHost(head);
+}
+
 export async function resolveEpisode(episodeToken: string): Promise<EpisodeResolve> {
   const tok = trimStr(episodeToken);
   if (!tok) {
@@ -1027,7 +1597,7 @@ export async function resolveEpisode(episodeToken: string): Promise<EpisodeResol
       lines.push(lo);
     }
   }
-  lines.sort((a, b) => (b.preference_weight ?? 0) - (a.preference_weight ?? 0));
+  lines.sort((a, b) => effectiveLineSortWeight(b) - effectiveLineSortWeight(a));
 
   const ce = raw?.current_episode || {};
   return {
@@ -1041,7 +1611,33 @@ export async function resolveEpisode(episodeToken: string): Promise<EpisodeResol
   };
 }
 
-export async function resolveLine(ticket: string): Promise<LineOption> {
+function isSessionRequiredResponse(status: number, rawText: string): boolean {
+  if (status !== 401) return false;
+  return (
+    rawText.includes("playback_user_session_required") ||
+    rawText.includes("login_required") ||
+    rawText.includes("User session is required") ||
+    rawText.includes("登录后播放")
+  );
+}
+
+function isGlobalOfficialBlockError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return (
+    msg.includes("HTTP 401") ||
+    msg.includes("HTTP 402") ||
+    msg.includes("HTTP 429") ||
+    msg.includes("token_quota_exceeded") ||
+    msg.includes("playback_token_insufficient") ||
+    msg.includes("insufficient_quota") ||
+    msg.includes("playback_user_session_required") ||
+    msg.includes("今日可用额度已用完") ||
+    msg.includes("词元不足") ||
+    msg.includes("登录后播放")
+  );
+}
+
+async function resolveLineRaw(ticket: string): Promise<LineOption> {
   let clean = trimStr(ticket);
   if (clean.startsWith("resolve://")) {
     clean = clean.slice("resolve://".length).trim();
@@ -1049,9 +1645,21 @@ export async function resolveLine(ticket: string): Promise<LineOption> {
   if (!clean) {
     throw new Error("dongpian: empty resolve ticket");
   }
-  const raw = await doSignedJSON<any>("POST", "/v1/playback/resolve-line?view=compact", {
-    ticket: clean,
-  });
+  const bodyText = JSON.stringify({ ticket: clean });
+  let res = await doSignedRequestText("POST", "/v1/playback/resolve-line?view=compact", bodyText);
+  if (isSessionRequiredResponse(res.status, res.rawText) && !hasActiveSessionCookie()) {
+    try {
+      await ensureSessionCookie();
+      if (hasActiveSessionCookie()) {
+        res = await doSignedRequestText("POST", "/v1/playback/resolve-line?view=compact", bodyText);
+      }
+    } catch {}
+  }
+  if (res.status < 200 || res.status >= 300) {
+    throw parseAPIError(res.status, res.rawText);
+  }
+  const trimmed = res.rawText.trim();
+  const raw = trimmed ? JSON.parse(trimmed) : {};
   const lo = wireToLineOption(raw?.line ? raw.line : raw);
   if (!isHTTPStreamURL(lo.url)) {
     throw new Error("dongpian: resolved line missing stream URL");
@@ -1061,6 +1669,44 @@ export async function resolveLine(ticket: string): Promise<LineOption> {
   }
   lo.resolve_required = false;
   return lo;
+}
+
+export async function resolveLine(ticket: string): Promise<LineOption> {
+  const lo = await resolveLineRaw(ticket);
+  if (
+    !hostSupportsExtendedHEVCProbe() &&
+    lo.url_kind === "m3u8" &&
+    (await legacyHostDropsHEVCAudio(lo.url))
+  ) {
+    throw new Error("dongpian: 当前客户端版本暂不支持该 4K 切片音轨，已切换备用线路");
+  }
+  return lo;
+}
+
+function isProviderRecentlyDead(providerID: string): boolean {
+  const prov = trimStr(providerID).toLowerCase();
+  if (!prov) return false;
+  const raw = trimStr(host.kvGet("dead_prov:" + prov));
+  if (!raw) return false;
+  const ts = Number.parseInt(raw, 10);
+  if (!Number.isFinite(ts)) return false;
+  if (host.nowMillis() - ts > DEAD_PROVIDER_TTL_MS) {
+    host.kvSet("dead_prov:" + prov, null);
+    return false;
+  }
+  return true;
+}
+
+function markProviderDead(providerID: string): void {
+  const prov = trimStr(providerID).toLowerCase();
+  if (!prov) return;
+  host.kvSet("dead_prov:" + prov, String(Math.trunc(host.nowMillis())));
+}
+
+function clearProviderDead(providerID: string): void {
+  const prov = trimStr(providerID).toLowerCase();
+  if (!prov) return;
+  host.kvSet("dead_prov:" + prov, null);
 }
 
 export async function resolvePlayable(
@@ -1075,7 +1721,8 @@ export async function resolvePlayable(
   const prefLower = pref.toLowerCase();
   const exactPreferred: LineOption[] = [];
   const providerPreferred: LineOption[] = [];
-  const official: LineOption[] = [];
+  const officialHealthy: LineOption[] = [];
+  const officialDemoted: LineOption[] = [];
   const direct: LineOption[] = [];
 
   for (const line of ep.lines) {
@@ -1091,31 +1738,72 @@ export async function resolvePlayable(
       continue;
     }
     if (line.resolve_required) {
-      official.push(line);
+      if (isProviderRecentlyDead(line.provider_id)) {
+        officialDemoted.push(line);
+      } else {
+        officialHealthy.push(line);
+      }
     } else {
       direct.push(line);
     }
   }
 
+  const legacyHost = !hostSupportsExtendedHEVCProbe();
+  let orderedHealthyOfficial = officialHealthy;
+  if (legacyHost && !prefLower) {
+    const non4K: LineOption[] = [];
+    const fourK: LineOption[] = [];
+    for (const line of officialHealthy) {
+      if (isFourKLine(line)) {
+        fourK.push(line);
+      } else {
+        non4K.push(line);
+      }
+    }
+    orderedHealthyOfficial = [...non4K, ...fourK];
+  }
+
+  const official = [...orderedHealthyOfficial, ...officialDemoted];
   const preferred = [...exactPreferred, ...providerPreferred];
+  const preferredSet = new Set<LineOption>(preferred);
   const candidates =
     prefLower === "direct"
       ? [...preferred, ...direct, ...official]
       : [...preferred, ...official, ...direct];
 
   let lastErr: unknown = null;
+  let legacySilentFallback: ResolvedStream | null = null;
+  let skipRemainingOfficial = false;
+  let officialFailures = 0;
   for (const cand of candidates) {
+    const needsTicketResolve = Boolean(cand.resolve_required || cand.url.startsWith("resolve://"));
+    if (needsTicketResolve && skipRemainingOfficial) {
+      continue;
+    }
     let resolved = cand;
-    if (cand.resolve_required || cand.url.startsWith("resolve://")) {
+    if (needsTicketResolve) {
       try {
-        const line = await resolveLine(cand.url);
+        const line = await resolveLineRaw(cand.url);
+        clearProviderDead(cand.provider_id);
         resolved = {
           ...line,
           provider_id: line.provider_id || cand.provider_id,
           label: line.label || cand.label,
+          quality: line.quality || cand.quality,
         };
       } catch (err) {
         lastErr = err;
+        officialFailures++;
+        const msg = err instanceof Error ? err.message : String(err ?? "");
+        if (msg.includes("HTTP 404") || msg.includes("播放资源暂时不可用")) {
+          markProviderDead(cand.provider_id);
+        }
+        if (
+          isGlobalOfficialBlockError(err) ||
+          (!preferredSet.has(cand) && officialFailures >= MAX_OFFICIAL_RESOLVE_FAILURES)
+        ) {
+          skipRemainingOfficial = true;
+        }
         continue;
       }
     }
@@ -1127,7 +1815,7 @@ export async function resolvePlayable(
     if (kind !== "mp4" && kind !== "m3u8") {
       kind = resolved.url.toLowerCase().includes(".m3u8") ? "m3u8" : "mp4";
     }
-    return {
+    const outStream: ResolvedStream = {
       stream_url: resolved.url,
       url_kind: kind,
       provider_id: resolved.provider_id,
@@ -1139,6 +1827,21 @@ export async function resolvePlayable(
       next_episode_token: ep.next_episode_token,
       lines: ep.lines,
     };
+    if (
+      legacyHost &&
+      kind === "m3u8" &&
+      (needsTicketResolve || isFourKLine(resolved)) &&
+      (await legacyHostDropsHEVCAudio(resolved.url))
+    ) {
+      if (!legacySilentFallback) {
+        legacySilentFallback = outStream;
+      }
+      continue;
+    }
+    return outStream;
+  }
+  if (legacySilentFallback) {
+    return legacySilentFallback;
   }
   if (lastErr instanceof Error) {
     throw lastErr;
@@ -1175,16 +1878,37 @@ function parseDanmakuColor(v: unknown): number {
   return DEFAULT_DANMAKU_COLOR;
 }
 
-function parseSingleDanmaku(raw: any): DanmakuItem | null {
+function isPayloadTimebaseMillis(data: any, fallbackMillis: boolean): boolean {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return fallbackMillis;
+  }
+  const tb = trimStr(data.timebase).toLowerCase();
+  if (tb === "milliseconds" || tb === "ms") return true;
+  if (tb === "seconds" || tb === "sec" || tb === "s") return false;
+  const sv = trimStr(data.schema_version).toLowerCase();
+  if (sv.startsWith("danmuku.") || sv.startsWith("danmaku.")) return true;
+  if (
+    typeof data.from_ms === "number" ||
+    typeof data.to_ms === "number" ||
+    typeof data.segment_duration_ms === "number"
+  ) {
+    return true;
+  }
+  return fallbackMillis;
+}
+
+function parseSingleDanmaku(raw: any, timebaseMs = false): DanmakuItem | null {
   if (Array.isArray(raw)) {
     if (raw.length < 5) return null;
     const text = trimStr(raw[4]);
     if (!text) return null;
-    const timeSec = parseFlexibleFloat(raw[0]);
+    const rawTime = parseFlexibleFloat(raw[0]);
+    const isMillis =
+      timebaseMs || (raw.length >= 6 && typeof raw[5] === "string" && raw[5].startsWith("dmc_"));
     const mode = normalizeDanmakuMode(parseFlexibleInt(raw[1]));
     const color = parseDanmakuColor(raw[2]);
     return {
-      time_ms: Math.max(0, timeSec * 1000),
+      time_ms: Math.max(0, isMillis ? rawTime : rawTime * 1000),
       text,
       color,
       mode,
@@ -1201,8 +1925,8 @@ function parseSingleDanmaku(raw: any): DanmakuItem | null {
   if (typeof raw.p === "string" && raw.p.trim() !== "") {
     const parts = raw.p.split(",");
     if (parts.length >= 1) {
-      const sec = Number.parseFloat(parts[0].trim());
-      if (Number.isFinite(sec)) timeMs = sec * 1000;
+      const pt = Number.parseFloat(parts[0].trim());
+      if (Number.isFinite(pt)) timeMs = timebaseMs ? pt : pt * 1000;
     }
     if (parts.length >= 2) {
       const pm = Number.parseInt(parts[1].trim(), 10);
@@ -1219,7 +1943,7 @@ function parseSingleDanmaku(raw: any): DanmakuItem | null {
   } else if (typeof raw.time_ms === "number" && Number.isFinite(raw.time_ms)) {
     timeMs = raw.time_ms;
   } else if (typeof raw.time === "number" && Number.isFinite(raw.time)) {
-    timeMs = raw.time * 1000;
+    timeMs = timebaseMs ? raw.time : raw.time * 1000;
   }
 
   if (typeof raw.mode === "number") {
@@ -1242,11 +1966,11 @@ function parseSingleDanmaku(raw: any): DanmakuItem | null {
   };
 }
 
-function parseDanmakuList(list: unknown): DanmakuItem[] {
+function parseDanmakuList(list: unknown, timebaseMs = false): DanmakuItem[] {
   if (!Array.isArray(list)) return [];
   const out: DanmakuItem[] = [];
   for (const elem of list) {
-    const item = parseSingleDanmaku(elem);
+    const item = parseSingleDanmaku(elem, timebaseMs);
     if (item) out.push(item);
   }
   return out;
@@ -1258,17 +1982,22 @@ function appendDanmakuItems(dst: DanmakuItem[], src: DanmakuItem[]): void {
   }
 }
 
-function parseDanmakuPayload(data: any, baseURL: string): { items: DanmakuItem[]; windowURLs: string[] } {
+function parseDanmakuPayload(
+  data: any,
+  baseURL: string,
+  fallbackMillis = false,
+): { items: DanmakuItem[]; windowURLs: string[]; timebaseMs: boolean } {
+  const timebaseMs = isPayloadTimebaseMillis(data, fallbackMillis);
   if (Array.isArray(data)) {
-    return { items: parseDanmakuList(data), windowURLs: [] };
+    return { items: parseDanmakuList(data, timebaseMs), windowURLs: [], timebaseMs };
   }
   if (!data || typeof data !== "object") {
-    return { items: [], windowURLs: [] };
+    return { items: [], windowURLs: [], timebaseMs };
   }
   const items: DanmakuItem[] = [];
   for (const key of ["items", "danmaku", "danmuku", "comments", "data"]) {
     if (Array.isArray(data[key]) && data[key].length > 0) {
-      appendDanmakuItems(items, parseDanmakuList(data[key]));
+      appendDanmakuItems(items, parseDanmakuList(data[key], timebaseMs));
     }
   }
   const windowURLs: string[] = [];
@@ -1277,7 +2006,8 @@ function parseDanmakuPayload(data: any, baseURL: string): { items: DanmakuItem[]
     if (!Array.isArray(ws)) continue;
     for (const w of ws) {
       if (Array.isArray(w?.items) && w.items.length > 0) {
-        appendDanmakuItems(items, parseDanmakuList(w.items));
+        const wMillis = isPayloadTimebaseMillis(w, timebaseMs);
+        appendDanmakuItems(items, parseDanmakuList(w.items, wMillis));
       } else if (trimStr(w?.url)) {
         const rawU = trimStr(w.url);
         try {
@@ -1288,7 +2018,7 @@ function parseDanmakuPayload(data: any, baseURL: string): { items: DanmakuItem[]
       }
     }
   }
-  return { items, windowURLs };
+  return { items, windowURLs, timebaseMs };
 }
 
 async function fetchDanmakuJSON(rawURL: string): Promise<{ data: any; resolvedURL: string }> {
@@ -1319,7 +2049,7 @@ async function fetchDanmakuJSON(rawURL: string): Promise<{ data: any; resolvedUR
 
 export async function danmaku(
   episodeID: string,
-  emitBatch?: (batch: DanmakuItem[]) => void,
+  emitBatch?: (batch: DanmakuItem[]) => boolean | void,
 ): Promise<DanmakuItem[]> {
   const epID = trimStr(episodeID);
   if (!epID) {
@@ -1339,56 +2069,80 @@ export async function danmaku(
 
   if (items.length === 0 && parsed.windowURLs.length > 0) {
     const windowURLs = parsed.windowURLs.slice(0, MAX_DANMAKU_WINDOWS);
+    const manifestMillis = parsed.timebaseMs;
+
+    if (emitBatch) {
+      const legacyReturn: DanmakuItem[] = [];
+      let hostAccumulates = false;
+      const pushBatch = (batch: DanmakuItem[]): void => {
+        if (batch.length === 0) return;
+        if (emitBatch(batch) === true) {
+          hostAccumulates = true;
+          legacyReturn.length = 0;
+          return;
+        }
+        if (!hostAccumulates && legacyReturn.length < LEGACY_HOST_DANMAKU_CAP) {
+          const room = LEGACY_HOST_DANMAKU_CAP - legacyReturn.length;
+          for (let i = 0; i < batch.length && i < room; i++) {
+            legacyReturn.push(batch[i]);
+          }
+        }
+      };
+
+      try {
+        const w0 = await fetchDanmakuJSON(windowURLs[0]);
+        const p0 = parseDanmakuPayload(w0.data, w0.resolvedURL, manifestMillis);
+        pushBatch(p0.items);
+      } catch {}
+      if (windowURLs.length > 1) {
+        let nextIdx = 1;
+        const workerCount = Math.min(DANMAKU_FETCH_CONCURRENCY, windowURLs.length - 1);
+        const workers: Array<Promise<void>> = [];
+        for (let w = 0; w < workerCount; w++) {
+          workers.push(
+            (async () => {
+              while (nextIdx < windowURLs.length) {
+                const idx = nextIdx++;
+                try {
+                  const wRes = await fetchDanmakuJSON(windowURLs[idx]);
+                  const wParsed = parseDanmakuPayload(wRes.data, wRes.resolvedURL, manifestMillis);
+                  pushBatch(wParsed.items);
+                } catch {}
+              }
+            })(),
+          );
+        }
+        await Promise.all(workers);
+      }
+      if (hostAccumulates || legacyReturn.length === 0) {
+        return [];
+      }
+      legacyReturn.sort((a, b) => a.time_ms - b.time_ms);
+      return legacyReturn;
+    }
+
     const perWindow: DanmakuItem[][] = new Array(windowURLs.length);
     for (let i = 0; i < windowURLs.length; i++) {
       perWindow[i] = [];
     }
-
-    try {
-      const w0 = await fetchDanmakuJSON(windowURLs[0]);
-      const p0 = parseDanmakuPayload(w0.data, w0.resolvedURL);
-      perWindow[0] = p0.items;
-      if (emitBatch && p0.items.length > 0) {
-        emitBatch(p0.items);
-      }
-    } catch {
-      // skip failed opening window
-    }
-
-    if (windowURLs.length > 1) {
-      let nextIdx = 1;
-      const workerCount = Math.min(DANMAKU_FETCH_CONCURRENCY, windowURLs.length - 1);
-      const workers: Array<Promise<void>> = [];
-      for (let w = 0; w < workerCount; w++) {
-        workers.push(
-          (async () => {
-            while (nextIdx < windowURLs.length) {
-              const idx = nextIdx++;
-              try {
-                const wRes = await fetchDanmakuJSON(windowURLs[idx]);
-                const wParsed = parseDanmakuPayload(wRes.data, wRes.resolvedURL);
-                perWindow[idx] = wParsed.items;
-              } catch {
-                // skip failed window
-              }
-            }
-          })(),
-        );
-      }
-      await Promise.all(workers);
-
-      if (emitBatch) {
-        const rest: DanmakuItem[] = [];
-        for (let i = 1; i < perWindow.length; i++) {
-          if (perWindow[i].length > 0) {
-            appendDanmakuItems(rest, perWindow[i]);
+    let nextIdx = 0;
+    const workerCount = Math.min(DANMAKU_FETCH_CONCURRENCY, windowURLs.length);
+    const workers: Array<Promise<void>> = [];
+    for (let w = 0; w < workerCount; w++) {
+      workers.push(
+        (async () => {
+          while (nextIdx < windowURLs.length) {
+            const idx = nextIdx++;
+            try {
+              const wRes = await fetchDanmakuJSON(windowURLs[idx]);
+              const wParsed = parseDanmakuPayload(wRes.data, wRes.resolvedURL, manifestMillis);
+              perWindow[idx] = wParsed.items;
+            } catch {}
           }
-        }
-        if (rest.length > 0) {
-          emitBatch(rest);
-        }
-      }
+        })(),
+      );
     }
+    await Promise.all(workers);
 
     items = [];
     for (let i = 0; i < perWindow.length; i++) {
@@ -1397,7 +2151,12 @@ export async function danmaku(
       }
     }
   } else if (emitBatch && items.length > 0) {
-    emitBatch(items);
+    if (emitBatch(items) === true) {
+      return [];
+    }
+    if (items.length > LEGACY_HOST_DANMAKU_CAP) {
+      items = items.slice(0, LEGACY_HOST_DANMAKU_CAP);
+    }
   }
   items.sort((a, b) => a.time_ms - b.time_ms);
   return items;

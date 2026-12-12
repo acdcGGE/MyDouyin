@@ -361,7 +361,7 @@ func (a *app) splitWindowView(c *ui.Context) {
 	t.Accent, t.AccentText = pal.accent, white
 	t.Inverse, t.InverseText = onOff(pal.dark, white, ui.Hex("#11141e")), onOff(pal.dark, ui.Hex("#11141e"), white)
 	t.Selection = pal.accent.Alpha(0.35)
-	t.Font = appFont
+	t.Font = a.effectiveUIFont()
 	if a.splitWin != nil && a.split.winBg != pal.bgHex {
 		a.split.winBg = pal.bgHex
 		_ = a.splitWin.SetBackgroundColor(pal.bgHex)
@@ -393,7 +393,7 @@ func (a *app) splitWindowView(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { a.stepZoom(-1); a.redraw() })
 	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0); a.redraw() })
 
-	root := ui.Box(c.Key("split-win-root")).Fill()
+	root := ui.Box(c.Key("split-win-root")).Fill().Font(t.Font)
 	a.dragTrack.watch(root)
 
 	if !textFocused {
@@ -504,7 +504,7 @@ func (a *app) detachedSideHeader(c *ui.Context, sp sidePlay, book bool, sideW fl
 	side := a.split.side
 	wide := sideW >= 680
 	actionBtn := func(key string, icon *ui.SVG, text, tip string, active bool) bool {
-		b := ui.ButtonBase(c.Key(key)).Row().Height(28).PaddingX(onOff(wide, float32(9), 7)).Gap(5).Radius(7).
+		b := ui.ButtonBase(c.Key(key)).Row().Height(30).PaddingX(onOff(wide, float32(10), 8)).Gap(5).Radius(8).
 			AlignItems(ui.Center).Shrink(0).FocusRing(false).Label(tl(text)).Tooltip(tl(tip))
 		switch {
 		case active:
@@ -516,7 +516,7 @@ func (a *app) detachedSideHeader(c *ui.Context, sp sidePlay, book bool, sideW fl
 		b.Children(func() {
 			ui.Icon(c, icon).Size(14, 14).TextColor(ink)
 			if wide {
-				ui.Text(c, tl(text)).FontSize(12).FontWeight(600).TextColor(ink).SingleLine()
+				ui.Text(c, tl(text)).FontSize(12.5).FontWeight(600).TextColor(ink).SingleLine()
 			}
 		})
 		return b.Clicked()
@@ -527,7 +527,7 @@ func (a *app) detachedSideHeader(c *ui.Context, sp sidePlay, book bool, sideW fl
 	if title == "" && side != modeNone {
 		title = a.modeAboutOf(side).sub
 	}
-	ui.Text(c, tl(title)).FontSize(12.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+	ui.Text(c, tl(title)).FontSize(13).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 
 	if side != modeNone {
 		pickActive := !book && a.split.picker.open

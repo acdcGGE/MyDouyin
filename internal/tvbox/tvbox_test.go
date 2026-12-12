@@ -10,15 +10,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"douyin/internal/netproxy"
 )
 
 func newTestClient() *Client { return New(Config{}) }
@@ -738,6 +744,237 @@ func TestProxyBypassLocalAndLAN(t *testing.T) {
 	cfg, err := c.LoadConfig(context.Background(), srv.URL, "")
 	if err != nil || len(cfg.Sites) != 1 {
 		t.Fatalf("local LoadConfig with dead proxy failed: cfg=%+v err=%v", cfg, err)
+	}
+}
+
+func TestProxyDirectBypassesAllProxiesAndProxyEnabledRoutesTraffic(t *testing.T) {
+	var directHits atomic.Int32
+	directSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		switch r.URL.Path {
+		case "/config.json":
+			io.WriteString(w, `{"sites":[{"key":"cn","name":"国内源","type":1,"api":"http://domestic.example/api"}]}`)
+		default:
+			io.WriteString(w, "direct-media")
+		}
+	}))
+	defer directSrv.Close()
+
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		switch r.URL.Path {
+		case "/config.json":
+			io.WriteString(w, `{"sites":[{"key":"px","name":"代理源","type":1,"api":"http://domestic.example/api"}]}`)
+		default:
+			io.WriteString(w, "proxied-media")
+		}
+	}))
+	defer proxySrv.Close()
+
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+	t.Setenv("HTTPS_PROXY", proxySrv.URL)
+	t.Setenv("NO_PROXY", "")
+	if err := netproxy.SetRuntimeSystemProxy(proxySrv.URL); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = netproxy.SetRuntimeSystemProxy("") })
+
+	directURL, err := url.Parse(directSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialDirect := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, directURL.Host)
+	}
+
+	c := New(Config{ProxyURL: proxySrv.URL, ProxyMode: ProxyDirect})
+	c.tr.DialContext = dialDirect
+	c.directTr.DialContext = dialDirect
+
+	// 1) ProxyDirect bypasses explicit ProxyURL, runtime system proxy, and env proxies.
+	for _, raw := range []string{"http://domestic.example/config.json", "https://api.themoviedb.org/3/movie/popular"} {
+		req, _ := http.NewRequest(http.MethodGet, raw, nil)
+		if got, err := c.proxyFor(req); err != nil || got != nil {
+			t.Fatalf("ProxyDirect proxyFor(%s) = (%v, %v), want (nil, nil)", raw, got, err)
+		}
+		if got, err := c.mediaProxyFor(req); err != nil || got != nil {
+			t.Fatalf("ProxyDirect mediaProxyFor(%s) = (%v, %v), want (nil, nil)", raw, got, err)
+		}
+	}
+	if got := c.fallbackProxyURL(); got != nil {
+		t.Fatalf("ProxyDirect fallbackProxyURL() = %v, want nil", got)
+	}
+
+	cfg, err := c.LoadConfig(context.Background(), "http://domestic.example/config.json", "")
+	if err != nil || len(cfg.Sites) != 1 || cfg.Sites[0].Key != "cn" {
+		t.Fatalf("ProxyDirect LoadConfig = (%+v, %v), want direct site cn", cfg, err)
+	}
+	liveReq, _ := http.NewRequest(http.MethodGet, "http://domestic.example/live.ts", nil)
+	resp, err := c.LiveMediaClient().Do(liveReq)
+	if err != nil {
+		t.Fatalf("ProxyDirect LiveMediaClient: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "direct-media" {
+		t.Fatalf("ProxyDirect LiveMediaClient body = %q, want direct-media", body)
+	}
+	if proxyHits.Load() != 0 || directHits.Load() != 2 {
+		t.Fatalf("ProxyDirect hits: direct=%d proxy=%d, want direct=2 proxy=0", directHits.Load(), proxyHits.Load())
+	}
+
+	// 2) Switching to ProxyEnabled routes API and LiveMediaClient through ProxyURL.
+	c.SetProxyMode(ProxyEnabled)
+	c.tr.DialContext = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
+	cfg, err = c.LoadConfig(context.Background(), "http://domestic.example/config.json", "")
+	if err != nil || len(cfg.Sites) != 1 || cfg.Sites[0].Key != "px" {
+		t.Fatalf("ProxyEnabled LoadConfig = (%+v, %v), want proxied site px", cfg, err)
+	}
+	resp, err = c.LiveMediaClient().Do(liveReq.Clone(context.Background()))
+	if err != nil {
+		t.Fatalf("ProxyEnabled LiveMediaClient: %v", err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "proxied-media" {
+		t.Fatalf("ProxyEnabled LiveMediaClient body = %q, want proxied-media", body)
+	}
+	if proxyHits.Load() != 2 {
+		t.Fatalf("ProxyEnabled proxyHits = %d, want 2", proxyHits.Load())
+	}
+
+	// 3) Clearing ProxyURL in ProxyEnabled falls back to runtime system proxy even for non-TMDB hosts.
+	if err := c.SetProxy(""); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = c.LoadConfig(context.Background(), "http://domestic.example/config.json", "")
+	if err != nil || len(cfg.Sites) != 1 || cfg.Sites[0].Key != "px" {
+		t.Fatalf("ProxyEnabled runtime-proxy fallback LoadConfig = (%+v, %v), want proxied site px", cfg, err)
+	}
+	if proxyHits.Load() != 3 {
+		t.Fatalf("ProxyEnabled runtime-proxy fallback proxyHits = %d, want 3", proxyHits.Load())
+	}
+
+	// 4) Switching back to ProxyDirect stops using runtime/env proxies immediately.
+	c.SetProxyMode(ProxyDirect)
+	c.tr.DialContext = dialDirect
+	cfg, err = c.LoadConfig(context.Background(), "http://domestic.example/config.json", "")
+	if err != nil || len(cfg.Sites) != 1 || cfg.Sites[0].Key != "cn" {
+		t.Fatalf("reverted ProxyDirect LoadConfig = (%+v, %v), want direct site cn", cfg, err)
+	}
+	if proxyHits.Load() != 3 || directHits.Load() != 3 {
+		t.Fatalf("reverted ProxyDirect hits: direct=%d proxy=%d, want direct=3 proxy=3", directHits.Load(), proxyHits.Load())
+	}
+}
+
+func TestProxyAutoRoutesOverseasMetadataAndMovyViaSystemProxy(t *testing.T) {
+	resetEveryfilmCache(t)
+	resetMovyCaches(t)
+
+	var directHosts, proxyHosts sync.Map
+	var directHits, proxyHits atomic.Int32
+	directSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		directHosts.Store(r.Host, true)
+		if r.URL.Path == "/config.json" {
+			io.WriteString(w, `{"sites":[{"key":"cn","name":"国内源","type":1,"api":"http://domestic.example/api"}]}`)
+			return
+		}
+		http.Error(w, "blocked direct overseas host", http.StatusBadGateway)
+	}))
+	defer directSrv.Close()
+
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		proxyHosts.Store(r.Host, true)
+		switch {
+		case r.Host == "every.film" && r.URL.Path == "/api/v1/search":
+			io.WriteString(w, `{"results":{"media":[{"id":"ef-dune2","type":"movie","original_title":"Dune: Part Two","display_title":"沙丘2","original_release_date":"2024-02-27"}]}}`)
+		case r.Host == "every.film" && r.URL.Path == "/api/v1/media/ef-dune2":
+			io.WriteString(w, `{"id":"ef-dune2","type":"movie","original_title":"Dune: Part Two","original_release_date":"2024-02-27","mappings":[{"source_platform":"tmdb","external_id":"693134"}]}`)
+		case r.Host == "api.wecollege.net" && r.URL.Path == "/seed":
+			io.WriteString(w, `{"seed":"proxy-seed","ttlMs":30000}`)
+		case r.Host == "api.wecollege.net" && r.URL.Path == "/miami/sources":
+			q := r.URL.Query()
+			io.WriteString(w, mvm1Encrypt([]byte(movyHappyPayload), q.Get("seed"), uint32(atoiSafe(q.Get("tmdbId")))))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer proxySrv.Close()
+
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+	}
+	if err := netproxy.SetRuntimeSystemProxy(proxySrv.URL); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = netproxy.SetRuntimeSystemProxy("") })
+
+	setBase(t, &everyfilmBase, "http://every.film")
+	setBase(t, &movyUpstreamBase, "http://api.wecollege.net")
+
+	directURL, err := url.Parse(directSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(Config{ProxyMode: ProxyAuto})
+	defaultDial := (&net.Dialer{Timeout: 5 * time.Second}).DialContext
+	c.tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "domestic.example:") {
+			return defaultDial(ctx, network, directURL.Host)
+		}
+		return defaultDial(ctx, network, addr)
+	}
+
+	// Overseas metadata, 4K upstream, and online subtitle hosts all route through
+	// the runtime system proxy in ProxyAuto, while domestic CMS stays direct.
+	for _, raw := range []string{
+		"https://api.themoviedb.org/3/configuration",
+		"https://image.tmdb.org/t/p/w500/x.jpg",
+		"https://every.film/api/v1/search",
+		"https://api.wecollege.net/seed",
+		"https://www.movy.sx/",
+		"https://sub.wyzie.io/search",
+		"https://subf2m.co/subtitles/searchbytitle",
+	} {
+		req, _ := http.NewRequest(http.MethodGet, raw, nil)
+		got, err := c.proxyFor(req)
+		if err != nil || got == nil || got.String() != proxySrv.URL {
+			t.Fatalf("ProxyAuto proxyFor(%s) = (%v, %v), want %s", raw, got, err, proxySrv.URL)
+		}
+	}
+	domReq, _ := http.NewRequest(http.MethodGet, "https://cms.domestic.example/api.php/provide/vod/", nil)
+	if got, err := c.proxyFor(domReq); err != nil || got != nil {
+		t.Fatalf("ProxyAuto proxyFor(domestic) = (%v, %v), want (nil, nil)", got, err)
+	}
+
+	ctx := context.Background()
+	cfg, err := c.LoadConfig(ctx, "http://domestic.example/config.json", "")
+	if err != nil || len(cfg.Sites) != 1 || cfg.Sites[0].Key != "cn" {
+		t.Fatalf("domestic LoadConfig = (%+v, %v), want direct site cn", cfg, err)
+	}
+	if directHits.Load() != 1 || proxyHits.Load() != 0 {
+		t.Fatalf("after domestic LoadConfig: direct=%d proxy=%d, want direct=1 proxy=0", directHits.Load(), proxyHits.Load())
+	}
+
+	meta, err := c.LookupEveryfilm(ctx, "沙丘2 [4K]", "2024", false)
+	if err != nil || meta.TMDBID != "693134" {
+		t.Fatalf("LookupEveryfilm via system proxy = (%+v, %v), want TMDBID 693134", meta, err)
+	}
+	res, err := c.FetchMovy4K(ctx, 693134, "", "沙丘2", "2024", false, "miami", 1, 1)
+	if err != nil || len(res.Streams) == 0 || res.Streams[0].Height != 2160 {
+		t.Fatalf("FetchMovy4K via system proxy = (%+v, %v), want 2160p stream", res, err)
+	}
+	for _, h := range []string{"every.film", "api.wecollege.net"} {
+		if _, ok := proxyHosts.Load(h); !ok {
+			t.Fatalf("host %s did not traverse system proxy", h)
+		}
+		if _, ok := directHosts.Load(h); ok {
+			t.Fatalf("host %s unexpectedly hit direct server", h)
+		}
 	}
 }
 

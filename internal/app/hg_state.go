@@ -260,21 +260,27 @@ type hgApp struct {
 	newFilter hgNewFilterState
 
 	// Track (favorites, watch history & reservations)
-	trackTab    int  // 0 = 我的追剧, 1 = 最近观看, 2 = 我的预约
-	trackPicked bool // the user tapped a tab; until then an empty 我的追剧 yields to 最近观看
-	trackFilter int  // the pill of hgWatchPills picked over 我的追剧 and 最近观看
-	resFilter   int  // the pill of hgResPills picked over 我的预约
-	trackList   ui.ListState
-	trackRev    uint64
-	resRev      uint64
-	trackCache  hgTrackCache
+	trackTab           int  // 0 = 我的追剧, 1 = 最近观看, 2 = 我的预约
+	trackPicked        bool // the user tapped a tab; until then an empty 我的追剧 yields to 最近观看
+	trackFilter        int  // the pill of hgWatchPills picked over 我的追剧 and 最近观看
+	trackSourceFilter  int  // the pill of hgFavSourcePills picked over 我的追剧
+	resFilter          int  // the pill of hgResPills picked over 我的预约
+	trackList          ui.ListState
+	trackWaterfallList ui.ListState
+	trackRev           uint64
+	trackExpandedRev   uint64
+	resRev             uint64
+	trackCache         hgTrackCache
+	trackWaterfall     bool            // cached copy of settingsSave.hgTrackWaterfall for showsGrid()
+	trackExpanded      map[string]bool // keyed by "<tab>:<groupKey>", whether multi-season group is expanded
 
 	// Reservations of series to come, and the check whether they are out.
-	res          *hg.ReservationStore
-	resChecking  bool
-	resCheckedAt time.Time
-	resErr       string
-	resList      ui.ListState
+	res              *hg.ReservationStore
+	resChecking      bool
+	resCheckedAt     time.Time
+	resErr           string
+	resList          ui.ListState
+	resWaterfallList ui.ListState
 
 	// Search & suggest (the box's text is the app's one a.query)
 	searchBox    ui.Handle
@@ -310,6 +316,7 @@ func newHGApp(cfg hg.Config) *hgApp {
 		filterSelected: map[string]string{},
 		filterResult:   newHGSeriesList(),
 		newResult:      newHGSeriesList(),
+		trackExpanded:  map[string]bool{},
 		suggestDelay:   hgSuggestDelay,
 		actorIDs:       map[string]string{},
 		detailCache:    map[string]*hgDetailCacheEntry{},
@@ -473,6 +480,8 @@ func (a *app) hgPop() {
 
 func (a *app) hgSelectRoot(r hgRootKind) {
 	h := a.ensureHG()
+	h.trackWaterfall = a.hgTrackWaterfallValue()
+	a.hgCheckAuth()
 	if h.player != nil {
 		a.hgStopPlayer()
 	}
@@ -508,6 +517,7 @@ func (a *app) hgEnsureActiveLoaded() {
 	if a.hg == nil {
 		return
 	}
+	a.hg.trackWaterfall = a.hgTrackWaterfallValue()
 	a.hgCheckAuth()
 	a.hgLoadHotSearch()
 	if top := a.hg.top(); top != nil {
@@ -575,7 +585,12 @@ func (a *app) hgRefreshRoot() {
 		a.hgLoadNewReleases(true)
 	case hgRootTrack:
 		h.trackList = ui.ListState{}
+		h.trackWaterfallList = ui.ListState{}
+		h.resWaterfallList = ui.ListState{}
 		a.hgRefreshCloud()
+		if a.fq != nil && a.fq.authStatus.Authenticated && !a.fq.authStatus.Expired {
+			a.fqSyncCloudShelf(true)
+		}
 	}
 }
 
@@ -1317,6 +1332,7 @@ func (a *app) hgOpenDetail(seed hg.Series) {
 		return
 	}
 	h := a.ensureHG()
+	a.hgCheckAuth()
 	a.hgSeenRelease(seed.ID)
 	title := seed.Title
 	if title == "" {
