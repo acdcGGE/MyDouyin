@@ -7,6 +7,7 @@ import (
 	"math"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -476,7 +477,7 @@ func (a *app) view(c *ui.Context) {
 	defer a.saveSettings()
 
 	liveInputFocused := a.isShortVideo() && a.liveChat != nil && c.Focused(a.liveChat.input)
-	dmInputFocused := a.dms != nil && a.dms.open >= 0 && c.Focused(a.dms.input)
+	dmInputFocused := a.dms != nil && a.dms.open >= 0 && (c.Focused(a.dms.input) || a.dms.emojiOpen)
 	commentInputFocused := a.isShortVideo() && a.sheet != nil && a.sheet.tab == sheetTabComments && (c.Focused(a.sheet.draft.input) || a.sheet.draft.emojiOpen || a.sheet.draft.mention.open)
 	settingsInputFocused := c.Focused(a.settingsSearchBox) || c.Focused(a.settingsKeyBox) || c.Focused(a.hgSignerURLBox) || c.Focused(a.hgSignerTokenBox) || c.Focused(a.dmBlockBox) || c.Focused(a.ext.argsBox) || c.Focused(a.pluginMarketURLBox) || c.Focused(a.uiFontBox)
 	hgSearchFocused := a.mode == modeHongguo && a.hg != nil && c.Focused(a.hg.searchBox)
@@ -5787,12 +5788,21 @@ func (a *app) notePanel(c *ui.Context, n *notes) {
 
 // dmPanel is the inbox beside the page: the chats, each its peer and last
 // message, and a chat's messages once one is clicked, the user's on the
-// right. Opening the inbox or a chat leaves messages unread; chats can send text replies.
+// right. Opening a conversation sends no read receipt.
 func (a *app) dmPanel(c *ui.Context, d *dms) {
-	ui.Column(c.Key("dms")).Width(360).Radius(12).Clip().Background(pal.raised).Children(func() {
+	panel := ui.Column(c.Key("dms")).Width(360).FillHeight().Radius(12).Clip().Background(pal.raised)
+	panel.Children(func() {
 		var open *dy.Chat
 		if d.open >= 0 && d.open < len(d.chats) {
 			open = &d.chats[d.open]
+		}
+		if open != nil && !d.sending && !d.preparing {
+			if panel.FileDragOver() {
+				panel.Border(1.5, pal.accent)
+			}
+			if paths := panel.DroppedFiles(); len(paths) > 0 {
+				a.prepareDMFiles(d, *open, slices.Clone(paths), nil)
+			}
 		}
 		ui.Row(c).Padding(10, 8, 6, 8).Gap(2).AlignItems(ui.Center).Children(func() {
 			title := "私信"
@@ -5856,7 +5866,7 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 			}
 		})
 		if open == nil {
-			ui.Text(c, tl("打开不会标为已读；点进会话可回复文本")).FontSize(11).TextColor(pal.faint).Margin(6, 16, 12, 16)
+			ui.Text(c, tl("查看私信不会标为已读")).FontSize(11).TextColor(pal.faint).Margin(6, 16, 12, 16)
 		} else {
 			a.dmReplyInput(c, d, open)
 		}
@@ -5864,24 +5874,68 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 }
 
 func (a *app) dmReplyInput(c *ui.Context, d *dms, open *dy.Chat) {
-	ui.Column(c.Key("dm-compose")).Padding(8, 14, 12, 14).Gap(6).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			in := ui.TextInputBase(c.Key("dm-input"), &d.draft).Bind(&d.input).Grow(1).Shrink(1).MinWidth(0).
+	wrap := ui.Column(c.Key("dm-compose")).Padding(8, 12, 12, 12).Gap(6)
+	wrap.Children(func() {
+		a.dmPending(c, d, open.ID)
+		var smile, in ui.Element
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			files := iconButton(c.Key("dm-files"), iconFolder, 17, pal.muted, "图片、视频和文件").Disabled(d.sending || d.preparing || open.ID == "")
+			if files.Clicked() {
+				d.emojiOpen = false
+				a.prepareDMFiles(d, *open, nil, nil)
+			}
+			in = ui.TextInputBase(c.Key("dm-input"), &d.draft).Bind(&d.input).Grow(1).Shrink(1).MinWidth(0).
 				Height(32).PaddingX(9).Radius(7).Background(pal.hover).FontSize(13).
-				Placeholder(tl("回复私信…")).Label(tl("私信回复内容")).Disabled(d.sending)
-			button := ui.Button(c.Key("dm-send"), tl(onOff(d.sending, "发送中…", "发送"))).Label(tl("发送私信")).
-				Disabled(d.sending || strings.TrimSpace(d.draft) == "" || open.ShortID == 0)
+				Placeholder(tl("回复私信…")).Label(tl("私信回复内容")).Disabled(d.sending).OnPaste(func(text string) bool {
+				if text != "" || d.sending || d.preparing {
+					return false
+				}
+				data := readClipboardImage()
+				if len(data) == 0 {
+					return false
+				}
+				a.prepareDMFiles(d, *open, nil, data)
+				return true
+			})
+			if d.caret > 0 {
+				in.Focus().SetTextSelection(d.caret-1, d.caret-1)
+				d.caret = 0
+			}
+			smile = iconButton(c.Key("dm-emoji"), iconSmile, 18, onOff(d.emojiOpen, pal.accent, pal.muted), "选择表情").Disabled(d.sending || d.preparing)
+			if smile.Clicked() {
+				d.emojiOpen = !d.emojiOpen
+				if d.emojiOpen {
+					a.ensureEmojis()
+				}
+			}
+			count := len(d.pending[open.ID])
+			caption := "发送"
+			if d.sending {
+				caption = "发送中…"
+			} else if count > 0 && d.sendError != "" {
+				caption = "重试"
+			}
+			button := ui.Button(c.Key("dm-send"), tl(caption)).Label(tl("发送私信")).
+				Disabled(d.sending || d.preparing || count == 0 && strings.TrimSpace(d.draft) == "" || open.ShortID == 0)
 			if in.Changed() {
 				d.sendError = ""
 			}
 			if (in.Submitted() && !in.Composing()) || button.Clicked() {
+				d.emojiOpen = false
 				a.sendDirectMessage(d)
 			}
 		})
+		if d.emojiOpen {
+			a.dmEmojiPicker(c, d, open.ID, wrap, smile, in)
+		}
 		if d.sendError != "" {
 			ui.Text(c, tl(d.sendError)).FontSize(11).TextColor(commentLinkColor)
+		} else if d.preparing {
+			ui.Spinner(c).TextColor(pal.accent)
+		} else if n := len(d.pending[open.ID]); n > 0 {
+			ui.Text(c, tl(fmt.Sprintf("待发送 %d 项", n))).FontSize(11).TextColor(pal.muted)
 		} else {
-			ui.Text(c, tl("打开不会标为已读")).FontSize(11).TextColor(pal.faint)
+			ui.Text(c, tl("点文件夹选文件，也可拖入文件或粘贴截图")).FontSize(11).TextColor(pal.faint)
 		}
 	})
 }
@@ -5987,8 +6041,8 @@ func (a *app) chatText(c *ui.Context, text string, size float32, color ui.Color)
 func (a *app) chatSticker(c *ui.Context, sticker *dy.Sticker, label string, color ui.Color) {
 	const edge = 120
 	for _, url := range sticker.URLs {
-		bmp := a.img.getSized(url, commentPicEdge)
-		if a.img.failedAt(url) {
+		bmp, player := a.img.getMotion(url, url, commentPicEdge)
+		if a.img.failedAt("@motion:" + url) {
 			continue
 		}
 		w, h := sticker.Width, sticker.Height
@@ -6000,7 +6054,9 @@ func (a *app) chatSticker(c *ui.Context, sticker *dy.Sticker, label string, colo
 			scale := float32(edge) / float32(max(w, h))
 			width, height = float32(w)*scale, float32(h)*scale
 		}
-		if bmp != nil {
+		if player != nil {
+			ui.Video(c, player).Size(width, height).Label(tl(label))
+		} else if bmp != nil {
 			ui.Image(c, bmp).Size(width, height).Fit(ui.Contain).Label(tl(label))
 		} else {
 			ui.Box(c).Size(width, height).Center().Children(func() {

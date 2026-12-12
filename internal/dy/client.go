@@ -947,6 +947,10 @@ func (c *Client) call(method, path, extra, body string, more ...http.Header) ([]
 
 func (c *Client) callWithLogin(l login, method, path, extra, body string, more ...http.Header) ([]byte, error) {
 	q := baseQuery
+	// The IM sticker and strategy catalogs use the Douyin app ID. Trending GIFs use the web ID.
+	if path == "/aweme/v1/web/im/strategy/config" || path == "/aweme/v1/web/im/resource/list/aggregation/" {
+		q = strings.Replace(q, "&aid=6383&", "&aid=1128&", 1)
+	}
 	if len(more) == 0 {
 		// A request signed with the ticket guard (guard.go) comes back empty with a made-up verifyFp.
 		fp := l.verifyFp

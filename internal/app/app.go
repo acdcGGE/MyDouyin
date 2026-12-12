@@ -637,14 +637,15 @@ type app struct {
 	upd      updates // checking for new versions and installing them (update.go)
 
 	// sendWatched tells Douyin a video was watched; a test puts its own (watched.go).
-	sendWatched   func(id, authorUID string, awemeType int) error
-	sendDM        func(ch dy.Chat, text string) (dy.Message, error)
-	watched       []dy.Video // watched, not yet told
-	telling       []dy.Video // the batch being told, nil when none
-	watchTimer    *time.Timer
-	historyWait   int    // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
-	historyFind   string // what is typed in 观看历史's search field (#61)
-	historyFilter string // 观看历史 filter: "" (全部), "live" (直播), "video" (视频)
+	sendWatched    func(id, authorUID string, awemeType int) error
+	sendDM         func(ch dy.Chat, text string) (dy.Message, error)
+	sendAttachment func(dy.Chat, *dy.DMAttachment, func(int)) (dy.Message, error)
+	watched        []dy.Video // watched, not yet told
+	telling        []dy.Video // the batch being told, nil when none
+	watchTimer     *time.Timer
+	historyWait    int    // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
+	historyFind    string // what is typed in 观看历史's search field (#61)
+	historyFilter  string // 观看历史 filter: "" (全部), "live" (直播), "video" (视频)
 
 	settingsOpen             bool            // the settings dialog (settings.go)
 	settingsPage             settingsPage    // the page of it shown
@@ -836,6 +837,13 @@ type dms struct {
 	drafts    map[string]string
 	draft     string
 	input     ui.Handle
+	emojiOpen bool
+	caret     int // one-based pending caret after inserting an emoji
+	tab       dy.StickerTab
+	stickers  [4]dmStickerPage
+	pending   map[string][]dmItem
+	preparing bool
+	progress  int
 	sending   bool
 	sendChat  string
 	sendError string
@@ -859,12 +867,14 @@ func (a *app) saveDMDraft(d *dms) {
 func (a *app) closeChat(d *dms) {
 	a.saveDMDraft(d)
 	d.open, d.draft, d.sendError = -1, "", ""
+	d.emojiOpen, d.caret, d.tab = false, 0, 0
 }
 
 // openChat shows chat i of the inbox and reads the works it shares, the
 // latest first, as the latest are what shows.
 func (a *app) openChat(d *dms, i int) {
 	a.saveDMDraft(d)
+	d.emojiOpen, d.caret, d.tab = false, 0, 0
 	d.open = i
 	d.draft, d.sendError = d.drafts[d.chats[i].ID], ""
 	if d.works == nil {
@@ -893,30 +903,38 @@ func (a *app) openChat(d *dms, i int) {
 }
 
 func (a *app) sendDirectMessage(d *dms) {
-	if d == nil || d.sending || d.open < 0 || d.open >= len(d.chats) {
+	if d == nil || d.sending || d.preparing || d.open < 0 || d.open >= len(d.chats) {
 		return
 	}
 	send := a.sendDM
 	if send == nil && a.c != nil {
 		send = a.c.SendDirectMessage
 	}
-	if send == nil {
+	ch := d.chats[d.open]
+	queue := d.pending[ch.ID]
+	draft := d.draft
+	text := strings.TrimSpace(draft)
+	if len(queue) == 0 && text == "" {
+		return
+	}
+	attach := a.sendAttachment
+	if len(queue) > 0 && attach == nil || len(queue) == 0 && send == nil {
 		d.sendError = "要先扫码登录抖音"
 		return
 	}
-	draft := d.draft
-	text := strings.TrimSpace(draft)
-	if text == "" {
-		return
-	}
-	ch := d.chats[d.open]
 	if ch.ID == "" || ch.ShortID == 0 {
 		d.sendError = "当前会话暂不支持回复"
 		return
 	}
-	d.sending, d.sendChat, d.sendError = true, ch.ID, ""
+	d.sending, d.sendChat, d.sendError, d.progress = true, ch.ID, "", 0
 	go func() {
-		msg, err := send(ch, text)
+		var msg dy.Message
+		var err error
+		if len(queue) > 0 {
+			msg, err = attach(ch, queue[0].file, func(percent int) { a.post(func() { d.progress = percent }) })
+		} else {
+			msg, err = send(ch, text)
+		}
 		a.post(func() {
 			if a.dms != d {
 				return
@@ -949,7 +967,7 @@ func (a *app) sendDirectMessage(d *dms) {
 				return
 			}
 			msg.Mine = true
-			if msg.Text == "" {
+			if msg.Text == "" && len(queue) == 0 {
 				msg.Text = text
 			}
 			if msg.Time.IsZero() {
@@ -969,6 +987,18 @@ func (a *app) sendDirectMessage(d *dms) {
 					d.open++
 				}
 				break
+			}
+			if len(queue) > 0 {
+				queue[0] = dmItem{}
+				if len(queue) == 1 {
+					delete(d.pending, ch.ID)
+				} else {
+					d.pending[ch.ID] = queue[1:]
+				}
+				if viewingSentChat && d.draft == draft {
+					a.sendDirectMessage(d)
+				}
+				return
 			}
 			delete(d.drafts, ch.ID)
 			if viewingSentChat && d.draft == draft {
@@ -3302,7 +3332,12 @@ func (a *app) escape() {
 		return
 	}
 	if a.dms != nil && a.dms.open >= 0 {
-		a.closeChat(a.dms)
+		if a.dms.emojiOpen {
+			a.dms.emojiOpen = false
+
+		} else {
+			a.closeChat(a.dms)
+		}
 		return
 	}
 	if a.sheet != nil || a.notes != nil || a.dms != nil {
@@ -5595,6 +5630,7 @@ func Run() error {
 	a.setLater = c.SetWatchLater
 	a.sendWatched = c.Watched
 	a.sendDM = c.SendDirectMessage
+	a.sendAttachment = c.SendAttachment
 	a.sendDanmaku = func(id string, at time.Duration, text string) error {
 		if a.me.UID == "" {
 			return errors.New("账号还没载入")
