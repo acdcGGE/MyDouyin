@@ -3546,7 +3546,7 @@ func (a *app) acfunEndAction(c *ui.Context, key string, icon *ui.SVG, label stri
 // and duration badges, then the title under it.
 func (a *app) acfunEndThumb(c *ui.Context, d *acfunApp, v acfun.Video, w float32, i int) {
 	b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-end-thumb:%d", i))).Width(w).Column().
-		AlignItems(ui.Stretch).Justify(ui.Start).Gap(6).FocusRing(false).Label(tl(v.Title))
+		AlignItems(ui.Stretch).Justify(ui.Start).Gap(6).FocusRing(false).Label(tl(acfunTitleText(v.Title)))
 	b.Children(func() {
 		cover := ui.Box(c).AspectRatio(16.0 / 9.0).Radius(8).Clip().
 			Background(ui.RGBA(255, 255, 255, 0.08))
@@ -3572,7 +3572,7 @@ func (a *app) acfunEndThumb(c *ui.Context, d *acfunApp, v acfun.Video, w float32
 				})
 			}
 		})
-		ui.Text(c, tl(v.Title)).FontSize(12.5).
+		ui.Text(c, tl(acfunTitleText(v.Title))).FontSize(12.5).
 			TextColor(onOff(b.Hovered(), white, ui.RGBA(255, 255, 255, 0.86))).MaxLines(2)
 	})
 	if b.Clicked() {
@@ -4506,6 +4506,47 @@ func (a *app) acfunRelatedPane(c *ui.Context, d *acfunApp) {
 	})
 }
 
+// acfunTitleText drops the pictographic emoji AcFun's titles often end with
+// (🦊, ⭐ and the like). The UI font has no glyphs for them, so they drew as
+// hollow boxes after the text.
+func acfunTitleText(s string) string {
+	clean := true
+	for _, r := range s {
+		if acfunIsPictograph(r) {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if acfunIsPictograph(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	if out := strings.TrimSpace(b.String()); out != "" {
+		return out
+	}
+	return s
+}
+
+func acfunIsPictograph(r rune) bool {
+	switch {
+	case r == 0xFE0F || r == 0xFE0E || r == 0x200D: // variation selectors, ZWJ
+		return true
+	case r >= 0x1F000 && r <= 0x1FAFF: // emoji, pictographs and symbols
+		return true
+	case r >= 0x2600 && r <= 0x27BF: // misc symbols and dingbats
+		return true
+	case r >= 0x2B00 && r <= 0x2BFF: // arrows and geometric stars
+		return true
+	}
+	return false
+}
+
 // acfunRecommendPane is the 为你推荐 tab of the rail.
 func (a *app) acfunRecommendPane(c *ui.Context, d *acfunApp, sideW float32) {
 	l := &d.related
@@ -4539,15 +4580,20 @@ func (a *app) acfunRecommendPane(c *ui.Context, d *acfunApp, sideW float32) {
 			sub := strings.TrimSpace(v.Author)
 			if v.Views != "" {
 				if sub != "" {
-					sub += " · "
+					// A no-break space keeps the dot with the name instead of
+					// letting it start the wrapped line.
+					sub += "\u00a0· "
 				}
 				sub += v.Views
 			}
-			clicked := sideRow(c, "acfun-rel:"+v.ID, v.Title, v.Cover != "", bmp, clockShort(v.Duration), sideW, false, func() {
-				if sub != "" {
-					ui.Text(c, tl(sub)).FontSize(12).TextColor(pal.faint).SingleLine()
-				}
-			}).Clicked()
+			clicked := sideRow(c, "acfun-rel:"+v.ID, acfunTitleText(v.Title), v.Cover != "", bmp,
+				clockShort(v.Duration), sideW, false, func() {
+					if sub != "" {
+						// A long UP name plus its 播放数 wraps rather than
+						// truncating at the rail's edge.
+						ui.Text(c, tl(sub)).FontSize(12).TextColor(pal.faint).LineHeight(1.35).MaxLines(2)
+					}
+				}).Clicked()
 			if clicked {
 				a.acfunPlay(d, v)
 			}
