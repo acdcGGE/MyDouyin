@@ -1832,7 +1832,11 @@ func (a *app) acfunBananaRow(c *ui.Context, d *acfunApp, it acfun.BananaItem, i 
 				title.TextColor(pal.strong)
 			}
 			meta := it.Author
-			for _, part := range []string{it.Date, onOff(it.Views != "", it.Views+" 播放", "")} {
+			views := ""
+			if it.Views != "" {
+				views = it.Views + onOff(it.Kind == 3, " 阅读", " 播放")
+			}
+			for _, part := range []string{it.Date, views} {
 				if strings.TrimSpace(part) == "" {
 					continue
 				}
