@@ -3468,60 +3468,63 @@ func (a *app) acfunEndScreen(c *ui.Context, d *acfunApp, dp *acfunPlayer, stage 
 	}
 	over := ui.Column(c.Key("acfun-end")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
 		Background(ui.RGBA(0, 0, 0, 0.86)).Padding(16, 34, 16, 34).Gap(12)
-	over.Children(func() {
-		ui.Row(c.Key("acfun-end-head")).FillWidth().Height(34).Gap(16).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("播放完毕")).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6)).SingleLine()
-			ui.Box(c).Grow(1)
-			a.acfunEndAction(c, "acfun-end-replay", iconPlay, "重播", false, func() { a.acfunOpenStream(d) })
-			a.acfunEndAction(c, "acfun-end-like", iconHeart, "点赞", dp.liked, func() { a.acfunToggleLike(d) })
-			a.acfunEndAction(c, "acfun-end-fav", iconStar, "收藏", dp.collected, func() { a.acfunToggleFavorite(d) })
-			a.acfunEndAction(c, "acfun-end-banana", iconBanana, "投蕉", dp.bananaed, func() { a.acfunThrowBanana(d) })
-			a.acfunEndAction(c, "acfun-end-share", iconShare, "分享", false, func() { a.acfunShare(d) })
-		})
-
-		items := d.related.items
-		if len(items) > 6 {
-			items = items[:6]
+	items := d.related.items
+	if len(items) > 6 {
+		items = items[:6]
+	}
+	w := stage.W - 68
+	if w <= 0 {
+		w = 860
+	}
+	const gap = 14
+	cellW := (w - 2*gap) / 3
+	// The grid must also fit the picture's height: two rows of a 16:9 cover
+	// plus the two title lines under it, inside the card's padding and the
+	// header row.
+	if stage.H > 0 {
+		byHeight := ((stage.H-32-34-12-gap)/2 - 36) * 16 / 9
+		if byHeight < cellW {
+			cellW = byHeight
 		}
-		if len(items) == 0 {
-			ui.Column(c).Grow(1).Center().Children(func() {
+	}
+	if cellW < 100 {
+		cellW = 100
+	}
+	// The header and the grid are one block, centred in the picture: the action
+	// row spans exactly the grid's width instead of the whole stage.
+	gridW := cellW*3 + 2*gap
+	over.Children(func() {
+		ui.Column(c.Key("acfun-end-block")).FillWidth().Grow(1).AlignItems(ui.Center).
+			Justify(ui.Center).Gap(12).Children(func() {
+			ui.Row(c.Key("acfun-end-head")).Width(gridW).Height(34).Gap(16).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, tl("播放完毕")).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6)).SingleLine()
+				ui.Box(c).Grow(1)
+				a.acfunEndAction(c, "acfun-end-replay", iconPlay, "重播", false, func() { a.acfunOpenStream(d) })
+				a.acfunEndAction(c, "acfun-end-like", iconHeart, "点赞", dp.liked, func() { a.acfunToggleLike(d) })
+				a.acfunEndAction(c, "acfun-end-fav", iconStar, "收藏", dp.collected, func() { a.acfunToggleFavorite(d) })
+				a.acfunEndAction(c, "acfun-end-banana", iconBanana, "投蕉", dp.bananaed, func() { a.acfunThrowBanana(d) })
+				a.acfunEndAction(c, "acfun-end-share", iconShare, "分享", false, func() { a.acfunShare(d) })
+			})
+			if len(items) == 0 {
 				ui.Text(c, tl(onOff(d.related.err != "", "加载推荐失败", "载入为你推荐中…"))).FontSize(12.5).
 					TextColor(ui.RGBA(255, 255, 255, 0.5))
-			})
-			return
-		}
-		w := stage.W - 68
-		if w <= 0 {
-			w = 860
-		}
-		const gap = 14
-		cellW := (w - 2*gap) / 3
-		// The grid must also fit the picture's height: two rows of a 16:9 cover
-		// plus the two title lines under it, inside the card's padding and the
-		// header row.
-		if stage.H > 0 {
-			byHeight := ((stage.H-32-34-12-gap)/2 - 36) * 16 / 9
-			if byHeight < cellW {
-				cellW = byHeight
+				return
 			}
-		}
-		if cellW < 100 {
-			cellW = 100
-		}
-		ui.Column(c.Key("acfun-end-grid")).FillWidth().Gap(gap).Children(func() {
-			for row := 0; row < 2; row++ {
-				ui.Row(c.Key(fmt.Sprintf("acfun-end-row:%d", row))).FillWidth().Gap(gap).
-					AlignItems(ui.Start).Children(func() {
-					for col := 0; col < 3; col++ {
-						i := row*3 + col
-						if i >= len(items) {
-							ui.Box(c).Width(cellW)
-							continue
+			ui.Column(c.Key("acfun-end-grid")).Width(gridW).Gap(gap).Children(func() {
+				for row := 0; row < 2; row++ {
+					ui.Row(c.Key(fmt.Sprintf("acfun-end-row:%d", row))).Width(gridW).Gap(gap).
+						AlignItems(ui.Start).Children(func() {
+						for col := 0; col < 3; col++ {
+							i := row*3 + col
+							if i >= len(items) {
+								ui.Box(c).Width(cellW)
+								continue
+							}
+							a.acfunEndThumb(c, d, items[i], cellW, i)
 						}
-						a.acfunEndThumb(c, d, items[i], cellW, i)
-					}
-				})
-			}
+					})
+				}
+			})
 		})
 	})
 }
