@@ -7,6 +7,7 @@ import (
 	"math"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -478,7 +479,7 @@ func (a *app) view(c *ui.Context) {
 	defer a.saveSettings()
 
 	liveInputFocused := a.isShortVideo() && a.liveChat != nil && c.Focused(a.liveChat.input)
-	dmInputFocused := a.dms != nil && a.dms.open >= 0 && c.Focused(a.dms.input)
+	dmInputFocused := a.dms != nil && a.dms.open >= 0 && (c.Focused(a.dms.input) || a.dms.emojiOpen)
 	commentInputFocused := a.isShortVideo() && a.sheet != nil && a.sheet.tab == sheetTabComments && (c.Focused(a.sheet.draft.input) || a.sheet.draft.emojiOpen || a.sheet.draft.mention.open)
 	settingsInputFocused := c.Focused(a.settingsSearchBox) || c.Focused(a.settingsKeyBox) || c.Focused(a.hgSignerURLBox) || c.Focused(a.hgSignerTokenBox) || c.Focused(a.dmBlockBox) || c.Focused(a.ext.argsBox) || c.Focused(a.pluginMarketURLBox) || c.Focused(a.uiFontBox)
 	hgSearchFocused := a.mode == modeHongguo && a.hg != nil && c.Focused(a.hg.searchBox)
@@ -3016,7 +3017,7 @@ func (a *app) pipView(c *ui.Context) {
 	a.syncAwake() // paused here while the main window builds no frame
 	a.pipVideo.begin(a.pip)
 	defer a.pipVideo.end()
-	box := ui.Box(c).Fill().Font(t.Font).DragWindow().HandleInput(func(ev ui.InputEvent) bool {
+	box := ui.Box(c).Fill().Font(t.Font).HandleInput(func(ev ui.InputEvent) bool {
 		if nav == nil || ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 {
 			return false
 		}
@@ -3176,6 +3177,10 @@ func (a *app) pipView(c *ui.Context) {
 				return fly(w, h, late)
 			})
 		}
+		// Controls above the picture keep their own presses and scrubs.
+		ui.Box(c.Key("pip-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
+			return a.pipPictureInput(ev, toggle)
+		})
 		if !box.Hovered() && !paused {
 			return
 		}
@@ -3228,6 +3233,40 @@ func (a *app) pipView(c *ui.Context) {
 			})
 		})
 	})
+}
+
+type pipPress struct {
+	x, y          float32
+	down, dragged bool
+}
+
+// DragWindow hands the press to the OS immediately, losing the release of a
+// plain click. Keep the grab point relative to the moving picture instead.
+func (a *app) pipPictureInput(ev ui.InputEvent, toggle func()) bool {
+	p := &a.pipPress
+	if ev.Button != 0 {
+		return false
+	}
+	if ev.Kind == ui.InputPointerDown {
+		*p = pipPress{x: ev.X, y: ev.Y, down: true}
+		return true
+	}
+	if !p.down || (ev.Kind != ui.InputPointerMove && ev.Kind != ui.InputPointerUp) {
+		return false
+	}
+	dx, dy := ev.X-p.x, ev.Y-p.y
+	p.dragged = p.dragged || dx*dx+dy*dy >= 16
+	if ev.Kind == ui.InputPointerUp {
+		p.down = false
+		if !p.dragged && !ev.Canceled {
+			toggle()
+			a.redraw()
+		}
+	} else if p.dragged && a.pip != nil {
+		x, y := a.pip.Position()
+		a.pip.SetPosition(x+int(math.Round(float64(dx))), y+int(math.Round(float64(dy))))
+	}
+	return true
 }
 
 // pipShapeButton is 小窗方向 in 小窗's bar (#371): 自动, 竖屏 or 横屏, a
@@ -4133,46 +4172,47 @@ func (a *app) volumeButton(c *ui.Context) {
 		}
 	}
 
-	// The speaker and its slider are one hover target: the pointer's place
-	// over the button, read from its own box, also counts when it is inside
-	// (or crossing the gap into) the slider laid out last frame. nearby's pad
-	// bridges the gap so moving from one to the other never closes it, and
-	// covers a little of the way a drag of the slider may stray.
-	hover := b.Hovered() || a.volumeHeld // a drag of the slider may stray far
-	if bb := b.Bounds(); bb.W > 0 {
-		if px, py, _ := b.PointerPosition(); a.volumeRect.W > 0 {
-			hover = hover || nearby(a.volumeRect, bb.X+px, bb.Y+py, 12)
-		}
-	}
-	if hover {
-		a.volumeOpen = true
-	} else {
-		a.volumeOpen = false
+	a.volumeOpen = volumeHovered(b, a.volumeRect, a.volumeHeld)
+	if !a.volumeOpen {
 		a.volumeRect, a.volumeHeld = ui.Rect{}, false
 	}
-
 	barMenuRect(c, "volume-menu", b, &a.volumeOpen, 48, func() {
-		ui.Text(c, tl(fmt.Sprint(int(math.Round(a.loudness()*100))))).FontSize(12).TextColor(vid.text).AlignSelf(ui.Center).Margin(4, 0)
-		const knob, track = 14, 4
-		v := a.volume
-		if a.muted {
-			v = 0
-		}
-		sl := ui.SliderBase(c.Key("volume-slider"), &v, 0, 1).Vertical().Size(knob+12, 110).PaddingY(knob / 2).Step(0.01).
-			AlignSelf(ui.Center).FocusRing(false).Label(tl("音量大小"))
-		_, a.volumeHeld = sl.PressedButton() // wherever the pointer goes, unlike Pressed
-		if sl.Changed() {
+		v := a.loudness()
+		ui.Text(c, tl(fmt.Sprint(int(math.Round(v*100))))).FontSize(12).TextColor(vid.text).AlignSelf(ui.Center).Margin(4, 0)
+		if volumeSlider(c.Key("volume-slider"), &v, 1, 0.01, "音量大小", &a.volumeHeld) {
 			a.setVolume(v, false)
 		}
-		sl.Draw(func(p *ui.Painter, r ui.Rect) {
-			top, foot := r.Y+knob/2, r.Y+r.H-knob/2
-			x := r.X + (r.W-track)/2
-			y := foot - (foot-top)*float32(v)
-			p.Fill(ui.Rect{X: x, Y: top - track/2, W: track, H: foot - top + track}, ui.RGBA(255, 255, 255, 0.2), track/2)
-			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, vid.accent, track/2)
-			p.Fill(ui.Rect{X: r.X + (r.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
-		})
 	}, &a.volumeRect)
+}
+
+// Bridge the gap between speaker and panel, and keep a drag alive outside it.
+func volumeHovered(b ui.Element, panel ui.Rect, held bool) bool {
+	if held || b.Hovered() {
+		return true
+	}
+	bb := b.Bounds()
+	if bb.W == 0 || panel.W == 0 {
+		return false
+	}
+	px, py, _ := b.PointerPosition()
+	return nearby(panel, bb.X+px, bb.Y+py, 12)
+}
+
+func volumeSlider(c *ui.Context, value *float64, maxVolume, step float64, label string, held *bool) bool {
+	const knob, track = 14, 4
+	sl := ui.SliderBase(c, value, 0, maxVolume).Vertical().Size(knob+12, 110).PaddingY(knob / 2).Step(step).
+		AlignSelf(ui.Center).FocusRing(false).Label(tl(label))
+	_, *held = sl.PressedButton()
+	v := *value
+	sl.Draw(func(p *ui.Painter, r ui.Rect) {
+		top, foot := r.Y+knob/2, r.Y+r.H-knob/2
+		x := r.X + (r.W-track)/2
+		y := foot - (foot-top)*float32(v/maxVolume)
+		p.Fill(ui.Rect{X: x, Y: top - track/2, W: track, H: foot - top + track}, ui.RGBA(255, 255, 255, 0.2), track/2)
+		p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, vid.accent, track/2)
+		p.Fill(ui.Rect{X: r.X + (r.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
+	})
+	return sl.Changed()
 }
 
 // rail is the column down the right of the video, as Douyin's: the author,
@@ -5774,12 +5814,21 @@ func (a *app) notePanel(c *ui.Context, n *notes) {
 
 // dmPanel is the inbox beside the page: the chats, each its peer and last
 // message, and a chat's messages once one is clicked, the user's on the
-// right. Opening the inbox or a chat leaves messages unread; chats can send text replies.
+// right. Opening a conversation sends no read receipt.
 func (a *app) dmPanel(c *ui.Context, d *dms) {
-	ui.Column(c.Key("dms")).Width(360).Radius(12).Clip().Background(pal.raised).Children(func() {
+	panel := ui.Column(c.Key("dms")).Width(360).FillHeight().Radius(12).Clip().Background(pal.raised)
+	panel.Children(func() {
 		var open *dy.Chat
 		if d.open >= 0 && d.open < len(d.chats) {
 			open = &d.chats[d.open]
+		}
+		if open != nil && !d.sending && !d.preparing {
+			if panel.FileDragOver() {
+				panel.Border(1.5, pal.accent)
+			}
+			if paths := panel.DroppedFiles(); len(paths) > 0 {
+				a.prepareDMFiles(d, *open, slices.Clone(paths), nil)
+			}
 		}
 		ui.Row(c).Padding(10, 8, 6, 8).Gap(2).AlignItems(ui.Center).Children(func() {
 			title := "私信"
@@ -5843,7 +5892,7 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 			}
 		})
 		if open == nil {
-			ui.Text(c, tl("打开不会标为已读；点进会话可回复文本")).FontSize(11).TextColor(pal.faint).Margin(6, 16, 12, 16)
+			ui.Text(c, tl("查看私信不会标为已读")).FontSize(11).TextColor(pal.faint).Margin(6, 16, 12, 16)
 		} else {
 			a.dmReplyInput(c, d, open)
 		}
@@ -5851,24 +5900,68 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 }
 
 func (a *app) dmReplyInput(c *ui.Context, d *dms, open *dy.Chat) {
-	ui.Column(c.Key("dm-compose")).Padding(8, 14, 12, 14).Gap(6).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			in := ui.TextInputBase(c.Key("dm-input"), &d.draft).Bind(&d.input).Grow(1).Shrink(1).MinWidth(0).
+	wrap := ui.Column(c.Key("dm-compose")).Padding(8, 12, 12, 12).Gap(6)
+	wrap.Children(func() {
+		a.dmPending(c, d, open.ID)
+		var smile, in ui.Element
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			files := iconButton(c.Key("dm-files"), iconFolder, 17, pal.muted, "图片、视频和文件").Disabled(d.sending || d.preparing || open.ID == "")
+			if files.Clicked() {
+				d.emojiOpen = false
+				a.prepareDMFiles(d, *open, nil, nil)
+			}
+			in = ui.TextInputBase(c.Key("dm-input"), &d.draft).Bind(&d.input).Grow(1).Shrink(1).MinWidth(0).
 				Height(32).PaddingX(9).Radius(7).Background(pal.hover).FontSize(13).
-				Placeholder(tl("回复私信…")).Label(tl("私信回复内容")).Disabled(d.sending)
-			button := ui.Button(c.Key("dm-send"), tl(onOff(d.sending, "发送中…", "发送"))).Label(tl("发送私信")).
-				Disabled(d.sending || strings.TrimSpace(d.draft) == "" || open.ShortID == 0)
+				Placeholder(tl("回复私信…")).Label(tl("私信回复内容")).Disabled(d.sending).OnPaste(func(text string) bool {
+				if text != "" || d.sending || d.preparing {
+					return false
+				}
+				data := readClipboardImage()
+				if len(data) == 0 {
+					return false
+				}
+				a.prepareDMFiles(d, *open, nil, data)
+				return true
+			})
+			if d.caret > 0 {
+				in.Focus().SetTextSelection(d.caret-1, d.caret-1)
+				d.caret = 0
+			}
+			smile = iconButton(c.Key("dm-emoji"), iconSmile, 18, onOff(d.emojiOpen, pal.accent, pal.muted), "选择表情").Disabled(d.sending || d.preparing)
+			if smile.Clicked() {
+				d.emojiOpen = !d.emojiOpen
+				if d.emojiOpen {
+					a.ensureEmojis()
+				}
+			}
+			count := len(d.pending[open.ID])
+			caption := "发送"
+			if d.sending {
+				caption = "发送中…"
+			} else if count > 0 && d.sendError != "" {
+				caption = "重试"
+			}
+			button := ui.Button(c.Key("dm-send"), tl(caption)).Label(tl("发送私信")).
+				Disabled(d.sending || d.preparing || count == 0 && strings.TrimSpace(d.draft) == "" || open.ShortID == 0)
 			if in.Changed() {
 				d.sendError = ""
 			}
 			if (in.Submitted() && !in.Composing()) || button.Clicked() {
+				d.emojiOpen = false
 				a.sendDirectMessage(d)
 			}
 		})
+		if d.emojiOpen {
+			a.dmEmojiPicker(c, d, open.ID, wrap, smile, in)
+		}
 		if d.sendError != "" {
 			ui.Text(c, tl(d.sendError)).FontSize(11).TextColor(commentLinkColor)
+		} else if d.preparing {
+			ui.Spinner(c).TextColor(pal.accent)
+		} else if n := len(d.pending[open.ID]); n > 0 {
+			ui.Text(c, tl(fmt.Sprintf("待发送 %d 项", n))).FontSize(11).TextColor(pal.muted)
 		} else {
-			ui.Text(c, tl("打开不会标为已读")).FontSize(11).TextColor(pal.faint)
+			ui.Text(c, tl("点文件夹选文件，也可拖入文件或粘贴截图")).FontSize(11).TextColor(pal.faint)
 		}
 	})
 }
@@ -5974,8 +6067,8 @@ func (a *app) chatText(c *ui.Context, text string, size float32, color ui.Color)
 func (a *app) chatSticker(c *ui.Context, sticker *dy.Sticker, label string, color ui.Color) {
 	const edge = 120
 	for _, url := range sticker.URLs {
-		bmp := a.img.getSized(url, commentPicEdge)
-		if a.img.failedAt(url) {
+		bmp, player := a.img.getMotion(url, url, commentPicEdge)
+		if a.img.failedAt("@motion:" + url) {
 			continue
 		}
 		w, h := sticker.Width, sticker.Height
@@ -5987,7 +6080,9 @@ func (a *app) chatSticker(c *ui.Context, sticker *dy.Sticker, label string, colo
 			scale := float32(edge) / float32(max(w, h))
 			width, height = float32(w)*scale, float32(h)*scale
 		}
-		if bmp != nil {
+		if player != nil {
+			ui.Video(c, player).Size(width, height).Label(tl(label))
+		} else if bmp != nil {
 			ui.Image(c, bmp).Size(width, height).Fit(ui.Contain).Label(tl(label))
 		} else {
 			ui.Box(c).Size(width, height).Center().Children(func() {
