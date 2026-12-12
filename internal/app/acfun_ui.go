@@ -1753,7 +1753,7 @@ func (a *app) acfunBananaView(c *ui.Context, d *acfunApp) {
 		for _, p := range []struct {
 			period acfun.RankPeriod
 			label  string
-		}{{acfun.RankDay, "日榜"}, {acfun.RankWeek, "周榜"}} {
+		}{{acfun.RankDay, "日榜"}, {acfun.RankThreeDays, "三日榜"}, {acfun.RankWeek, "周榜"}} {
 			on := l.period == p.period || (l.period == "" && p.period == acfun.RankDay)
 			b := ui.ButtonBase(c.Key("acfun-banana-period:" + string(p.period))).Height(26).PaddingX(10).Radius(8).
 				FocusRing(false).Label(tl(p.label))

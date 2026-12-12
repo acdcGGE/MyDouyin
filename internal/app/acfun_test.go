@@ -669,6 +669,14 @@ func TestAcfunBananaRank(t *testing.T) {
 		t.Fatalf("article rank not sorted by bananas: %+v", items)
 	}
 
+	// 三日榜 is a third window beside 日榜 / 周榜.
+	if err := tt.Click("三日榜"); err != nil {
+		t.Fatalf("switch to 三日榜: %v", err)
+	}
+	if !drainDrama(a, tt, func() bool { return d.banana[1].loaded && d.banana[1].period == acfun.RankThreeDays }) {
+		t.Fatalf("三日榜 did not load: %+v", d.banana[1])
+	}
+
 	if err := tt.Click("香蕉榜文章乙"); err != nil {
 		t.Fatalf("open article: %v", err)
 	}
