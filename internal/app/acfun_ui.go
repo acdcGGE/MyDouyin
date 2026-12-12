@@ -4506,13 +4506,14 @@ func (a *app) acfunRelatedPane(c *ui.Context, d *acfunApp) {
 	})
 }
 
-// acfunTitleText drops the pictographic emoji AcFun's titles often end with
-// (🦊, ⭐ and the like). The UI font has no glyphs for them, so they drew as
-// hollow boxes after the text.
+// acfunTitleText drops the invisible characters AcFun titles sometimes trail,
+// like "sweetie  fox️️️" whose variation selectors no font draws, so they came
+// out as hollow boxes after the text. Emoji themselves stay: the system's
+// emoji font draws them.
 func acfunTitleText(s string) string {
 	clean := true
 	for _, r := range s {
-		if acfunIsPictograph(r) {
+		if acfunInvisible(r) {
 			clean = false
 			break
 		}
@@ -4522,7 +4523,7 @@ func acfunTitleText(s string) string {
 	}
 	var b strings.Builder
 	for _, r := range s {
-		if acfunIsPictograph(r) {
+		if acfunInvisible(r) {
 			continue
 		}
 		b.WriteRune(r)
@@ -4533,15 +4534,15 @@ func acfunTitleText(s string) string {
 	return s
 }
 
-func acfunIsPictograph(r rune) bool {
-	switch {
-	case r == 0xFE0F || r == 0xFE0E || r == 0x200D: // variation selectors, ZWJ
-		return true
-	case r >= 0x1F000 && r <= 0x1FAFF: // emoji, pictographs and symbols
-		return true
-	case r >= 0x2600 && r <= 0x27BF: // misc symbols and dingbats
-		return true
-	case r >= 0x2B00 && r <= 0x2BFF: // arrows and geometric stars
+// acfunInvisible tells variation selectors, joiners and bidi marks, which take
+// no room of their own and which fonts draw as a missing glyph.
+func acfunInvisible(r rune) bool {
+	switch r {
+	case 0xFE0E, 0xFE0F, 0xFEFF, // variation selectors, byte order mark
+		0x200B, 0x200C, 0x200D, 0x200E, 0x200F, // zero-width and marks
+		0x202A, 0x202B, 0x202C, 0x202D, 0x202E, // bidi embeddings
+		0x2060, 0x2061, 0x2062, 0x2063, 0x2064, // invisible operators
+		0x2066, 0x2067, 0x2068, 0x2069: // bidi isolates
 		return true
 	}
 	return false
