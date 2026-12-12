@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"html"
+	"sort"
 	"strings"
 	"time"
 
@@ -3957,13 +3958,18 @@ func (a *app) acfunTheaterRail(c *ui.Context, d *acfunApp) {
 	ui.Column(c.Key("acfun-theater-rail")).Width(sideW).MinHeight(0).Clip().
 		Background(pal.raised).Border(1, pal.cardBorder).Radius(12).Children(func() {
 		ui.Row(c.Key("acfun-theater-tabs")).Height(44).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
-			for i, tab := range []string{"选集", "评论"} {
+			for i, tab := range []string{"选集", "评论", "弹幕"} {
 				label := tab
 				if i == 0 && d.series != nil && len(d.series.episodes) > 0 {
 					label = fmt.Sprintf("选集 %d", len(d.series.episodes))
 				}
 				if i == 1 && dp != nil && dp.commentCount > 0 {
 					label = fmt.Sprintf("评论 %d", dp.commentCount)
+				}
+				if i == 2 && dp != nil {
+					if n := acfunDanmakuCount(dp); n > 0 {
+						label = fmt.Sprintf("弹幕 %d", n)
+					}
 				}
 				on := d.railTab == i
 				b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-theater-tab:%d", i))).Grow(1).Basis(0).Height(30).
@@ -3980,8 +3986,11 @@ func (a *app) acfunTheaterRail(c *ui.Context, d *acfunApp) {
 				})
 				if b.Clicked() {
 					d.railTab = i
-					if i == 1 {
+					switch i {
+					case 1:
 						a.acfunEnsureComments(d)
+					case 2:
+						a.acfunEnsureDanmaku(d)
 					}
 				}
 			}
@@ -3990,9 +3999,12 @@ func (a *app) acfunTheaterRail(c *ui.Context, d *acfunApp) {
 			}
 		})
 		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
-		if d.railTab == 1 {
+		switch d.railTab {
+		case 1:
 			a.acfunCommentsPane(c, d)
-		} else {
+		case 2:
+			a.acfunDanmakuPane(c, d)
+		default:
 			a.acfunEpisodePane(c, d)
 		}
 	})
@@ -4064,10 +4076,15 @@ func (a *app) acfunRelatedPane(c *ui.Context, d *acfunApp) {
 		Background(pal.raised).Border(1, pal.cardBorder).Radius(12).Children(func() {
 		ui.Row(c.Key("acfun-rail-tabs")).Height(44).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
 			dp := d.player
-			for i, tab := range []string{"为你推荐", "评论"} {
+			for i, tab := range []string{"为你推荐", "评论", "弹幕"} {
 				label := tab
 				if i == 1 && dp != nil && dp.commentCount > 0 {
 					label = fmt.Sprintf("评论 %d", dp.commentCount)
+				}
+				if i == 2 && dp != nil {
+					if n := acfunDanmakuCount(dp); n > 0 {
+						label = fmt.Sprintf("弹幕 %d", n)
+					}
 				}
 				on := d.railTab == i
 				b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-rail-tab:%d", i))).Grow(1).Basis(0).Height(30).
@@ -4084,8 +4101,11 @@ func (a *app) acfunRelatedPane(c *ui.Context, d *acfunApp) {
 				})
 				if b.Clicked() {
 					d.railTab = i
-					if i == 1 {
+					switch i {
+					case 1:
 						a.acfunEnsureComments(d)
+					case 2:
+						a.acfunEnsureDanmaku(d)
 					}
 				}
 			}
@@ -4094,9 +4114,12 @@ func (a *app) acfunRelatedPane(c *ui.Context, d *acfunApp) {
 			}
 		})
 		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
-		if d.railTab == 1 {
+		switch d.railTab {
+		case 1:
 			a.acfunCommentsPane(c, d)
-		} else {
+		case 2:
+			a.acfunDanmakuPane(c, d)
+		default:
 			a.acfunRecommendPane(c, d, sideW)
 		}
 	})
@@ -4149,6 +4172,73 @@ func (a *app) acfunRecommendPane(c *ui.Context, d *acfunApp, sideW float32) {
 			}
 		}).Grow(1).Padding(4, 6, 12, 6)
 	}
+}
+
+// acfunDanmakuPane is the rail's 弹幕 tab: every bullet with its timecode,
+// newest ordering by time; clicking one seeks the picture to that moment.
+func (a *app) acfunDanmakuPane(c *ui.Context, d *acfunApp) {
+	dp := d.player
+	if dp == nil {
+		return
+	}
+	dm := &dp.danmaku
+	// Opening the tab loads the list, even with the overlay switched off.
+	if !dm.loaded && !dm.loading && dm.err == "" {
+		a.acfunEnsureDanmaku(d)
+	}
+	switch {
+	case dm.err != "" && len(dm.items) == 0:
+		ui.Column(c.Key("acfun-dm-col")).Grow(1).Center().Gap(8).Padding(0, 14).Children(func() {
+			ui.Text(c, tl(dm.err)).FontSize(12).TextColor(pal.faint).MaxLines(3).TextAlign(ui.Center)
+			if ui.Button(c.Key("acfun-dm-retry"), tl("重试")).Clicked() {
+				a.acfunLoadDanmaku(d, dp, dm.videoID)
+			}
+		})
+	case dm.loading && len(dm.items) == 0:
+		ui.Column(c.Key("acfun-dm-col")).Grow(1).Center().Children(func() {
+			ui.Text(c, tl("弹幕加载中…")).FontSize(12.5).TextColor(pal.faint)
+		})
+	case !dm.loaded && len(dm.items) == 0:
+		ui.Column(c.Key("acfun-dm-col")).Grow(1).Center().Children(func() {
+			ui.Text(c, tl("弹幕加载中…")).FontSize(12.5).TextColor(pal.faint)
+		})
+	case len(dm.items) == 0:
+		ui.Column(c.Key("acfun-dm-col")).Grow(1).Center().Children(func() {
+			ui.Text(c, tl("暂无弹幕")).FontSize(12.5).TextColor(pal.faint)
+		})
+	default:
+		items := acfunDanmakuInOrder(dm.items)
+		dm.list.KeepOffset = true
+		ui.List(c.Key("acfun-dm-list"), &dm.list, len(items), func(i int) {
+			if i >= len(items) {
+				return
+			}
+			dmItem := items[i]
+			at := biliClock(dmItem.Position)
+			b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-dm:%d:%d", dmItem.ID, i))).
+				FillWidth().Height(28).PaddingX(10).Gap(8).Row().AlignItems(ui.Center).
+				FocusRing(false).Label(tl(at + " " + dmItem.Body))
+			if b.Hovered() {
+				b.Background(pal.hover)
+			}
+			b.Children(func() {
+				ui.Text(c, tl(at)).FontSize(11).TextColor(pal.accent).Width(42).SingleLine().Shrink(0)
+				ui.Text(c, tl(dmItem.Body)).FontSize(12).TextColor(danmakuColor(dmItem.Color)).
+					SingleLine().Grow(1).MinWidth(0)
+			})
+			if b.Clicked() {
+				a.acfunJumpToDanmaku(d, dmItem.Position)
+			}
+		}).Grow(1).Padding(4, 4, 12, 4)
+	}
+}
+
+// acfunDanmakuInOrder copies the bullets sorted by timecode, so the rail reads
+// like the video's timeline even when the API returns another order.
+func acfunDanmakuInOrder(items []acfun.Danmaku) []acfun.Danmaku {
+	out := append([]acfun.Danmaku(nil), items...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Position < out[j].Position })
+	return out
 }
 
 // acfunCommentsPane is the 视频评论 tab of the rail.

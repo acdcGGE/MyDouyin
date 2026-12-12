@@ -543,6 +543,75 @@ func TestAcfunCommentReplyTarget(t *testing.T) {
 	}
 }
 
+func TestAcfunDanmakuRail(t *testing.T) {
+	items := []acfun.Danmaku{
+		{ID: 2, Position: 5 * time.Second, Body: "后一条"},
+		{ID: 1, Position: 2 * time.Second, Body: "先一条"},
+	}
+	got := acfunDanmakuInOrder(items)
+	if len(got) != 2 || got[0].Body != "先一条" || got[1].Body != "后一条" {
+		t.Fatalf("danmaku not sorted by time: %+v", got)
+	}
+	if items[0].Body != "后一条" {
+		t.Fatal("ordering mutated the source slice")
+	}
+	full := &acfunPlayer{stats: acfunStats{danmakus: 12}, danmaku: acfunDanmaku{items: items}}
+	if n := acfunDanmakuCount(full); n != 12 {
+		t.Fatalf("count should follow the page total, got %d", n)
+	}
+	partial := &acfunPlayer{danmaku: acfunDanmaku{items: items, loaded: true}}
+	if n := acfunDanmakuCount(partial); n != 2 {
+		t.Fatalf("count should fall back to the loaded list, got %d", n)
+	}
+}
+
+func TestAcfunDanmakuRailJump(t *testing.T) {
+	a := withRoots(&app{
+		pages:        []*page{stub("推荐", 1)},
+		posted:       make(chan func(), 64),
+		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
+		volume:       1,
+		speeds:       [modeCount]float64{modeAcfun: 1},
+		mode:         modeAcfun,
+		openAcfunStream: func(_ context.Context, rawURL string, opts media.StreamOptions, _, _ bool) (players, error) {
+			return players{vp: &fakeHGVideoPlayer{url: rawURL, opts: opts, dur: 2 * time.Minute, volume: 1, speed: 1}}, nil
+		},
+	})
+	d := &acfunApp{svc: &fakeAcfunService{}}
+	a.ac = d
+	tt := newTester(a)
+	t.Cleanup(func() { a.acfunClose(d) })
+
+	a.acfunPlay(d, acfun.Video{ID: "49040851", Title: "测试视频一"})
+	if !drainDrama(a, tt, func() bool { return d.player != nil && d.player.pl.vp != nil }) {
+		t.Fatalf("player did not open: %+v", d.player)
+	}
+	tt.Frame()
+	if err := tt.Click("弹幕"); err != nil {
+		t.Fatalf("open danmaku tab: %v", err)
+	}
+	if !drainDrama(a, tt, func() bool { return d.player.danmaku.loaded }) {
+		t.Fatal("danmaku list did not load")
+	}
+	tt.Frame()
+	if !tt.HasText("00:01 测试弹幕") {
+		t.Fatalf("danmaku row missing: %q", tt.Texts())
+	}
+	if err := tt.Click("00:01 测试弹幕"); err != nil {
+		t.Fatalf("click danmaku: %v", err)
+	}
+	vp, ok := d.player.pl.vp.(*fakeHGVideoPlayer)
+	if !ok {
+		t.Fatalf("unexpected player %T", d.player.pl.vp)
+	}
+	vp.mu.Lock()
+	seeks := append([]time.Duration(nil), vp.seeks...)
+	vp.mu.Unlock()
+	if len(seeks) == 0 || seeks[len(seeks)-1] != time.Second {
+		t.Fatalf("danmaku click did not seek to its timecode: %v", seeks)
+	}
+}
+
 func TestAcfunModeViewFlow(t *testing.T) {
 	svc := &fakeAcfunService{}
 	a := withRoots(&app{

@@ -362,6 +362,8 @@ type acfunDanmaku struct {
 	items   []acfun.Danmaku
 	gen     int
 	stageW  float32
+	// list is the rail's 弹幕 tab scroll state.
+	list ui.ListState
 }
 
 // acfunUserPage is 视频主主页: their newest videos under a profile header.
@@ -2774,8 +2776,46 @@ func (a *app) acfunLoadDanmaku(d *acfunApp, dp *acfunPlayer, videoID string) {
 				return
 			}
 			dp.danmaku.items = items
+			dp.danmaku.list = ui.ListState{}
 		})
 	}()
+}
+
+// acfunEnsureDanmaku loads the bullet list when the rail's 弹幕 tab asks for
+// it, without turning the overlay on.
+func (a *app) acfunEnsureDanmaku(d *acfunApp) {
+	if d == nil || d.player == nil {
+		return
+	}
+	dp := d.player
+	if dp.live {
+		return
+	}
+	if dp.danmaku.loaded || dp.danmaku.loading || dp.danmaku.videoID == "" {
+		return
+	}
+	a.acfunLoadDanmaku(d, dp, dp.danmaku.videoID)
+}
+
+// acfunDanmakuCount is the rail tab's bullet count: the page's total once the
+// play info lands, else however many the list holds.
+func acfunDanmakuCount(dp *acfunPlayer) int {
+	if dp == nil {
+		return 0
+	}
+	if n := int(dp.stats.danmakus); n > 0 {
+		return n
+	}
+	return len(dp.danmaku.items)
+}
+
+// acfunJumpToDanmaku seeks the picture to a bullet's timecode.
+func (a *app) acfunJumpToDanmaku(d *acfunApp, at time.Duration) {
+	dp := d.player
+	if dp == nil || dp.live || dp.pl.vp == nil || at < 0 {
+		return
+	}
+	a.acfunSeekPlayer(dp, at)
 }
 
 // acfunEnsureComments loads the first comment page when the rail asks for it.
