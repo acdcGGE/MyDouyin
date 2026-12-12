@@ -2990,7 +2990,7 @@ func (a *app) pipView(c *ui.Context) {
 	a.syncAwake() // paused here while the main window builds no frame
 	a.pipVideo.begin(a.pip)
 	defer a.pipVideo.end()
-	box := ui.Box(c).Fill().Font(t.Font).DragWindow().HandleInput(func(ev ui.InputEvent) bool {
+	box := ui.Box(c).Fill().Font(t.Font).HandleInput(func(ev ui.InputEvent) bool {
 		if nav == nil || ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 {
 			return false
 		}
@@ -3150,6 +3150,10 @@ func (a *app) pipView(c *ui.Context) {
 				return fly(w, h, late)
 			})
 		}
+		// Controls above the picture keep their own presses and scrubs.
+		ui.Box(c.Key("pip-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
+			return a.pipPictureInput(ev, toggle)
+		})
 		if !box.Hovered() && !paused {
 			return
 		}
@@ -3202,6 +3206,40 @@ func (a *app) pipView(c *ui.Context) {
 			})
 		})
 	})
+}
+
+type pipPress struct {
+	x, y          float32
+	down, dragged bool
+}
+
+// DragWindow hands the press to the OS immediately, losing the release of a
+// plain click. Keep the grab point relative to the moving picture instead.
+func (a *app) pipPictureInput(ev ui.InputEvent, toggle func()) bool {
+	p := &a.pipPress
+	if ev.Button != 0 {
+		return false
+	}
+	if ev.Kind == ui.InputPointerDown {
+		*p = pipPress{x: ev.X, y: ev.Y, down: true}
+		return true
+	}
+	if !p.down || (ev.Kind != ui.InputPointerMove && ev.Kind != ui.InputPointerUp) {
+		return false
+	}
+	dx, dy := ev.X-p.x, ev.Y-p.y
+	p.dragged = p.dragged || dx*dx+dy*dy >= 16
+	if ev.Kind == ui.InputPointerUp {
+		p.down = false
+		if !p.dragged && !ev.Canceled {
+			toggle()
+			a.redraw()
+		}
+	} else if p.dragged && a.pip != nil {
+		x, y := a.pip.Position()
+		a.pip.SetPosition(x+int(math.Round(float64(dx))), y+int(math.Round(float64(dy))))
+	}
+	return true
 }
 
 // pipShapeButton is 小窗方向 in 小窗's bar (#371): 自动, 竖屏 or 横屏, a
