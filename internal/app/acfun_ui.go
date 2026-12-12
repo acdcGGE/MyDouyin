@@ -3197,7 +3197,8 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 								return true
 							}
 							if dp.finished {
-								a.acfunOpenStream(d)
+								// The end card covers the picture and owns the
+								// clicks; a tap on the bare backdrop does nothing.
 								return true
 							}
 							a.acfunTogglePlay(d)
@@ -3238,12 +3239,7 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 						}
 					})
 				} else if dp.finished {
-					ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).PassThrough().Children(func() {
-						ui.Text(c, tl("播放完毕")).FontSize(13).TextColor(white)
-						if ui.Button(c.Key("acfun-player-replay"), tl("重播")).Clicked() {
-							a.acfunOpenStream(d)
-						}
-					})
+					a.acfunEndScreen(c, d, dp, stageBounds)
 				} else if dp.paused && dp.pl.vp != nil {
 					ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
 						ui.Icon(c, iconPlay).Size(60, 60).TextColor(white).Opacity(0.85)
@@ -3437,6 +3433,148 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 			}
 		})
 	})
+}
+
+// acfunEndScreen replaces the picture once a video ends, as AcFun's web player
+// does: the UP's avatar, name, fans and 关注, the same actions as the control
+// bar, and the first six 为你推荐 covers. A cover plays on click.
+func (a *app) acfunEndScreen(c *ui.Context, d *acfunApp, dp *acfunPlayer, stage ui.Rect) {
+	if dp.live {
+		return
+	}
+	// 全屏 and 剧场 hide the rail, so 为你推荐 may not have been asked for yet.
+	if len(d.related.items) == 0 && !d.related.loading && !d.related.loaded && d.related.err == "" {
+		a.acfunLoadRelated(d, dp.video.ID)
+	}
+	over := ui.Column(c.Key("acfun-end")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+		Background(ui.RGBA(0, 0, 0, 0.86)).Padding(22, 34, 16, 34).Gap(14)
+	over.Children(func() {
+		ui.Row(c.Key("acfun-end-head")).FillWidth().Height(54).Gap(12).AlignItems(ui.Center).Children(func() {
+			av := ui.ButtonBase(c.Key("acfun-end-avatar")).Width(52).Height(52).Radius(26).Clip().
+				FocusRing(false).Background(ui.RGBA(255, 255, 255, 0.14)).Label(tl(dp.author.Name))
+			av.Children(func() {
+				if d.img != nil {
+					if bmp := d.img.getSized(dp.author.Avatar, 104); bmp != nil {
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+					}
+				}
+			})
+			if av.Clicked() {
+				a.acfunOpenUser(d, dp.author)
+			}
+			ui.Column(c.Key("acfun-end-namecol")).Gap(3).Children(func() {
+				name := ui.ButtonBase(c.Key("acfun-end-name")).FocusRing(false).Cursor(ui.CursorPointer).
+					Label(tl(dp.author.Name))
+				name.Children(func() {
+					ui.Text(c, tl(dp.author.Name)).FontSize(15).FontWeight(600).
+						TextColor(onOff(name.Hovered(), white, ui.RGBA(255, 255, 255, 0.92))).SingleLine()
+				})
+				if name.Clicked() {
+					a.acfunOpenUser(d, dp.author)
+				}
+				if dp.author.Name != "" {
+					ui.Text(c, tl(dp.author.Fans+" 粉丝")).FontSize(12).
+						TextColor(ui.RGBA(255, 255, 255, 0.55)).SingleLine()
+				}
+			})
+			a.acfunFollowButton(c, "acfun-end-follow", dp.author, true)
+			ui.Box(c).Grow(1)
+			ui.Row(c.Key("acfun-end-actions")).Gap(16).AlignItems(ui.Center).Children(func() {
+				a.acfunEndAction(c, "acfun-end-replay", iconPlay, "重播", false, func() { a.acfunOpenStream(d) })
+				a.acfunEndAction(c, "acfun-end-like", iconHeart, "点赞", dp.liked, func() { a.acfunToggleLike(d) })
+				a.acfunEndAction(c, "acfun-end-fav", iconStar, "收藏", dp.collected, func() { a.acfunToggleFavorite(d) })
+				a.acfunEndAction(c, "acfun-end-banana", iconBanana, "投蕉", dp.bananaed, func() { a.acfunThrowBanana(d) })
+				a.acfunEndAction(c, "acfun-end-share", iconShare, "分享", false, func() { a.acfunShare(d) })
+			})
+		})
+
+		items := d.related.items
+		if len(items) > 6 {
+			items = items[:6]
+		}
+		if len(items) == 0 {
+			ui.Column(c).Grow(1).Center().Children(func() {
+				ui.Text(c, tl(onOff(d.related.err != "", "加载推荐失败", "载入为你推荐中…"))).FontSize(12.5).
+					TextColor(ui.RGBA(255, 255, 255, 0.5))
+			})
+			return
+		}
+		w := stage.W - 68
+		if w <= 0 {
+			w = 860
+		}
+		const gap = 14
+		cellW := (w - 2*gap) / 3
+		if cellW < 100 {
+			cellW = 100
+		}
+		ui.Column(c.Key("acfun-end-grid")).FillWidth().Gap(gap).Children(func() {
+			for row := 0; row < 2; row++ {
+				ui.Row(c.Key(fmt.Sprintf("acfun-end-row:%d", row))).FillWidth().Gap(gap).
+					AlignItems(ui.Start).Children(func() {
+					for col := 0; col < 3; col++ {
+						i := row*3 + col
+						if i >= len(items) {
+							ui.Box(c).Width(cellW)
+							continue
+						}
+						a.acfunEndThumb(c, d, items[i], cellW, i)
+					}
+				})
+			}
+		})
+	})
+}
+
+// acfunEndAction is one icon-over-label button of the end card's action row.
+func (a *app) acfunEndAction(c *ui.Context, key string, icon *ui.SVG, label string, on bool, click func()) {
+	b := ui.ButtonBase(c.Key(key)).Width(46).Gap(4).AlignItems(ui.Center).FocusRing(false).Label(tl(label))
+	b.Children(func() {
+		ui.Icon(c, icon).Size(18, 18).TextColor(onOff(on, pal.accent, onOff(b.Hovered(), white, ui.RGBA(255, 255, 255, 0.8))))
+		ui.Text(c, tl(label)).FontSize(11).
+			TextColor(onOff(on, pal.accent, onOff(b.Hovered(), white, ui.RGBA(255, 255, 255, 0.62)))).SingleLine()
+	})
+	if b.Clicked() {
+		click()
+	}
+}
+
+// acfunEndThumb is one 为你推荐 cover on the end card: its picture with the view
+// and duration badges, then the title under it.
+func (a *app) acfunEndThumb(c *ui.Context, d *acfunApp, v acfun.Video, w float32, i int) {
+	b := ui.ButtonBase(c.Key(fmt.Sprintf("acfun-end-thumb:%d", i))).Width(w).Gap(6).AlignItems(ui.Start).
+		FocusRing(false).Label(tl(v.Title))
+	b.Children(func() {
+		cover := ui.Box(c).Width(w).Height(w * 9 / 16).Radius(8).Clip().
+			Background(ui.RGBA(255, 255, 255, 0.08))
+		cover.Children(func() {
+			if d.img != nil {
+				if bmp := d.img.getSized(v.Cover, coverEdge); bmp != nil {
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+				}
+			}
+			if b.Hovered() {
+				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.1))
+			}
+			if v.Views != "" {
+				ui.Row(c).Absolute().Left(6).Bottom(6).Height(20).PaddingX(6).Radius(5).
+					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
+					ui.Text(c, tl(v.Views)).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
+				})
+			}
+			if v.Duration > 0 {
+				ui.Row(c).Absolute().Right(6).Bottom(6).Height(20).PaddingX(6).Radius(5).
+					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
+					ui.Text(c, tl(clockShort(v.Duration))).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
+				})
+			}
+		})
+		ui.Text(c, tl(v.Title)).FontSize(12.5).
+			TextColor(onOff(b.Hovered(), white, ui.RGBA(255, 255, 255, 0.86))).MaxLines(2)
+	})
+	if b.Clicked() {
+		a.acfunPlay(d, v)
+	}
 }
 
 // acfunDanmakuComposer is the line under the controls where a bullet is written.

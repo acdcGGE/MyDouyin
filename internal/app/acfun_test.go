@@ -685,6 +685,54 @@ func TestAcfunBananaRank(t *testing.T) {
 	}
 }
 
+func TestAcfunEndScreen(t *testing.T) {
+	a := withRoots(&app{
+		pages:        []*page{stub("推荐", 1)},
+		posted:       make(chan func(), 64),
+		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
+		volume:       1,
+		speeds:       [modeCount]float64{modeAcfun: 1},
+		mode:         modeAcfun,
+		openAcfunStream: func(_ context.Context, rawURL string, opts media.StreamOptions, _, _ bool) (players, error) {
+			return players{vp: &fakeHGVideoPlayer{url: rawURL, opts: opts, dur: 2 * time.Minute, volume: 1, speed: 1}}, nil
+		},
+	})
+	d := &acfunApp{svc: &fakeAcfunService{}}
+	a.ac = d
+	tt := newTester(a)
+	t.Cleanup(func() { a.acfunClose(d) })
+
+	a.acfunPlay(d, acfun.Video{ID: "49040851", Title: "测试视频一"})
+	if !drainDrama(a, tt, func() bool { return d.player != nil && d.player.pl.vp != nil }) {
+		t.Fatalf("player did not open: %+v", d.player)
+	}
+	if !drainDrama(a, tt, func() bool { return len(d.related.items) > 0 }) {
+		t.Fatalf("推荐 did not load: %+v", d.related)
+	}
+
+	d.player.finished = true
+	// No rail, so the click below can only land on the card's own thumbnails.
+	d.player.railClosed = true
+	tt.Frame()
+	// The card carries the UP's identity and the same actions as the bar.
+	if !tt.HasText("阿婆主甲") || !tt.HasText("1.2万 粉丝") || !tt.HasText("关注") {
+		t.Fatalf("end card missing the UP: %q", tt.Texts())
+	}
+	for _, want := range []string{"重播", "点赞", "收藏", "投蕉", "分享"} {
+		if !tt.HasText(want) {
+			t.Fatalf("end card missing %q: %q", want, tt.Texts())
+		}
+	}
+
+	// A thumbnail plays: 为你推荐's second entry opens its video.
+	if err := tt.Click("推荐视频B"); err != nil {
+		t.Fatalf("click recommended thumb: %v", err)
+	}
+	if !drainDrama(a, tt, func() bool { return d.player != nil && d.player.video.ID == "3002" }) {
+		t.Fatalf("thumb did not play: %+v", d.player.video)
+	}
+}
+
 func TestAcfunModeViewFlow(t *testing.T) {
 	svc := &fakeAcfunService{}
 	a := withRoots(&app{
