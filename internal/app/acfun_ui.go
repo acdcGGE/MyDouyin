@@ -1851,7 +1851,7 @@ func (a *app) acfunBananaRow(c *ui.Context, d *acfunApp, it acfun.BananaItem, i 
 		})
 		ui.Row(c.Key("acfun-banana-count")).Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl("香蕉")).FontSize(11.5).TextColor(pal.faint).SingleLine()
-			ui.Text(c, rawStr(acfunCountText(it.Bananas))).FontSize(13).FontWeight(700).TextColor(pal.accent).SingleLine()
+			ui.Text(c, rawStr(acfunCountLabel(it.Bananas))).FontSize(13).FontWeight(700).TextColor(pal.accent).SingleLine()
 		})
 	})
 	if b.Clicked() {

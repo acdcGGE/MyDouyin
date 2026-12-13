@@ -765,6 +765,7 @@ func (a *app) acfunClose(d *acfunApp) {
 	}
 	a.acfunCloseLogin(d)
 	a.acfunClosePlayer(d)
+	a.acfunCloseWebPage(d)
 	a.ac = nil
 }
 
@@ -4861,6 +4862,16 @@ func acfunCountText(n int64) string {
 		return strconv.FormatInt(n, 10)
 	}
 	return fmt.Sprintf("%.1f万", float64(n)/10000)
+}
+
+// acfunCountLabel is a counter as the window shows it: 12.3K in the English
+// UI, AcFun's 万 in Chinese. A plain number is not a sentence, so callers
+// still wrap it in rawStr for the i18n audit.
+func acfunCountLabel(n int64) string {
+	if uiEnglish.Load() {
+		return countEnglish(n)
+	}
+	return acfunCountText(n)
 }
 
 // formatAcCoins produces the same shape as AcFun's "DisplaySendAmount":
