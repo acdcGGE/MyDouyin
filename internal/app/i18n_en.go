@@ -2333,7 +2333,6 @@ var enText = map[string]string{
 	"加载抖音会话失败":                "Couldn't load Douyin chats",
 	"暂无可分享的抖音会话":              "No Douyin chats available",
 	"私信发送失败，请在抖音模式查看会话":       "Couldn't send. Check the chat in Douyin mode.",
-	"已发送":          "Sent",
 	"分享：复制链接":      "Share: copy link",
 	"听音频":          "Listen to audio",
 	"听抖音":          "Listen on Douyin",
