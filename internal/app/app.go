@@ -222,6 +222,7 @@ type page struct {
 	gen          int  // counts refreshes: a page fetched before one is dropped
 	done         bool // next returned its last page
 	msg          string
+	order        worksSort
 	paused       bool       // playback state while another page is open
 	authorID     string     // an author's works, where is_top is meaningful
 	worksFeed    *sheetFeed // TA的作品 feed backing this page, for bidirectional newer-works paging (#567)
@@ -430,6 +431,8 @@ type app struct {
 	sugFor          string
 	sugSeq          int  // the search box's changes, the last of which a suggestion waits for
 	dms             *dms // the direct messages open beside the page, or nil
+	hiddenDMs       hiddenDMs
+	fetchDMs        func() ([]dy.Chat, error)
 
 	mentionSeq int // invalidates a pending mention lookup on another click or navigation
 
@@ -854,7 +857,9 @@ type notes struct {
 // show of them that the messages leave out, and what a click plays at once;
 // one asked for and not yet read has no ID.
 type dms struct {
-	chats     []dy.Chat
+	chats     []dy.Chat // unfiltered, so hiding a row never shifts open
+	sync      syncGate
+	account   string
 	open      int
 	loading   bool
 	msg       string
@@ -986,10 +991,18 @@ func (a *app) sendDirectMessage(d *dms) {
 					})
 				case errors.Is(err, dy.ErrVerify):
 					showErr("需要完成验证，验证后请再点发送")
-					if !a.verifyFor(d, "/aweme/v1/web/im/spotlight/relation/?device_platform=webapp&aid=6383&channel=channel_pc_web&count=1&source=coldup", func() {
-						showErr("验证已完成，请再点发送")
-					}, nil) {
-						a.web.destroy()
+					passed := func() { showErr("验证已完成，请再点发送") }
+					var challenge *dy.IMVerifyError
+					if errors.As(err, &challenge) {
+						failed := func() { showErr("私信验证未完成，请在抖音 App 查看提示后再试") }
+						if a.loginOpen || !a.verifyPanel(d, passed, failed, func(ctx context.Context, _ int) bool {
+							result, err := a.web.Eval(ctx, challenge.Script())
+							return err == nil && string(result) == "true"
+						}) {
+							failed()
+						}
+					} else {
+						a.verifyFor(d, "/aweme/v1/web/im/spotlight/relation/?device_platform=webapp&aid=6383&channel=channel_pc_web&count=1&source=coldup", passed, nil)
 					}
 				default:
 					showErr(err.Error())
@@ -1051,17 +1064,8 @@ func (a *app) playShare(d *dms, s dy.Share) {
 // notifications; reading them marks nothing read.
 func (a *app) openDMs() {
 	a.sheet, a.notes = nil, nil
-	d := &dms{open: -1, loading: true}
-	a.dms = d
-	go func() {
-		chats, err := a.c.Chats()
-		a.post(func() {
-			d.loading, d.chats = false, chats
-			if err != nil {
-				d.msg = err.Error()
-			}
-		})
-	}()
+	a.dms = &dms{open: -1, loading: true, account: a.me.ID}
+	a.refreshDMs(a.dms)
 }
 
 // openNotes shows the notifications, in the place of the comments.
@@ -2517,6 +2521,7 @@ type sheetFeed struct {
 	// answers (loadAuthorProfile), and where the grid is scrolled to.
 	profile *dy.User
 	list    ui.ListState
+	order   worksSort
 
 	// TA的作品's 正在播放 pressed: the video playing is looked for until it
 	// shows (locatePlaying), and how many pages that has fetched.
@@ -2573,6 +2578,9 @@ func (sh *sheet) feed(t sheetTab) *sheetFeed {
 // loading, all there, or failed.
 func (f *sheetFeed) videos() (vs []dy.Video, busy, done bool, msg string) {
 	p := f.page
+	if f.order.hot() {
+		f.order.rank(p, f.items, true)
+	}
 	if p == nil {
 		return f.items, f.busy, f.done, f.msg
 	}
@@ -2673,6 +2681,9 @@ func (a *app) showSheetTab(sh *sheet, t sheetTab) {
 	if t == sheetTabComments {
 		if len(sh.items) == 0 && sh.next != nil {
 			a.moreComments(sh)
+		}
+		if a.signedIn && !a.isTikTok() {
+			a.web.warm()
 		}
 	} else if f := sh.feed(t); len(f.items) == 0 && f.page == nil {
 		a.moreFeed(sh, t)
