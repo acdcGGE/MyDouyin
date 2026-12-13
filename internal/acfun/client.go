@@ -104,6 +104,10 @@ type AuthService interface {
 	Profile(ctx context.Context) (Account, error)
 }
 
+// ErrNotSignedIn is what the signed-in endpoints answer while the session
+// cookies no longer name anyone: AcFun replies HTTP 200 with result != 0.
+var ErrNotSignedIn = errors.New("acfun: not signed in")
+
 // Account is the signed-in AcFun user.
 type Account struct {
 	UserID string
@@ -246,7 +250,7 @@ func (c *Client) Profile(ctx context.Context) (Account, error) {
 		return Account{}, err
 	}
 	if env.Result != 0 {
-		return Account{}, errors.New("acfun: not signed in")
+		return Account{}, ErrNotSignedIn
 	}
 	id := firstNonEmpty(env.Info.UserID.String(), env.UserInfo.UserID.String())
 	name := plainText(firstNonEmpty(env.Info.UserName, env.UserInfo.UserName))
@@ -3028,12 +3032,10 @@ func (c *Client) articleFromSSR(ctx context.Context, articleID string) (Article,
 		Likes     int64  `json:"likeCount"`
 		Stows     int64  `json:"stowCount"`
 		Bananas   int64  `json:"bananaCount"`
-		Channels  []struct {
-			Name string `json:"name"`
-		} `json:"channel"` // SSR has channel as an object in an array sometimes
-		Channel struct {
-			Name string `json:"parentName"`
-		} `json:"channel"` // sometimes a single object
+		// SSR serves channel either as one object or as an array of them, and
+		// encoding/json drops both fields when two share a tag, so take the
+		// raw value and read whichever shape it is below.
+		Channel json.RawMessage `json:"channel"`
 		User struct {
 			Href   string `json:"href"`
 			Name   string `json:"name"`
@@ -3047,10 +3049,7 @@ func (c *Client) articleFromSSR(ctx context.Context, articleID string) (Article,
 	if err := json.Unmarshal(html[start:end], &info); err != nil {
 		return Article{}, err
 	}
-	chName := info.Channel.Name
-	if chName == "" && len(info.Channels) > 0 {
-		chName = info.Channels[0].Name
-	}
+	chName := articleChannelName(info.Channel)
 	a := Article{
 		ID:          strconv.FormatInt(info.ArticleID, 10),
 		Title:       plainText(info.Title),
@@ -3078,6 +3077,29 @@ func (c *Client) articleFromSSR(ctx context.Context, articleID string) (Article,
 	}
 	a.Body = body.String()
 	return a, nil
+}
+
+// articleChannelName reads the channel name out of the two shapes AcFun's
+// article SSR state uses: a single {"name": ...} object, or an array of them.
+func articleChannelName(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var one struct {
+		Name       string `json:"name"`
+		ParentName string `json:"parentName"`
+	}
+	if json.Unmarshal(raw, &one) == nil {
+		return firstNonEmpty(one.Name, one.ParentName)
+	}
+	var many []struct {
+		Name       string `json:"name"`
+		ParentName string `json:"parentName"`
+	}
+	if json.Unmarshal(raw, &many) == nil && len(many) > 0 {
+		return many[0].Name
+	}
+	return ""
 }
 
 var (

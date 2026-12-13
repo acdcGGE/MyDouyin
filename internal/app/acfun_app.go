@@ -3998,8 +3998,6 @@ func (a *app) acfunOpenStream(d *acfunApp) {
 				defer mcancel()
 				meta, merr := d.svc.BangumiEpisodeInfo(mctx, bangumiID, itemVideoID)
 				if merr == nil {
-					fmt.Printf("[AcFun DEBUG] BangumiEpisodeInfo: Title=%q Views=%d Danmakus=%d CommentCount=%d Favorites=%d Bananas=%d\n",
-						meta.Title, meta.Views, meta.Danmakus, meta.CommentCount, meta.Favorites, meta.Bananas)
 					if play.Title == "" {
 						play.Title = meta.Title
 					}
@@ -4019,8 +4017,6 @@ func (a *app) acfunOpenStream(d *acfunApp) {
 					play.Liked = meta.Liked
 					play.Collected = meta.Collected
 					play.Bananaed = meta.Bananaed
-				} else {
-					fmt.Printf("[AcFun DEBUG] BangumiEpisodeInfo FAILED: %v\n", merr)
 				}
 			}
 		} else if dp.live {

@@ -72,8 +72,11 @@ func (a *app) acfunLoadCookies(d *acfunApp) {
 }
 
 func (a *app) acfunFetchProfile(d *acfunApp) {
+	if d == nil {
+		return
+	}
 	auth, ok := d.svc.(acfun.AuthService)
-	if d == nil || !ok || !auth.LoggedIn() {
+	if !ok || !auth.LoggedIn() {
 		return
 	}
 	go func() {
@@ -81,7 +84,12 @@ func (a *app) acfunFetchProfile(d *acfunApp) {
 		acc, err := auth.Profile(ctx)
 		cancel()
 		if err != nil {
-			if strings.Contains(err.Error(), "HTTP 401") {
+			// AcFun answers HTTP 200 with result != 0 for an expired session,
+			// and 401/403 once the cookie is gone: any of them means the saved
+			// session is dead, so the UI must stop claiming to be signed in.
+			if errors.Is(err, acfun.ErrNotSignedIn) ||
+				strings.Contains(err.Error(), "HTTP 401") ||
+				strings.Contains(err.Error(), "HTTP 403") {
 				a.post(func() {
 					if a.ac == d {
 						a.acfunExpireSession(d)
