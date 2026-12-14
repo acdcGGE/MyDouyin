@@ -165,13 +165,19 @@ type Detail struct {
 }
 
 type Comment struct {
-	ID         string `json:"id"`
-	Author     string `json:"author"`
-	Avatar     string `json:"avatar"`
-	Text       string `json:"text"`
-	TimeText   string `json:"timeText"`
-	LikeCount  int64  `json:"likeCount"`
-	ReplyCount int64  `json:"replyCount"`
+	ID         string         `json:"id"`
+	Author     string         `json:"author"`
+	Avatar     string         `json:"avatar"`
+	Text       string         `json:"text"`
+	TimeText   string         `json:"timeText"`
+	LikeCount  int64          `json:"likeCount"`
+	ReplyCount int64          `json:"replyCount"`
+	Replies    []CommentReply `json:"replies,omitempty"`
+}
+
+type CommentReply struct {
+	Author string `json:"author"`
+	Text   string `json:"text"`
 }
 
 type CommentPage struct {
@@ -187,6 +193,7 @@ type PlayRequest struct {
 	EpisodeIndex int            `json:"episodeIndex"`
 	EpisodeID    string         `json:"episodeId"`
 	Quality      string         `json:"quality"`
+	AudioQuality string         `json:"audioQuality,omitempty"`
 	Extra        map[string]any `json:"extra"`
 }
 
@@ -252,6 +259,7 @@ type PlaySession struct {
 	SkipIntroSec        int               `json:"skipIntroSec"`
 	SkipOutroSec        int               `json:"skipOutroSec"`
 	Qualities           []Quality         `json:"qualities"`
+	AudioQualities      []Quality         `json:"audioQualities,omitempty"`
 	Routes              []RouteRef        `json:"routes"`
 	Episodes            []Episode         `json:"episodes"`
 	CurrentEpisodeIndex int               `json:"currentEpisodeIndex"`
@@ -307,7 +315,9 @@ type SearchSection struct {
 	Error     string      `json:"error"`
 	ErrorCode string      `json:"errorCode,omitempty"`
 	// NextCursor pages a single-mode search; "" when there is no more.
-	NextCursor string `json:"nextCursor,omitempty"`
+	NextCursor   string   `json:"nextCursor,omitempty"`
+	LocalType3   []string `json:"localType3,omitempty"`
+	SkippedType3 []string `json:"skippedType3,omitempty"`
 }
 
 type QRStart struct {

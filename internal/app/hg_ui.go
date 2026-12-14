@@ -171,6 +171,7 @@ func (a *app) hgTopBar(c *ui.Context, h *hgApp) {
 			if a.query != "" {
 				if iconButton(c.Key("hg-search-clear"), iconClose, 12, pal.muted, "清空搜索").Clicked() {
 					a.query = ""
+					a.cancelSuggestions()
 					h.sugs, h.sugFor = nil, ""
 				}
 			}
@@ -1388,7 +1389,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 						if num <= 0 {
 							num = i + 1
 						}
-						watched := hasHist && ((histEntry.EpisodeID != "" && histEntry.EpisodeID == ep.ID) || (histEntry.EpisodeIndex > 0 && histEntry.EpisodeIndex == num))
+						watched := hasHist && histEntry.HasWatched(ep.ID, num)
 						epLabel := fmt.Sprintf("第%d集", num)
 						btnLabel := epLabel
 						epSaving, epSaved := false, false
@@ -1489,7 +1490,7 @@ func (a *app) hgSeriesGrid(c *ui.Context, h *hgApp, key string, l *hgSeriesList,
 		return
 	}
 	w, _ := a.roomSize(c)
-	inner := max(320, w-contentLeft-24-barGutter-16)
+	inner := max(320, w-a.pageLeft()-24-barGutter-16)
 	cardW, gap, rowGap := float32(180), float32(16), float32(22)
 	if a.hgDenseGrid {
 		cardW, gap, rowGap = 120, 10, 14

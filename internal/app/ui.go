@@ -400,6 +400,7 @@ func (a *app) view(c *ui.Context) {
 	a.syncMinSize(c)
 	a.clearStage = false
 	defer a.syncWindowButtons()
+	defer a.refreshTrayMenu()
 	var p *page
 	if a.isShortVideo() {
 		p = a.cur()
@@ -959,6 +960,7 @@ func (a *app) view(c *ui.Context) {
 		a.splitWin.Invalidate()
 	}
 	a.biliInvalidateWindows()
+	a.liveInvalidateWindows()
 }
 
 // The search field's room in the top bar, between what is at its left (back
@@ -985,7 +987,7 @@ func (a *app) searchField(c *ui.Context) (left, width float32) {
 		r = w - 330
 	}
 	l, r = l+topGap, r-topGap
-	mid := contentLeft + (w-contentLeft)/2
+	mid := (w + a.pageLeft()) / 2
 	if width = min(searchMaxW, 2*min(mid-l, r-mid)); width >= 220 {
 		return mid - width/2, width
 	}
@@ -1082,7 +1084,7 @@ func (a *app) searchList(c *ui.Context) {
 			ui.Text(c, tl("抖音热搜")).FontSize(12).FontWeight(600).TextColor(pal.faint).Margin(2, 10, 6, 10)
 		}
 		for i, w := range words {
-			row := ui.Row(c.Key(w)).Height(34).PaddingX(10).Gap(10).Radius(8).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(tl(w))
+			row := ui.Row(c.Key(fmt.Sprintf("search-word:%d:%s", i, w))).Height(34).PaddingX(10).Gap(10).Radius(8).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(tl(w))
 			row.HandleInput(func(ev ui.InputEvent) bool {
 				if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
 					a.query = w
@@ -1474,7 +1476,7 @@ func (a *app) topBar(c *ui.Context, p *page) {
 			}
 			if a.query != "" && iconButton(c.Key("search-clear"), iconClose, 12, pal.muted, "清空搜索").Tooltip(tl("清空搜索")).Clicked() {
 				a.query, a.sugFor, a.sugs = "", "", nil
-				a.sugSeq++
+				a.cancelSuggestions()
 				in.Focus()
 			}
 			ui.Box(c).Width(1).Height(16).Background(pal.hairline)
@@ -1554,7 +1556,7 @@ func (s coverShape) minWidth() float32 {
 // via ui.List so off-screen covers are not built or retained in memory.
 func (a *app) grid(c *ui.Context, p *page) {
 	w, _ := a.roomSize(c)
-	inner := w - contentLeft - 24 - barGutter - 16 // the grid's padding, the row's
+	inner := w - a.pageLeft() - 24 - barGutter - 16 // the grid's padding, the row's
 	if a.notes != nil || a.dms != nil {
 		inner -= 360 + 16
 	}
@@ -1707,8 +1709,12 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) 
 	previewing := a.previews(p, i) && s.vp != nil
 	b.Children(func() {
 		cover := ui.Box(c).AspectRatio(p.covers.ratio()).Radius(10).Clip().Background(pal.well)
+		pictureReady := previewing && videoPictureReady(s.vp)
+		if pictureReady && nativePlayer(s.vp) {
+			cover.Background(ui.Color{}) // AVPlayerLayer sits behind the card.
+		}
 		cover.Children(func() {
-			if bmp := a.img.getSized(v.Cover, coverEdge); bmp != nil && !(previewing && videoPictureReady(s.vp)) {
+			if bmp := a.img.getSized(v.Cover, coverEdge); bmp != nil && !pictureReady {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
 			}
 			if previewing {
@@ -3021,6 +3027,9 @@ func (a *app) pipView(c *ui.Context) {
 		})
 	}
 	a.playerKeys(c, false, true)
+	if lcell != nil {
+		a.volumeKeys(c, false, func(d float64) { a.liveNudgeCellVolume(ls, d) })
+	}
 	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
 		if !c.ShortcutRepeated() {
 			a.togglePipAlwaysOnTop()
@@ -3242,7 +3251,7 @@ func (a *app) pipView(c *ui.Context) {
 		// Popovers pass outside presses through. The first click should only dismiss the menu.
 		if !*speedOpen {
 			ui.Box(c.Key("pip-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
-				return a.pipPictureInput(ev, toggle)
+				return a.pipPictureInput(ev, toggle, startPipSystemDrag)
 			})
 		}
 		if !box.Hovered() && !paused && !*speedOpen {
@@ -3310,9 +3319,10 @@ type pipPress struct {
 	clicked       bool // the OS counts presses even when the first one was a drag
 }
 
-// DragWindow hands the press to the OS immediately, losing the release of a
-// plain click. Keep the grab point relative to the moving picture instead.
-func (a *app) pipPictureInput(ev ui.InputEvent, toggle func()) bool {
+// Keep presses in the client for clicks and double clicks under 4 px (#620).
+// At 4 px, hand the drag to the OS for snapping (#643), falling back to
+// SetPosition where native dragging is unavailable.
+func (a *app) pipPictureInput(ev ui.InputEvent, toggle func(), startDrag func(*mygo.Window) bool) bool {
 	p := &a.pipPress
 	if ev.Button != 0 {
 		return false
@@ -3325,7 +3335,18 @@ func (a *app) pipPictureInput(ev ui.InputEvent, toggle func()) bool {
 		return false
 	}
 	dx, dy := ev.X-p.x, ev.Y-p.y
-	p.dragged = p.dragged || dx*dx+dy*dy >= 16
+	if !p.dragged && dx*dx+dy*dy >= 16 {
+		p.dragged, p.clicked = true, false
+		if ev.Kind == ui.InputPointerMove {
+			// ReleaseCapture can synchronously send a canceled pointer up.
+			drag := *p
+			*p = pipPress{}
+			if startDrag(a.pip) {
+				return true
+			}
+			*p = drag
+		}
+	}
 	if ev.Kind == ui.InputPointerUp {
 		p.down = false
 		double := p.clicked && ev.Clicks == 2
@@ -3410,6 +3431,7 @@ func pipChip(c *ui.Context, text, label, tip string) ui.Element {
 
 // redraw has both windows build again, after a change in the other one.
 func (a *app) redraw() {
+	a.refreshTrayMenu()
 	if a.win != nil {
 		a.win.Invalidate()
 	}
@@ -3420,6 +3442,7 @@ func (a *app) redraw() {
 		a.splitWin.Invalidate()
 	}
 	a.biliInvalidateWindows()
+	a.liveInvalidateWindows()
 }
 
 // The window's least size: what the dock, bars and rails need, or while a
@@ -3737,25 +3760,15 @@ func (a *app) showsBrandSwitcher() bool {
 	return a.pages[0] == p && !(p.grid && p.playing) && !(a.isMine(p) && a.mineFrom != nil)
 }
 
-// pageDockAtEdge reports whether the active mode parks its left dock off-edge
-// for hover slide-out: 播放时隐藏侧栏 (#331) or short-video theater playback (#548).
+// Short-video theater keeps its own slide-out dock even with auto-hide off.
 func (a *app) pageDockAtEdge() bool {
-	if a.split.on && !a.split.detached && a.split.zoomed {
-		return false
-	}
-	if !a.showsPlayer() {
-		return false
-	}
-	if a.theater {
-		return a.isShortVideo()
-	}
-	if a.mode == modeLive {
-		return false
+	if a.theater && a.showsPlayer() {
+		return a.isShortVideo() && !(a.split.on && !a.split.detached && a.split.zoomed)
 	}
 	if a.mode == modeBili && a.biliPlaying() && a.biliImmersiveWatch() && !a.commentsBelow {
 		return false
 	}
-	return a.dockAwayWhilePlaying
+	return a.dockAway()
 }
 
 // leftEdge resolves the single owner of the window's left edge (#538, #548).
@@ -3965,6 +3978,16 @@ func (a *app) toggleFullScreen() {
 		a.win.SetFullScreen(on)
 	}
 	a.theater = on || a.theaterPrev
+}
+
+func volumeWheel(nudge func(float64)) func(ui.InputEvent) bool {
+	return func(ev ui.InputEvent) bool {
+		delta, ok := wheelVolume(ev)
+		if ok {
+			nudge(delta)
+		}
+		return ok
+	}
 }
 
 // wheelVolume is how much a turn of the wheel, or a trackpad's swipe, ev
@@ -4277,7 +4300,8 @@ func (a *app) volumeButton(c *ui.Context) {
 	// Silent is muted, or a slider dragged to zero: either way the speaker
 	// offers sound, and a click brings it back.
 	silent := a.muted || a.volume == 0
-	b := iconButton(c.Key("volume"), onOff(silent, iconMuted, iconVolume), 17, white, onOff(silent, "取消静音", "静音"))
+	b := iconButton(c.Key("volume"), onOff(silent, iconMuted, iconVolume), 17, white, onOff(silent, "取消静音", "静音")).
+		HandleInput(volumeWheel(a.nudgeVolume))
 	if b.Clicked() {
 		if silent {
 			if a.volume == 0 {
@@ -5951,6 +5975,11 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 	if a.me.ID != "" && d.account != a.me.ID {
 		a.dms = nil
 		return
+	}
+	if a.dmWatch != nil && a.dmWatch.total > 0 {
+		if id := a.readingDM(); id != "" {
+			a.readDMs(id)
+		}
 	}
 	hidden := a.hiddenDMs[d.account]
 	hiddenCount := 0

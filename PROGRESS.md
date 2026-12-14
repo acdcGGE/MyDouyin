@@ -1,5 +1,20 @@
 # PROGRESS
 
+## Windows 红果首帧黑屏和 HEVC 解码失败（2026-12-14，#701）
+
+- 红果收到视频数据却连续 20 秒没有首帧时，用 Source Reader 重试同一条流。收到解码错误时立即重试。红果负责切换清晰度和重试，通用播放器不再重复下载同一档。
+- 如果 Windows 拒绝解码，播放器用内置 HEVC 解码器读取已下载的 MP4，音频仍由 Windows 解码。当前支持索引在前、带关键帧表的恒定帧率 MP4，限 8 位 4:2:0 有限范围，按 BT.709 转色，单帧最多 2,359,296 像素。分片 MP4 和 10 位视频仍依赖系统解码器。软解也失败时保留系统错误码和 HEVC 扩展安装入口。
+- 内置软解连续播放时，解码和 BT.709 转色并行进行。预读队列最多保留 36 帧 4:2:0 画面，1080p 的像素平面约占 107 MiB。拖动时停掉旧队列，暂停时保留已解出的帧。正常系统解码和清晰度选择保持原样。
+- 在 MSI（Windows 11，Core Ultra 9 185H）上用反馈剧集第 1 集的 1080p 原片做离屏测试。模拟系统拒绝输出 RGB32 后，从第 35 秒起播放 4 秒，交替测 5 轮，软解帧率中位数从 25.20 提高到 29.89 FPS，正常系统解码为 29.94 FPS。整集 2,614 帧用时 87.175 秒，视频时长 87.133 秒。首秒后音画时钟差中位数 7 毫秒，95 分位 47 毫秒，最大 188 毫秒。仍有短暂缓冲。测试进程每 3 秒采样的 Go 堆分配量最高 361 MiB。
+- macOS 上逐帧对比 360p、540p 和 1080p，7,842 帧的 RGBA 校验值与优化前一致，27 次跳转均与顺序播放一致。MSI 已装 HEVC 扩展，尚未在反馈者的 HD Graphics 4600 机器上实测。
+
+## MyTV 电视本机解析 T3 源（2026-12-14，#690）
+
+- 「设置 → 平台与账号」和 MyTV「片源」共用一个实验开关，默认关闭。已配对且桌面引擎可用时优先用桌面。开启后，在未配对、离线或引擎不可用时，Go 经已有的鉴权 WebSocket 调用 Android 的 `DexClassLoader`。没有新增监听端口或运行时依赖。
+- 只加载含 `classes.dex` 的只读 JAR。下载上限 32 MiB，归档展开和磁盘缓存上限各 96 MiB。单次调用最多等待 15 秒，失败按 JAR、类、站点和扩展参数组合记忆一分钟。片源页和搜索结果分别标出「本机可解析」与「必须伴侣」。
+- 第三方代码使用应用自身权限，只应启用可信订阅。超时和取消可停止等待并请求中断，不能强制结束忽略中断的代码。需要 JVM、额外原生库或 Spider 专用代理转发的源仍需伴侣。
+- Android TV API 31 ARM64 模拟器上，用 D8 编译测试 Spider，实测默认关闭不取 JAR、打开后片库和混合搜索返回结果、纯 JVM 源提示伴侣、冷启动保留开关并复用只读文件、关闭后恢复原提示。R8 映射保留三个 CatVod 宿主类名。未实测 Android TV 11 真机、Android 14 及以上的 ART、第三方订阅或真实桌面配对。
+
 ## 抖音私信发送（2026-12-13，#638）
 
 - 文字、表情、图片、视频和文件在发送前核对会话与网页登录状态，由抖音网页的 IM 身份组件补齐设备信息。附件仍由客户端上传。身份组件超时后不再发起发送请求。私信和分享统一解析 JSON 与 Protobuf 回执，遇到仅自己可见或回执缺失时不显示成功。
@@ -252,7 +267,7 @@
   - **整书节流缓存、TXT 导出与阅读快捷键（`30dbde1`）**：新增 `internal/fq/batch.go` 与 `internal/app/fq_batch.go`（默认 `1.0s + 0~600ms` 抖动、每 20 章休 6s、可随时取消、连错 5 次熔断、跳过锁定与已缓存章节、原子 `.part` 导出 UTF-8 TXT）；在 `shortcuts.go` 新增 `scopeFanqie` 与 8 项可自定义阅读快捷键（默认 `[`、`]`、`PageUp`、`PageDown`、`G`、`B`、`R`、`Cmd+F`），并修复副栏放大时 `playerKeys`/`playPause` 抢键及关闭查找栏后焦点残留。
   - **文档（`9a02581`）**：新增透明底 `docs/fanqie-icon.png`，更新 `README.md` 与 `README.en.md` 至八模式。
 - **已知局限与未验证项**：
-  - **#355 官方听书音色**：`ego-browser` 核查确认 `fanqienovel.com` 网页端无官方听书/TTS 接口（`BookShelf.js` 直接显示「浏览器暂不支持听书」）；官方服务端音色待后续协议抓包或 Sidecar 扩展。Linux 系统离线 TTS 使用 Piper（需自行安装 piper-tts 与中文模型，loong64 需配好 onnxruntime-cpu），也可改配 OpenAI 兼容服务。
+  - **#355 官方听书音色**：`ego-browser` 核查确认 `fanqienovel.com` 网页端无官方听书/TTS 接口（`BookShelf.js` 直接显示「浏览器暂不支持听书」）；官方服务端音色待后续协议抓包或 Sidecar 扩展。Linux 系统离线 TTS 返回 `ErrUnavailable`（可改配 OpenAI 兼容服务）。
   - **#354 云书架实测缺口**：`ego-browser` 禁用 CDP `Network.getCookies`，未能枚举 HttpOnly Cookie，需用 Go 侧仅带 `allowedFanqieCookies` 的真实登录态复测一次；实测 `multidetail` 与 `simple/info` 均省略 `author`，新同步书籍在打开详情/目录前不显示作者；云端阅读进度（`/api/reader/book/progress`）与分组/置顶字段未纳入本次范围（测试账号为空书架/空进度）。若官网后续启用 `x-secsdk-csrf-token`，需补 `HEAD /ttwid/check/` 握手（`csrf_session_id` 已入白名单）。
   - **出版物付费判定**：`app_reader.go` 仍保守将 `sale_type == "publication"` 判为 `paidPublication = true`；网页探测发现 `三体I`（`7475670062314032152`）在 `bookPayInfo["0"]` 为 VIP 而在 `bookPayInfo["1967"]` 免费。
   - **目录回退缓存**：`app_catalog.go` 失败回退写入 `fanqie-web` 快照后，`Service.Directory` 下次仍跳过 24h TTL 重试 App 通道。

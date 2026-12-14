@@ -201,6 +201,14 @@
     "canFollow": false,
     "followed": false
   },
+  "diagnosticsSnapshot": {
+    "report": "MyDouyin 0.3.12-tv (312)\n设备  Dangbei B3\nAndroid 9  SDK=28",
+    "version": "0.3.12",
+    "platform": "Android TV",
+    "osDetail": "Dangbei B3，Android 9",
+    "mode": "红果短剧（MyHongguo）",
+    "updatedAt": 1797177600000
+  },
   "diskListing": {
     "entries": [
       {
@@ -390,6 +398,7 @@
     "episodeIndex": 0,
     "episodeId": "",
     "quality": "",
+    "audioQuality": "30280",
     "extra": {}
   },
   "playSession": {
@@ -418,6 +427,18 @@
       {
         "id": "80",
         "label": "1080P 高清",
+        "active": true
+      }
+    ],
+    "audioQualities": [
+      {
+        "id": "30251",
+        "label": "Hi-Res 无损",
+        "active": false
+      },
+      {
+        "id": "30280",
+        "label": "高音质 192K",
         "active": true
       }
     ],
@@ -570,6 +591,7 @@
     "theme": "dark",
     "proxyUrl": "",
     "tvboxUseProxy": false,
+    "tvboxLocalT3": false,
     "skipLive": false,
     "hideDouyinPicks": true,
     "autoNext": true,
@@ -592,6 +614,7 @@
     "tiktokRegion": "US",
     "defaultMode": "tvbox",
     "preferredQuality": "1080P",
+    "biliAudioQuality": "flac",
     "hiddenModes": [
       "tiktok"
     ],
@@ -652,12 +675,27 @@
     "notes": "- 修复九宫格输入",
     "asset": "mydouyin-tv-0.2.91-arm64-v8a.apk"
   },
+  "tvboxSearch": {
+    "source": "tvbox",
+    "label": "影视",
+    "items": [],
+    "error": "",
+    "localType3": [
+      "本机站"
+    ],
+    "skippedType3": [
+      "伴侣站"
+    ]
+  },
   "tvboxSources": {
     "activeSubId": "sub-1",
     "disks": [],
     "engineUrl": "",
     "filterAds": true,
     "lives": [],
+    "localType3": [
+      "本机站"
+    ],
     "sites": [],
     "skippedType3": [],
     "subscriptions": [

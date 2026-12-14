@@ -97,6 +97,15 @@ func (h *hgStageHUD) want(now time.Time, px, py float32, over, pinned bool) (sho
 	return false, 0
 }
 
+type hgSeasonPreview struct {
+	season   hg.Season
+	episodes []hg.Episode
+	group    int
+	loading  bool
+	err      hg.ErrorInfo
+	cancel   context.CancelFunc
+}
+
 // hgPlayer manages active episode playback, 75% next-episode pre-resolution,
 // per-series progress checkpointing, danmaku playback, and the episode drawer.
 type hgPlayer struct {
@@ -110,6 +119,7 @@ type hgPlayer struct {
 	feed           bool // in 刷剧: the wheel and ↑/↓ move to another drama
 	epIdx          int
 	epGroup        int
+	preview        *hgSeasonPreview
 	drawerOpen     bool
 	drawerInit     bool
 	drawerFull     theaterDrawer
@@ -217,8 +227,15 @@ func (hp *hgPlayer) coverOf(idx int) string {
 func (hp *hgPlayer) epKey(idx int) string { return fmt.Sprintf("%s:%d", hp.series.ID, idx) }
 
 func (hp *hgPlayer) episodeNumber(idx int) int {
-	if hp != nil && idx >= 0 && idx < len(hp.episodes) && hp.episodes[idx].Index > 0 {
-		return hp.episodes[idx].Index
+	if hp == nil {
+		return idx + 1
+	}
+	return hgEpisodeNumber(hp.episodes, idx)
+}
+
+func hgEpisodeNumber(episodes []hg.Episode, idx int) int {
+	if idx >= 0 && idx < len(episodes) && episodes[idx].Index > 0 {
+		return episodes[idx].Index
 	}
 	return idx + 1
 }
@@ -299,6 +316,17 @@ type hgPlaybackStart struct {
 	mediaEngineErr error // retry this candidate with Source Reader
 }
 
+// A stalled Media Engine can leave a fully received HEVC stream at zero
+// pictures without ever reporting a codec HRESULT (#701).
+func hgStalledBeforePicture(vp videoPlayer, err error) bool {
+	p, ok := vp.(*streamPlayer)
+	if !ok || !errors.Is(err, errNoPicture) || p.lastPictures != 0 {
+		return false
+	}
+	bytes, _ := p.bytesProgress()
+	return bytes > 0
+}
+
 func hgSourceReaderError(code uint32) bool {
 	return runtime.GOOS == "windows" && (code == 0xc00d5212 || code == 0xc00d36b4)
 }
@@ -361,7 +389,7 @@ func hgStartPrewarm(pb hg.Playback, quality string, client *http.Client) (string
 	if strings.TrimSpace(pb.AudioURL) != "" {
 		return "", nil
 	}
-	opts := media.StreamOptions{Client: client, LoudnessNorm: loudnessNormNow.Load(), SplitMP4Audio: true}
+	opts := media.StreamOptions{Client: client, LoudnessNorm: loudnessNormNow.Load(), SplitMP4Audio: true, ManualReaderFallback: true}
 	if pb.Protected {
 		key, err := hg.DecodeKeyHex(pb.KeyHex)
 		if err != nil {
@@ -856,24 +884,7 @@ func (a *app) hgFetchPlayerEpisodes(hp *hgPlayer) {
 				hp.listErr = hg.ClassifyError(err)
 				return
 			}
-			hp.listLoaded = true
-			hp.listErr = hg.ErrorInfo{}
-			hp.episodes = eps
-			h.seenTrackUpdate(id, len(eps))
-			if len(eps) > 0 {
-				if hp.series.EpisodeCount == 0 {
-					hp.series.EpisodeCount = len(eps)
-				}
-				if hp.series.IsUpcoming() || hp.series.ReleaseStatus == hg.ReleaseUnknown {
-					hp.series.ReleaseStatus = hg.ReleaseReleased
-				}
-			} else if hp.series.ReleaseStatus == hg.ReleaseUnknown {
-				hp.series.ReleaseStatus = hg.ReleaseUpcoming
-			}
-			if top := h.top(); top != nil && top.kind == hgPagePlayer {
-				top.episodes = eps
-				top.series = hp.series
-			}
+			h.setPlayerEpisodes(hp, eps)
 			if len(eps) == 0 {
 				hp.errInfo = hg.ErrorInfo{}
 				return
@@ -888,6 +899,27 @@ func (a *app) hgFetchPlayerEpisodes(hp *hgPlayer) {
 			a.hgPlayEpisode(idx)
 		})
 	}()
+}
+
+func (h *hgApp) setPlayerEpisodes(hp *hgPlayer, eps []hg.Episode) {
+	hp.listLoading, hp.listLoaded = false, true
+	hp.listErr = hg.ErrorInfo{}
+	hp.episodes = eps
+	h.seenTrackUpdate(hp.series.ID, len(eps))
+	if len(eps) > 0 {
+		if hp.series.EpisodeCount == 0 {
+			hp.series.EpisodeCount = len(eps)
+		}
+		if hp.series.IsUpcoming() || hp.series.ReleaseStatus == hg.ReleaseUnknown {
+			hp.series.ReleaseStatus = hg.ReleaseReleased
+		}
+	} else if hp.series.ReleaseStatus == hg.ReleaseUnknown {
+		hp.series.ReleaseStatus = hg.ReleaseUpcoming
+	}
+	if top := h.top(); top != nil && top.kind == hgPagePlayer {
+		top.episodes = eps
+		top.series = hp.series
+	}
 }
 
 // hgPlayEpisode checkpoints the outgoing episode, releases its media player,
@@ -1049,9 +1081,54 @@ func (a *app) hgSetQuality(q string) {
 	a.hgLoadEpisodeStream(hp, ep, cachedPB, nil, "", pos, hgPlaybackStart{})
 }
 
-// hgPlayerSwitchSeason plays season sn in the player: the episode history
-// left off at, or with fromStart its first, as the season before ending does.
-func (a *app) hgPlayerSwitchSeason(sn hg.Season, fromStart bool) {
+func (hp *hgPlayer) clearPreview() {
+	if hp.preview != nil {
+		hp.preview.cancel()
+		hp.preview = nil
+	}
+}
+
+func (a *app) hgPreviewSeason(hp *hgPlayer, sn hg.Season) {
+	h := a.hg
+	if sn.IsUpcoming() {
+		a.toast = hgSeasonBaseLabel(sn, 0) + "暂未上线"
+		return
+	}
+	if sn.SeriesID == "" || h.svc == nil {
+		return
+	}
+	if p := hp.preview; p != nil && p.season.SeriesID == sn.SeriesID && (p.loading || len(p.episodes) > 0) {
+		return
+	}
+	hp.clearPreview()
+	if sn.SeriesID == hp.series.ID {
+		return
+	}
+	hp.picking = false
+	ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
+	p := &hgSeasonPreview{season: sn, loading: true, cancel: cancel}
+	hp.preview = p
+	svc := h.svc
+	go func() {
+		eps, err := svc.ListEpisodes(ctx, sn.SeriesID)
+		cancel()
+		a.post(func() {
+			if a.hg != h || h.player != hp || hp.preview != p {
+				return
+			}
+			p.loading = false
+			if err != nil {
+				p.err = hg.ClassifyError(err)
+				return
+			}
+			p.episodes = eps
+		})
+	}()
+}
+
+// A drawer selection supplies the exact list and index. Automatic transitions
+// and the season shortcut load a new list and start at the first or resumed episode.
+func (a *app) hgPlayerSwitchSeason(sn hg.Season, fromStart bool, eps []hg.Episode, idx int) {
 	h := a.hg
 	if h == nil || h.player == nil || sn.SeriesID == "" || sn.SeriesID == h.player.series.ID {
 		return
@@ -1064,6 +1141,7 @@ func (a *app) hgPlayerSwitchSeason(sn hg.Season, fromStart bool) {
 	if hp.pl.vp != nil && !hp.finished {
 		a.hgCheckpoint(true)
 	}
+	hp.clearPreview()
 	hp.releasePlayer()
 	h.seenTrackUpdate(sn.SeriesID, sn.EpisodeCount)
 	hp.series = hg.Series{
@@ -1106,7 +1184,13 @@ func (a *app) hgPlayerSwitchSeason(sn hg.Season, fromStart bool) {
 		top.episodes = nil
 		top.epIdx = 0
 	}
-	a.hgFetchPlayerEpisodes(hp)
+	if len(eps) > 0 {
+		hp.listGen++
+		h.setPlayerEpisodes(hp, eps)
+		a.hgPlayEpisode(idx)
+	} else {
+		a.hgFetchPlayerEpisodes(hp)
+	}
 	a.hgFetchPlayerDetail(hp)
 	if hp.drawerOpen && hp.drawerTab == hgDrawerTabInfo {
 		a.hgLoadPlayerRelated(hp)
@@ -1135,6 +1219,7 @@ func (a *app) hgPlayerSwitchSeries(target hg.Series) {
 	if hp.pl.vp != nil && !hp.finished {
 		a.hgCheckpoint(true)
 	}
+	hp.clearPreview()
 	hp.releasePlayer()
 	hp.series = target
 	h.seenTrackUpdate(target.ID, target.EpisodeCount)
@@ -1334,7 +1419,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				// keeps its pitch at any speed (#223), encrypted single MP4s
 				// too, which most episodes are; a stream it cannot split plays
 				// with its sound as before.
-				opts := media.StreamOptions{Client: svc.MediaClient(), DASH: cand.dash, SplitAudio: cand.dash != nil}
+				opts := media.StreamOptions{Client: svc.MediaClient(), DASH: cand.dash, SplitAudio: cand.dash != nil, ManualReaderFallback: true}
 				if cand.dash == nil {
 					opts.DecryptKey = key
 					opts.SplitMP4Audio = true
@@ -1347,7 +1432,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 					err                    error
 					readerTried, viaReader bool
 				)
-				openReader := func() {
+				openReader := func() error {
 					readerTried = true
 					ro := opts
 					ro.SourceReader = true
@@ -1356,9 +1441,11 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 					if viaReader = readerErr == nil; !viaReader {
 						log.Printf("hongguo: Source Reader could not open stream %d: %v", i, readerErr)
 					}
+					return readerErr
 				}
-				if i == start.candidate {
-					err = start.mediaEngineErr // Media Engine already rejected this encode
+				retry := i == start.candidate && start.mediaEngineErr != nil
+				if retry {
+					err = start.mediaEngineErr
 				}
 				if readerFirst && err == nil {
 					openReader() // on failure, Media Engine may play it after all
@@ -1385,11 +1472,14 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 					}
 					engineBack = engineBack || err == nil && readerTried
 				}
-				rejected := !viaReader && hgSourceReaderError(hg.ClassifyError(err).Code)
-				if rejected && !readerTried && !onlyUnsupported {
+				if !readerTried && !onlyUnsupported && (retry || hgSourceReaderError(hg.ClassifyError(err).Code)) {
 					log.Printf("hongguo: Media Engine rejected stream %d (%v), opening it with Source Reader", i, err)
-					openReader()
+					readerErr := openReader()
 					readerNeeded = readerNeeded || viaReader
+					// A stall has no HRESULT. The reader can now tell us why.
+					if errors.Is(err, errNoPicture) {
+						err = readerErr
+					}
 				}
 				if viaReader || err == nil {
 					if cand.nextRendition < len(candidates) {
@@ -1400,7 +1490,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 					}
 					return pl, nil
 				}
-				if rejected || onlyUnsupported {
+				if onlyUnsupported || hgSourceReaderError(hg.ClassifyError(err).Code) {
 					i = cand.nextRendition - 1 // neither decoder plays this encode; its mirrors share it
 				}
 				lastErr = err
@@ -1612,6 +1702,7 @@ func (a *app) hgReleasePlayer() {
 		hp := a.hg.player
 		a.hgCheckpoint(true)
 		a.hgFlushDeferredUploads(a.hg, a.hg.auth.gen)
+		hp.clearPreview()
 		hp.releasePlayer()
 		hp.listGen++
 		hp.closePrefetch()
@@ -1704,6 +1795,7 @@ func (hp *hgPlayer) togglePicker() {
 }
 
 func (hp *hgPlayer) showEpisodes() {
+	hp.clearPreview()
 	hp.drawerOpen, hp.drawerInit, hp.drawerTab = true, true, hgDrawerTabEpisodes
 }
 
@@ -1765,7 +1857,7 @@ func (a *app) hgNextSeason(hp *hgPlayer) {
 		i := (cur + n) % len(hp.seasons)
 		if sn := hp.seasons[i]; !sn.IsUpcoming() && sn.SeriesID != hp.series.ID {
 			hp.showEpisodes()
-			a.hgPlayerSwitchSeason(sn, false)
+			a.hgPlayerSwitchSeason(sn, false, nil, 0)
 			a.indicate("选季", a.hgSeasonLabel(sn, i))
 			return
 		}
@@ -1859,7 +1951,7 @@ func (a *app) hgTickAt(hp *hgPlayer, at, dur time.Duration, now time.Time) {
 		switch {
 		case info.UnsupportedCodec != "":
 			return
-		case hgSourceReaderError(info.Code) && hp.readerRetry != nil:
+		case hp.readerRetry != nil && (hgSourceReaderError(info.Code) || hgStalledBeforePicture(hp.pl.vp, perr)):
 			pb := hp.pb
 			cached = &pb
 			start = hgPlaybackStart{candidate: *hp.readerRetry, mediaEngineErr: perr}
@@ -1946,7 +2038,7 @@ func (a *app) hgTickAt(hp *hgPlayer, at, dur time.Duration, now time.Time) {
 					id := hp.series.ID
 					a.post(func() {
 						if a.hg == h && h.player == hp && hp.series.ID == id {
-							a.hgPlayerSwitchSeason(next, true)
+							a.hgPlayerSwitchSeason(next, true, nil, 0)
 							a.toast = "已自动连播下一季：" + label
 						}
 					})
@@ -2128,6 +2220,9 @@ func (a *app) hgPlayerView(c *ui.Context, h *hgApp, p *hgPage) {
 		hp.drawerInit = true
 	}
 	hp.drawerFull.follow(a.theater, &hp.drawerOpen)
+	if !hp.drawerOpen || hp.drawerTab != hgDrawerTabEpisodes {
+		hp.clearPreview()
+	}
 
 	if a.commentsBelow && hp.drawerOpen { // 互动面板位置 下方: the panel under the video (#325)
 		stage, panel := func() { a.hgStage(c, h, hp) }, func() { a.hgEpisodeDrawer(c, h, hp) }
@@ -2294,11 +2389,15 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 		return false
 	}
 	fav := hgIsFavorited(h, hp.series.ID)
-	epNum := hp.episodeNumber(hp.epIdx)
 	padL, padR := a.windowButtonsInset(c, 16)
 	row := ui.Row(c.Key("hg-stage-top")).Absolute().Top(0).Left(0).Right(0).Padding(14, padR, 28, padL).Gap(10).
 		AlignItems(ui.Center).Opacity(alpha).
 		Gradient(ui.RGBA(0, 0, 0, 0.56), ui.RGBA(0, 0, 0, 0), 180)
+	available := row.Bounds().W - padL - padR
+	compact := hp.feed && row.Bounds().W > 0 && available < onOff(uiEnglish.Load(), float32(940), 760)
+	if compact {
+		row.Gap(5)
+	}
 	if !active {
 		row.PassThrough()
 	} else if a.theater && !a.fullScreen() {
@@ -2316,12 +2415,21 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 			}
 		}
 		ui.Text(c, tl(hgFirstNonEmpty(hp.series.Title, "剧集播放"))).FontSize(15).FontWeight(700).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
-		if len(hp.episodes) > 0 {
+		var episode string
+		switch {
+		case hp.feed && len(hp.episodes) > 0:
+			episode = fmt.Sprintf("第 %d/%d 集", hp.episodeNumber(hp.epIdx), len(hp.episodes))
+		case hp.feed && hp.series.EpisodeCount > 0:
+			episode = fmt.Sprintf("共 %d 集", hp.series.EpisodeCount)
+		case len(hp.episodes) > 0:
+			episode = fmt.Sprintf("第 %d 集", hp.episodeNumber(hp.epIdx))
+		}
+		if episode != "" {
 			ui.Row(c).Height(24).PaddingX(9).Radius(12).Shrink(0).AlignItems(ui.Center).Background(ui.RGBA(255, 255, 255, 0.16)).Children(func() {
-				ui.Text(c, tl(fmt.Sprintf("第 %d 集", epNum))).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
+				ui.Text(c, tl(episode)).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
 			})
 		}
-		if hp.feed && a.hgFeedBar(c) {
+		if hp.feed && a.hgFeedBar(c, compact) {
 			hovered = true
 		}
 		if hp.pl.vp != nil {
@@ -2341,7 +2449,8 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 		}
 		if hp.series.ID != "" {
 			favLabel := onOff(fav, "已追剧", "追剧")
-			fb := ui.ButtonBase(c.Key("hg-stage-fav")).Height(28).PaddingX(10).Gap(5).Radius(14).
+			iconOnly := compact && available < onOff(uiEnglish.Load(), float32(580), 480)
+			fb := ui.ButtonBase(c.Key("hg-stage-fav")).Height(28).PaddingX(onOff(iconOnly, float32(6), 10)).Gap(5).Radius(14).
 				AlignItems(ui.Center).FocusRing(false).Label(tl(favLabel))
 			if fb.Hovered() {
 				hovered = true
@@ -2353,12 +2462,16 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 			}
 			fb.Children(func() {
 				ui.Icon(c, onOff(fav, iconHeartFill, iconHeart)).Size(13, 13).TextColor(onOff(fav, pal.accent, white))
-				ui.Text(c, tl(favLabel)).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
+				if !iconOnly {
+					ui.Text(c, tl(favLabel)).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
+				}
 			})
 			if fb.Clicked() {
 				a.hgToggleFavorite(hp.series)
 			}
-			hgFollowCount(c, hp.series.FollowCount, 12, ui.RGBA(255, 255, 255, 0.78))
+			if !compact || available >= 620 {
+				hgFollowCount(c, hp.series.FollowCount, 12, ui.RGBA(255, 255, 255, 0.78))
+			}
 		}
 	})
 	return hovered
@@ -2929,13 +3042,7 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 	if a.muted || a.volume == 0 {
 		icon = iconMuted
 	}
-	wheel := func(ev ui.InputEvent) bool {
-		d, ok := wheelVolume(ev)
-		if ok {
-			a.nudgeVolume(d)
-		}
-		return ok
-	}
+	wheel := volumeWheel(a.nudgeVolume)
 	b := iconButton(c.Key("hg-volume"), icon, 17, white, "音量").HandleInput(wheel)
 	if b.Clicked() {
 		hp.volumeOpen = !hp.volumeOpen
@@ -2975,15 +3082,7 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 }
 
 func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
-	var (
-		histEntry hg.WatchEntry
-		hasHist   bool
-		fav       bool
-	)
-	if h != nil && hp.series.ID != "" {
-		histEntry, hasHist = hgMergedProgress(h, hp.series.ID)
-	}
-	fav = hgIsFavorited(h, hp.series.ID)
+	fav := hgIsFavorited(h, hp.series.ID)
 
 	a.panelWidth(ui.Column(c.Key("hg-drawer")), hgDrawerWidth).Radius(12).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		// Series header
@@ -3105,71 +3204,77 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 			return
 		}
 
-		// Multi-season pills
-		if len(hp.seasons) > 1 {
-			ui.ScrollHorizontal(c.Key("hg-drawer-seasons")).Height(34+barGutter).Padding(6, 14, barGutter, 14).Gap(6).AlignItems(ui.Center).Children(func() {
-				for i, sn := range hp.seasons {
-					label := a.hgSeasonLabel(sn, i)
-					on := sn.SeriesID == hp.series.ID
-					if a.hgSeasonPill(c, fmt.Sprintf("pseason:%s:%d", sn.SeriesID, i), label, on, sn.IsUpcoming()) {
-						a.hgPlayerSwitchSeason(sn, false)
-					}
-				}
-			})
+		id, eps, group := hp.series.ID, hp.episodes, &hp.epGroup
+		loading, listErr := hp.listLoading, hp.listErr
+		preview := hp.preview
+		if preview != nil {
+			id, eps, group = preview.season.SeriesID, preview.episodes, &preview.group
+			loading, listErr = preview.loading, preview.err
 		}
-
-		// Grouped episode tabs
-		if len(hp.episodes) > hgEpisodeGroupSize {
-			groups := (len(hp.episodes) + hgEpisodeGroupSize - 1) / hgEpisodeGroupSize
-			if hp.epGroup < 0 || hp.epGroup >= groups {
-				hp.epGroup = hp.epIdx / hgEpisodeGroupSize
+		// Keep both wrapping rows in the grid's scroll area, even under the video.
+		ui.Scroll(c.Key("hg-drawer-scroll:"+id)).Grow(1).MinHeight(0).Padding(10, hgDrawerPadX, 16, hgDrawerPadX).Gap(10).Children(func() {
+			if len(hp.seasons) > 1 {
+				ui.Row(c.Key("hg-drawer-seasons")).FillWidth().Wrap().Shrink(0).Gap(6).Children(func() {
+					for i, sn := range hp.seasons {
+						label := a.hgSeasonLabel(sn, i)
+						on := sn.SeriesID == id
+						if a.hgSeasonPill(c, fmt.Sprintf("pseason:%s:%d", sn.SeriesID, i), label, on, sn.IsUpcoming()) {
+							a.hgPreviewSeason(hp, sn)
+						}
+					}
+				})
 			}
-			ui.ScrollHorizontal(c.Key("hg-drawer-groups")).Height(34+barGutter).Padding(6, 14, barGutter, 14).Gap(6).AlignItems(ui.Center).Children(func() {
-				for g := range groups {
-					start := g * hgEpisodeGroupSize
-					end := min(len(hp.episodes), start+hgEpisodeGroupSize)
-					lo := hp.episodeNumber(start)
-					hi := hp.episodeNumber(end - 1)
-					label := fmt.Sprintf("%d-%d", lo, hi)
-					if a.hgPill(c, fmt.Sprintf("pepg:%d", g), label, hp.epGroup == g) {
-						hp.epGroup = g
-					}
-				}
-			})
-		}
 
-		// Episode grid
-		ui.Scroll(c.Key("hg-drawer-scroll")).Grow(1).Padding(10, hgDrawerPadX, 16, hgDrawerPadX).Children(func() {
-			if len(hp.episodes) == 0 {
+			groups := (len(eps) + hgEpisodeGroupSize - 1) / hgEpisodeGroupSize
+			if *group < 0 || *group >= groups {
+				*group = 0
+			}
+			showGrid := false
+			if groups > 1 {
+				ui.Row(c.Key("hg-drawer-groups")).FillWidth().Wrap().Shrink(0).Gap(6).Children(func() {
+					for g := range groups {
+						start := g * hgEpisodeGroupSize
+						end := min(len(eps), start+hgEpisodeGroupSize)
+						label := fmt.Sprintf("%d-%d", hgEpisodeNumber(eps, start), hgEpisodeNumber(eps, end-1))
+						if a.hgPill(c, fmt.Sprintf("pepg:%d", g), label, *group == g) {
+							*group = g
+							showGrid = true
+							hp.picking = false
+						}
+					}
+				})
+			}
+
+			if len(eps) == 0 {
 				switch {
-				case hp.series.IsUpcoming():
+				case preview == nil && hp.series.IsUpcoming():
 					ui.Text(c, tl(hgEmptyEpisodesNotice(hp.series, len(hp.seasons) > 1))).FontSize(12.5).TextColor(pal.faint)
-				case hp.listErr.Kind != hg.ErrKindNone:
+				case listErr.Kind != hg.ErrKindNone:
 					ui.Text(c, tl("剧集列表加载失败")).FontSize(12.5).TextColor(pal.faint)
-				case hp.listLoading:
+				case loading:
 					ui.Text(c, tl("正在加载剧集列表…")).FontSize(12.5).TextColor(pal.faint)
 				default:
 					ui.Text(c, tl("暂无可播放剧集")).FontSize(12.5).TextColor(pal.faint)
 				}
 				return
 			}
-			groups := (len(hp.episodes) + hgEpisodeGroupSize - 1) / hgEpisodeGroupSize
-			if hp.epGroup < 0 || hp.epGroup >= groups {
-				hp.epGroup = 0
-			}
-			start := hp.epGroup * hgEpisodeGroupSize
-			end := min(len(hp.episodes), start+hgEpisodeGroupSize)
+			histEntry, _ := hgMergedProgress(h, id)
+			start := *group * hgEpisodeGroupSize
+			end := min(len(eps), start+hgEpisodeGroupSize)
 			picking := hp.pickingEpisodes()
-			grid := ui.Row(c.Key(fmt.Sprintf("hg-drawer-grid:%d", hp.epGroup))).Wrap().Gap(hgEpisodeGap)
+			grid := ui.Row(c.Key(fmt.Sprintf("hg-drawer-grid:%d", *group))).FillWidth().Wrap().Shrink(0).Gap(hgEpisodeGap)
+			if showGrid {
+				grid.ScrollIntoView()
+			}
 			if w := grid.Bounds().W; w > 0 {
 				hp.pickCols = max(1, int((w+hgEpisodeGap)/(hgEpisodeCellW+hgEpisodeGap)))
 			}
 			grid.Children(func() {
 				for i := start; i < end; i++ {
-					ep := hp.episodes[i]
-					num := hp.episodeNumber(i)
-					active := i == hp.epIdx
-					watched := !active && hasHist && ((ep.ID != "" && histEntry.Positions[ep.ID] > 0) || (ep.ID != "" && histEntry.EpisodeID == ep.ID))
+					ep := eps[i]
+					num := hgEpisodeNumber(eps, i)
+					active := preview == nil && i == hp.epIdx
+					watched := !active && histEntry.HasWatched(ep.ID, num)
 					epLabel := fmt.Sprintf("%d", num)
 					eb := ui.ButtonBase(c.Key(fmt.Sprintf("dep:%s:%d", ep.ID, i))).Width(hgEpisodeCellW).Height(36).Radius(8).
 						Center().FocusRing(false).Label(tl(fmt.Sprintf("第%d集", num)))
@@ -3184,7 +3289,7 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 					case active:
 						eb.Background(pal.accent)
 					case watched:
-						eb.Background(pal.accent.Alpha(0.12)).Border(1, pal.accent.Alpha(0.35))
+						eb.Background(tvOKColor.Alpha(0.10)).Border(1, tvOKColor.Alpha(0.28))
 					case eb.Hovered():
 						eb.Background(pal.hover).Border(1, pal.cardHoverBd)
 					default:
@@ -3195,12 +3300,17 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 						if active {
 							tc = white
 						} else if watched {
-							tc = pal.accent
+							tc = pal.muted
+							ui.Box(c).Absolute().Left(4).Bottom(4).Size(5, 5).Radius(3).Background(tvOKColor).PassThrough().Label(tl("看过"))
 						}
 						ui.Text(c, tl(epLabel)).FontSize(13).FontWeight(onOff(active || watched, 700, 500)).TextColor(tc).SingleLine()
 					})
 					if eb.Clicked() {
-						a.hgPlayEpisodeSeamless(i)
+						if preview != nil {
+							a.hgPlayerSwitchSeason(preview.season, false, eps, i)
+						} else {
+							a.hgPlayEpisodeSeamless(i)
+						}
 					}
 				}
 			})

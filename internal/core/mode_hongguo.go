@@ -705,7 +705,7 @@ func (h *hongguoMode) cards(ss []hg.Series) []MediaCard {
 	return out
 }
 
-// hgCoverFormat says whether a cover is HEIC, which the TV decodes itself.
+// hgCoverFormat describes the upstream cover before content negotiation.
 func hgCoverFormat(u string) string {
 	if strings.Contains(strings.ToLower(u), "heic") {
 		return "heic"
@@ -915,7 +915,13 @@ func (h *hongguoMode) versionAdaptationCard(ad hg.Adaptation) MediaCard {
 }
 
 func (h *hongguoMode) Comments(ctx context.Context, id, cursor string) (CommentPage, error) {
-	p, err := h.svc.ListSeriesComments(ctx, id, cursor)
+	var p hg.CommentPage
+	var err error
+	if seriesID, epID, ok := strings.Cut(strings.TrimSpace(id), ":"); ok && seriesID != "" && epID != "" {
+		p, err = h.svc.ListEpisodeComments(ctx, seriesID, epID, cursor)
+	} else {
+		p, err = h.svc.ListSeriesComments(ctx, id, cursor)
+	}
 	if err != nil {
 		return CommentPage{}, hgError(err)
 	}
@@ -1535,7 +1541,7 @@ func (h *hongguoMode) Image(ctx context.Context, raw string) ([]byte, string, bo
 func hgImageType(data []byte) string {
 	if len(data) >= 12 && bytes.Equal(data[4:8], []byte("ftyp")) {
 		switch string(data[8:12]) {
-		case "heic", "heix", "hevc", "hevx", "mif1", "msf1":
+		case "heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1":
 			return "image/heic"
 		case "avif", "avis":
 			return "image/avif"
@@ -1646,7 +1652,7 @@ func (h *hongguoMode) Recent(ctx context.Context) ([]hub.Item, error) {
 	for _, e := range entries {
 		out = append(out, hub.Item{
 			Source: hub.Hongguo, ID: e.SeriesID, Episode: e.EpisodeIndex, Title: e.Title,
-			Cover: e.CoverURL, Progress: e.Position, WatchedAt: e.UpdatedAt,
+			Cover: e.CoverURL, Duration: e.Duration, Progress: e.Position, WatchedAt: e.UpdatedAt,
 		})
 	}
 	return out, nil

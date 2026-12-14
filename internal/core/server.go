@@ -49,6 +49,7 @@ func (c *Core) routes() http.Handler {
 	}
 	mode := func(pattern string, fn endpoint) { h(pattern, c.usingModes(fn)) }
 	h("GET /api/v1/health", c.health)
+	h("POST /api/v1/diagnostics/snapshot", c.putDiagnosticsSnapshot)
 	h("GET /api/v1/update", c.checkUpdate)
 	h("GET /api/v1/update/download", c.downloadStatus)
 	h("POST /api/v1/update/download", c.startDownload)
@@ -400,6 +401,7 @@ func (c *Core) searchMode(ctx context.Context, m Mode, q, cursor string) SearchS
 			return sec
 		}
 		sec.Items, sec.NextCursor = ans.s.Items, ans.s.NextCursor
+		sec.LocalType3, sec.SkippedType3 = ans.s.LocalType3, ans.s.SkippedType3
 	case <-ctx.Done(): // Douyin's and TikTok's searches take no context
 		sec.Error = hub.ErrTimeout
 	}
@@ -861,6 +863,13 @@ func (c *Core) applySettings(patch []byte) (Settings, error) {
 				if _, isPlugin := a.(*pluginMode); !isPlugin {
 					_ = a.SetProxy(cur.ProxyURL)
 				}
+			}
+		}
+	}
+	if old.TVBoxLocalT3 != cur.TVBoxLocalT3 {
+		if l := c.lazyModeOf(ModeTVBox); l != nil {
+			if tv, ok := l.loaded().(*tvboxMode); ok {
+				tv.applyLocalT3()
 			}
 		}
 	}

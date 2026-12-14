@@ -287,6 +287,7 @@ data class PlayRequest(
     val episodeId: String = "",
     val quality: String = "",
     val extra: JsonObject = EmptyExtra,
+    val audioQuality: String = "",
 )
 
 enum class StreamType { HLS, DASH, PROGRESSIVE }
@@ -358,6 +359,7 @@ data class PlaySession(
     val skipIntroSec: Int = 0,
     val skipOutroSec: Int = 0,
     val qualities: List<QualityOption> = emptyList(),
+    val audioQualities: List<QualityOption> = emptyList(),
     val routes: List<RouteOption> = emptyList(),
     val episodes: List<Episode> = emptyList(),
     val currentEpisodeIndex: Int = 0,
@@ -431,7 +433,11 @@ data class Comment(
     val timeText: String = "",
     val likeCount: Long = 0,
     val replyCount: Long = 0,
+    val replies: List<CommentReply> = emptyList(),
 )
+
+@Serializable
+data class CommentReply(val author: String = "", val text: String = "")
 
 @Serializable
 data class CommentPage(val items: List<Comment> = emptyList(), val nextCursor: String = "", val hasMore: Boolean = false)
@@ -445,6 +451,8 @@ data class SearchSection(
     val error: String = "",
     val nextCursor: String = "",
     val errorCode: String = "",
+    val localType3: List<String> = emptyList(),
+    val skippedType3: List<String> = emptyList(),
 ) {
     /** Stable key within a SearchResponse when a mode returns multiple categorized sections. */
     val sectionKey: String get() = if (kind.isEmpty()) source.id else "${source.id}:$kind"
@@ -544,8 +552,8 @@ data class TvboxSources(
     val lives: List<SourceEntry> = emptyList(),
     val activeSubId: String = "",
     val tmdbKey: String = "",
-    /** Type-3 (JAR) sites skipped because no desktop engine is paired. */
     val skippedType3: List<String> = emptyList(),
+    val localType3: List<String> = emptyList(),
 )
 
 /** [id] is a playable MyTV id (`remote:<disk>` + path): play it as `PlayRequest(tvbox, id)`. */
@@ -652,6 +660,7 @@ data class TvSettings(
     val shortVideoScale: VideoScaleMode = VideoScaleMode.FIT_CENTER,
     val proxyUrl: String = "",
     val tvboxUseProxy: Boolean = false,
+    val tvboxLocalT3: Boolean = false,
     val skipLive: Boolean = false,
     val hideDouyinPicks: Boolean = false,
     @SerialName("autoNext") val autoplayNext: Boolean = true,
@@ -671,6 +680,7 @@ data class TvSettings(
     val defaultMode: Mode = Mode.TVBOX,
     /** The definition Douyin and TikTok videos play in unless picked in the player; "" is 智能. */
     val preferredQuality: String = "",
+    val biliAudioQuality: String = "",
     /** Platforms hidden by the user; always leaves at least one platform visible. */
     val hiddenModes: List<Mode> = emptyList(),
     /** When true, future platforms not yet in [knownModes] default to hidden. */
@@ -806,4 +816,15 @@ data class CoreEndpoint(
     val remoteWebUrl: String = "",
     val token: String = "",
     val error: String = "",
+)
+
+/** Latest Android/TV diagnostic text shared over the LAN QR export page. */
+@Serializable
+data class DiagnosticsSnapshot(
+    val report: String = "",
+    val version: String = "",
+    val platform: String = "",
+    val osDetail: String = "",
+    val mode: String = "",
+    val updatedAt: Long = 0,
 )

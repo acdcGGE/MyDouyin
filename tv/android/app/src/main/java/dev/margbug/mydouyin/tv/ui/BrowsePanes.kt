@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,12 +30,17 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -42,6 +50,7 @@ import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.ChannelKind
 import dev.margbug.mydouyin.tv.core.ChannelTab
 import dev.margbug.mydouyin.tv.core.FeedPage
+import dev.margbug.mydouyin.tv.core.FilterGroup
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ModeInfo
@@ -64,6 +73,15 @@ fun ChannelPane(vm: AppViewModel, tab: ChannelTab) {
     Column(Modifier.fillMaxSize()) {
         if (searchable && !LocalCompactTouch.current) {
             ModeSearchBar(vm, info, tab)
+        }
+        if (vm.mode == Mode.BILI && tab.id == "mine") {
+            val collections = vm.feeds[vm.feedKey(vm.mode, tab.id)]?.filter?.get("tab") == "collections"
+            Row(Modifier.padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PillButton("概览", { vm.setFilter("tab", "") }, selected = !collections,
+                    onFocus = { if (it) vm.onNonCardContentFocused() })
+                PillButton("合集与订阅", { vm.setFilter("tab", "collections") }, selected = collections,
+                    onFocus = { if (it) vm.onNonCardContentFocused() })
+            }
         }
         Box(Modifier.weight(1f).fillMaxSize()) {
             when {
@@ -95,6 +113,7 @@ internal fun ModeSearchBar(vm: AppViewModel, info: ModeInfo, tab: ChannelTab) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(end = 12.dp),
         )
+        if (vm.mode == Mode.HONGGUO) HongguoLayoutButton(vm, Modifier.padding(end = 8.dp))
         PillButton(
             text = modeSearchButtonLabel(info),
             onClick = { vm.openModeSearch() },
@@ -105,8 +124,19 @@ internal fun ModeSearchBar(vm: AppViewModel, info: ModeInfo, tab: ChannelTab) {
 }
 
 @Composable
+internal fun HongguoLayoutButton(vm: AppViewModel, modifier: Modifier = Modifier) {
+    PillButton(
+        text = if (vm.hongguoList) "网格" else "列表",
+        onClick = vm::toggleHongguoLayout,
+        modifier = modifier,
+        onFocus = { if (it) vm.onNonCardContentFocused() },
+    )
+}
+
+@Composable
 private fun FeedPane(vm: AppViewModel, tab: ChannelTab) {
     val key = vm.feedKey(vm.mode, tab.id)
+    var filtersExpanded by rememberSaveable(key) { mutableStateOf(false) }
     val state = vm.feeds[key] ?: return StatusMessage("加载中…")
     when (val load = state.load) {
         Load.Loading -> StatusMessage("加载中…")
@@ -115,7 +145,9 @@ private fun FeedPane(vm: AppViewModel, tab: ChannelTab) {
             val page = load.value
             val asGrid = tab.kind == ChannelKind.GRID || tab.kind == ChannelKind.SHORT_FEED || tab.kind == ChannelKind.LIVE ||
                 page.shelves.isEmpty()
-            if (asGrid) GridFeed(vm, key, tab, page, state) else ShelvesFeed(vm, key, page)
+            if (asGrid) {
+                GridFeed(vm, key, tab, page, state, filtersExpanded) { filtersExpanded = !filtersExpanded }
+            } else ShelvesFeed(vm, key, page)
         }
     }
 }
@@ -223,11 +255,22 @@ internal fun gridFeedAspect(
     tab: ChannelTab,
     items: List<MediaCard>,
 ): Aspect = when {
+    // Hongguo's 3:4 posters differ from the 9:16 episodes they open.
+    mode == Mode.HONGGUO -> Aspect.PORTRAIT
     mode == Mode.DOUYIN && tab.id == "picks" -> Aspect.LANDSCAPE
     items.isNotEmpty() && items.all { it.aspect == Aspect.LANDSCAPE } -> Aspect.LANDSCAPE
     isVerticalMode -> Aspect.VERTICAL
     items.isNotEmpty() -> items.first().aspect
     else -> Aspect.LANDSCAPE
+}
+
+internal fun hongguoColumns(width: Dp, isTv: Boolean, list: Boolean): Int {
+    val minWidth = when {
+        list -> if (isTv) 320.dp else 272.dp
+        isTv -> 120.dp
+        else -> 90.dp
+    }
+    return tabletColumns(width, minWidth, 12.dp)
 }
 
 internal fun touchGridColumns(availableWidth: Dp, aspect: Aspect, spacing: Dp): Int = when {
@@ -236,30 +279,75 @@ internal fun touchGridColumns(availableWidth: Dp, aspect: Aspect, spacing: Dp): 
     else -> tabletColumns(availableWidth - 12.dp, cardWidth(aspect), spacing)
 }
 
-/** Filterable, paging grid: 4 landscape or 6 portrait cards per row on TV. */
+internal fun activeExtraFilterCount(groups: List<FilterGroup>, filter: Map<String, String>) =
+    groups.drop(2).count { group ->
+        val value = filter[group.key]
+        !value.isNullOrEmpty() && value != "-1" && value != group.options.firstOrNull()?.value
+    }
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GridFeed(vm: AppViewModel, key: String, tab: ChannelTab, page: FeedPage, state: FeedState) {
-    val items = page.items.ifEmpty { page.shelves.flatMap { it.items } }
-    val isTv = LocalIsTv.current
-    val mode = vm.mode
-    val aspect = gridFeedAspect(mode, vm.modeInfo().isVertical, tab, items)
-    Column(Modifier.fillMaxSize()) {
-        if (page.filters.isNotEmpty()) {
-            Column(Modifier.padding(bottom = 8.dp).focusRestorer(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                page.filters.forEach { group ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(group.label, style = MaterialTheme.typography.labelMedium, color = TvColors.textDim, modifier = Modifier.width(56.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp)) {
-                            itemsIndexed(group.options, key = { i, opt -> "${opt.value}:$i" }) { _, opt ->
-                                val selected = (state.filter[group.key] ?: group.options.first().value) == opt.value
-                                PillButton(opt.label, { vm.setFilter(group.key, opt.value) }, selected = selected)
-                            }
-                        }
+internal fun GridFilters(
+    groups: List<FilterGroup>,
+    filter: Map<String, String>,
+    filtersExpanded: Boolean,
+    toggleFilters: () -> Unit,
+    sideBySide: Boolean = false,
+    onSelect: (String, String) -> Unit,
+) {
+    if (groups.isEmpty()) return
+    Column(Modifier.padding(bottom = 8.dp).focusRestorer(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        @Composable
+        fun FilterRow(group: FilterGroup, showToggle: Boolean = false) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(group.label, style = MaterialTheme.typography.labelMedium, color = TvColors.textDim, modifier = Modifier.width(56.dp))
+                if (showToggle) {
+                    val count = activeExtraFilterCount(groups, filter)
+                    val label = when {
+                        filtersExpanded -> "收起筛选"
+                        count > 0 -> "筛选 · $count"
+                        else -> "筛选"
+                    }
+                    PillButton(label, toggleFilters, selected = filtersExpanded || count > 0)
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp)) {
+                    itemsIndexed(group.options, key = { i, opt -> "${opt.value}:$i" }) { _, opt ->
+                        val selected = (filter[group.key] ?: group.options.first().value) == opt.value
+                        PillButton(opt.label, { onSelect(group.key, opt.value) }, selected = selected)
                     }
                 }
             }
         }
+        if (sideBySide && groups.size == 2) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                groups.forEach { group -> Box(Modifier.weight(1f)) { FilterRow(group) } }
+            }
+        } else {
+            groups.take(2).forEachIndexed { i, group -> FilterRow(group, i == 1 && groups.size > 2) }
+        }
+        if (filtersExpanded && groups.size > 2) {
+            Column(Modifier.heightIn(max = 210.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                groups.drop(2).forEach { FilterRow(it) }
+            }
+        }
+    }
+}
+
+/** Filterable, paging grid. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GridFeed(
+    vm: AppViewModel, key: String, tab: ChannelTab, page: FeedPage, state: FeedState,
+    filtersExpanded: Boolean, toggleFilters: () -> Unit,
+) {
+    val items = page.items.ifEmpty { page.shelves.flatMap { it.items } }
+    val isTv = LocalIsTv.current
+    val mode = vm.mode
+    val aspect = gridFeedAspect(mode, vm.modeInfo().isVertical, tab, items)
+    val hongguo = mode == Mode.HONGGUO
+    val shortLandscape = hongguo && !isTv && !LocalCompactTouch.current && LocalConfiguration.current.screenHeightDp < 480
+    Column(Modifier.fillMaxSize()) {
+        GridFilters(page.filters, state.filter, filtersExpanded, toggleFilters, sideBySide = shortLandscape, onSelect = vm::setFilter)
         if (mode == Mode.HONGGUO && tab.id == "track" && state.filter["track"] == "reservations" && items.isNotEmpty()) {
             Text(
                 text = if (isTv) "按菜单键或长按确定键可移除「已上线」或取消预约" else "长按卡片可移除「已上线」或取消预约",
@@ -287,10 +375,14 @@ private fun GridFeed(vm: AppViewModel, key: String, tab: ChannelTab, page: FeedP
             return@Column
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val columns = if (isTv) {
-                if (aspect == Aspect.LANDSCAPE) 4 else 6
-            } else touchGridColumns(maxWidth, aspect, 16.dp)
             val inset = if (LocalCompactTouch.current) 0.dp else 6.dp
+            val list = hongguo && vm.hongguoList
+            val spacing = if (hongguo) 12.dp else 16.dp
+            val columns = when {
+                hongguo -> hongguoColumns(maxWidth - inset * 2, isTv, list)
+                isTv -> if (aspect == Aspect.LANDSCAPE) 4 else 6
+                else -> touchGridColumns(maxWidth, aspect, spacing)
+            }
             val grid = rememberLazyGridState()
             if (!isTv && page.hasMore) {
                 LaunchedEffect(grid, key, page.nextCursor, columns, items.size) {
@@ -308,8 +400,8 @@ private fun GridFeed(vm: AppViewModel, key: String, tab: ChannelTab, page: FeedP
                     modifier = Modifier.fillMaxSize().focusRestorer(),
                     state = grid,
                     contentPadding = PaddingValues(top = 10.dp, bottom = if (isTv) 120.dp else 20.dp, start = inset, end = inset),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(spacing),
+                    verticalArrangement = Arrangement.spacedBy(if (hongguo) 12.dp else 18.dp),
                 ) {
                     itemsIndexed(items, key = { i, c -> "${c.source.id}:${c.id}:$i" }) { i, card ->
                         val focusKey = "$key/grid/${card.id}/$i"
@@ -328,6 +420,7 @@ private fun GridFeed(vm: AppViewModel, key: String, tab: ChannelTab, page: FeedP
                             card = card,
                             aspect = aspect,
                             width = null,
+                            compactRow = list,
                             onClick = { vm.openCard(card, items, key) },
                             onLongClick = cardLongClick,
                             onFocused = {
@@ -369,6 +462,9 @@ internal fun gridEmptyState(
             )
             else -> GridEmptyState(message = "这里还没有内容")
         }
+    }
+    if (mode == Mode.BILI && tabId == "mine" && filter["tab"] == "collections") {
+        return GridEmptyState("还没有收藏的合集或订阅夹")
     }
     if (mode == Mode.BILI && tabId == "dynamic") {
         return GridEmptyState(

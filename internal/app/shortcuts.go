@@ -53,6 +53,7 @@ const (
 	actPlayPause keyActionID = iota
 	actSeekBack
 	actSeekForward
+	actSeekStart
 	actClear
 	actFullscreen
 	actTheater
@@ -139,6 +140,7 @@ var keyActions = [actCount]keyAction{
 	actPlayPause:   {"playPause", scopePlayer, "播放/暂停", key1(ui.KeySpace), nil},
 	actSeekBack:    {"seekBack", scopePlayer, "后退 5 秒，按住连续后退", []keyCombo{{0, ui.KeyLeft}, {0, ui.KeyA}}, nil},
 	actSeekForward: {"seekForward", scopePlayer, "前进 5 秒，按住 2 倍速播放", []keyCombo{{0, ui.KeyRight}, {0, ui.KeyD}}, nil},
+	actSeekStart:   {"seekStart", scopePlayer, "回到开头", key1(ui.Key0), nil},
 	actClear: {"clear", scopePlayer, "清屏", key1(ui.KeyJ), func(a *app, _ *slot) {
 		a.setClear(!a.clear)
 		if a.clear {
@@ -147,8 +149,8 @@ var keyActions = [actCount]keyAction{
 	}},
 	actFullscreen: {"fullscreen", scopePlayer, "全屏", key1(ui.KeyH), func(a *app, _ *slot) { a.toggleFullScreen() }},
 	actTheater:    {"theater", scopePlayer, "网页全屏", key1(ui.KeyY), func(a *app, _ *slot) { a.toggleTheater() }},
-	actVolumeUp:   {"volumeUp", scopePlayer, "增大音量", []keyCombo{{ui.Shift, ui.KeyEqual}}, func(a *app, _ *slot) { a.nudgeVolume(0.1) }},
-	actVolumeDown: {"volumeDown", scopePlayer, "减小音量", []keyCombo{{ui.Shift, ui.KeyMinus}}, func(a *app, _ *slot) { a.nudgeVolume(-0.1) }},
+	actVolumeUp:   {"volumeUp", scopePlayer, "增大音量", []keyCombo{{ui.Shift, ui.KeyEqual}}, func(a *app, _ *slot) { a.nudgeVolume(a.volumeKeyDelta()) }},
+	actVolumeDown: {"volumeDown", scopePlayer, "减小音量", []keyCombo{{ui.Shift, ui.KeyMinus}}, func(a *app, _ *slot) { a.nudgeVolume(-a.volumeKeyDelta()) }},
 	actSpeedUp:    {"speedUp", scopePlayer, "加速", key1(ui.KeyBracketRight), func(a *app, _ *slot) { a.nudgeSpeed(1) }},
 	actSpeedDown:  {"speedDown", scopePlayer, "减速", key1(ui.KeyBracketLeft), func(a *app, _ *slot) { a.nudgeSpeed(-1) }},
 	actSpeedReset: {"speedReset", scopePlayer, "恢复 1 倍速", key1(ui.KeyBackslash), func(a *app, _ *slot) { a.resetSpeed() }},
@@ -313,7 +315,7 @@ var keyGroups = []struct {
 	{"播放", []fixedKey{
 		{"↑ / ↓  或  W / S", "上一个/下一个（红果：上一集/下一集，刷剧里换一部或换一集）"},
 		{"?", "快捷键列表"},
-	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation}},
+	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actSeekStart, actClear, actFullscreen, actTheater, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation}},
 	{"窗口", []fixedKey{
 		{onOff(runtime.GOOS == "darwin", "⌘1 / ⌘2 / ⌘3 / ⌘4 / ⌘5 / ⌘6", "Ctrl + 1 / 2 / 3 / 4 / 5 / 6"), "切换短视频 / 红果短剧 / 视频社区 / 影视剧集 / 聚合直播 / 阅读听书（同组再按切换子频道）"},
 		{pinKeyName, "窗口置顶"},
@@ -507,7 +509,7 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 	}
 	// Existing custom bindings take precedence over defaults added later.
 	for _, id := range []keyActionID{
-		actNotInterested, actRecommend, actRotateVideo, actResetRotation,
+		actSeekStart, actNotInterested, actRecommend, actRotateVideo, actResetRotation,
 		actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason,
 		actCycleMode, actDownload, actLocalCategory, actLocalTrash, actSplit, actHGDownload,
 		actBiliFullscreen, actBiliTheater, actBiliLike, actBiliTriple,
@@ -809,6 +811,58 @@ func (a *app) seekBy() func(d time.Duration) {
 	return nil
 }
 
+// seekStart runs only where seekBy enables the seek keys. Hold-to-boost can
+// start before the stream loads, but a jump needs a player ready to seek.
+func (a *app) seekStart(c *ui.Context, pip bool) {
+	switch a.mode {
+	case modeDouyin, modeTikTok:
+		s := a.shownVideo()
+		if s == nil || (s.dec == nil && s.live == nil) {
+			return
+		}
+		a.seek(s, 0)
+	case modeHongguo:
+		if a.hg.player.pl.vp == nil {
+			return
+		}
+		a.hgSeek(a.hg.player, 0)
+	case modeBili:
+		if a.bili.player == nil || a.bili.player.pl.vp == nil {
+			return
+		}
+		a.biliSeek(a.bili.player, 0)
+	case modeYouTube:
+		yp := a.yt.player
+		if yp.pl.vp == nil || yp.isLive() || yp.duration() <= 0 {
+			return
+		}
+		yp.jump(0)
+		a.ytCheckpoint()
+	case modeRenren:
+		if a.rr.player.pl.vp == nil {
+			return
+		}
+		a.rrSeek(a.rr.player, 0)
+	case modeTVBox:
+		if a.tv.player.live || a.tv.player.pl.vp == nil {
+			return
+		}
+		a.tvSeek(a.tv.player, 0)
+	case modeXimalaya:
+		a.xmSeek(0)
+	default:
+		p := a.activePlugin()
+		if p == nil || p.player == nil || p.player.pl.vp == nil || p.player.isLive() {
+			return
+		}
+		a.pluginSeek(p.player, 0)
+	}
+	a.indicate("回到开头", "00:00")
+	if pip { // The minimized main stage cannot draw the indicator.
+		a.indicatorElsewhere(c)
+	}
+}
+
 // pipActs are the player's keys 小窗 takes as well as the seek keys (#371):
 // those for what it plays and shows, not those opening a panel or going
 // full screen in the main window, minimized behind it.
@@ -931,6 +985,13 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 	}
 	if seek == nil {
 		return
+	}
+	for _, k := range a.bound(actSeekStart).combos {
+		c.OnShortcut(k.mods, k.key, func() {
+			if !c.ShortcutRepeated() {
+				a.seekStart(c, pip)
+			}
+		})
 	}
 	back := func() {
 		if now := time.Now(); !c.ShortcutRepeated() || now.Sub(a.fwd.backAt) >= backEvery {
@@ -1070,9 +1131,46 @@ func (a *app) resetSpeed() {
 	a.indicate("倍速", "1x")
 }
 
+const maxVolumeStep = 25
+
+func (a *app) volumeStep() int {
+	if a.volumeStepPct == 0 {
+		return 10
+	}
+	return min(maxVolumeStep, max(1, a.volumeStepPct))
+}
+
+func (a *app) volumeKeyDelta() float64 { return float64(a.volumeStep()) / 100 }
+
+// Detached players also use ↑/↓. In the grid and PiP the arrows navigate.
+func (a *app) volumeKeys(c *ui.Context, arrows bool, nudge func(float64)) {
+	up := func() { nudge(a.volumeKeyDelta()) }
+	down := func() { nudge(-a.volumeKeyDelta()) }
+	if arrows {
+		c.OnShortcut(0, ui.KeyUp, up)
+		c.OnShortcut(0, ui.KeyDown, down)
+	}
+	for _, k := range a.bound(actVolumeUp).combos {
+		c.OnShortcut(k.mods, k.key, up)
+	}
+	for _, k := range a.bound(actVolumeDown).combos {
+		c.OnShortcut(k.mods, k.key, down)
+	}
+}
+
+// Remove floating point drift at whole percentages without rounding away
+// the smaller deltas from a trackpad.
+func nudgedVolume(base, delta float64) float64 {
+	v := base + delta
+	if rounded := math.Round(v*100) / 100; math.Abs(v-rounded) < 1e-9 {
+		return rounded
+	}
+	return v
+}
+
 // nudgeVolume turns the sound up or down by d, unmuted.
 func (a *app) nudgeVolume(d float64) {
-	a.setVolume(a.loudness()+d, false)
+	a.setVolume(nudgedVolume(a.loudness(), d), false)
 	a.indicate("音量", fmt.Sprintf("%d%%", int(math.Round(a.loudness()*100))))
 }
 

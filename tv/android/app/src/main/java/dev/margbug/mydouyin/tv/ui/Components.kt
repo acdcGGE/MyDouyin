@@ -251,6 +251,14 @@ internal fun Modifier.tvPointerClick(onClick: () -> Unit, onLongClick: (() -> Un
     }
 }
 
+internal fun jpegFallbackCoverUrl(url: String): String? {
+    val base = url.substringBefore('#')
+    if (!base.substringBefore('?').endsWith("/api/v1/image") || '?' !in base) return null
+    val query = base.substringAfter('?')
+    if (query.split('&').any { it.equals("format=jpeg", true) || it.equals("format=jpg", true) }) return null
+    return base + "&format=jpeg" + url.substring(base.length)
+}
+
 @Composable
 fun Cover(url: String, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop, alpha: Float = 1f) {
     val loader = LocalImageLoader.current
@@ -258,14 +266,21 @@ fun Cover(url: String, modifier: Modifier = Modifier, contentScale: ContentScale
         Box(modifier.background(TvColors.surfaceHigh))
         return
     }
+    var activeUrl by remember(url) { mutableStateOf(url) }
+    var loaded by remember(url) { mutableStateOf(false) }
     AsyncImage(
-        model = url,
+        model = activeUrl,
         imageLoader = loader,
+        onSuccess = { loaded = true },
+        onError = {
+            loaded = false
+            jpegFallbackCoverUrl(activeUrl)?.let { activeUrl = it }
+        },
         contentDescription = null,
         contentScale = contentScale,
         alpha = alpha,
         filterQuality = FilterQuality.Low,
-        modifier = modifier,
+        modifier = if (loaded) modifier else modifier.background(TvColors.surfaceHigh),
     )
 }
 
@@ -344,6 +359,7 @@ fun MediaCardView(
     modifier: Modifier = Modifier,
     /** Null fills the parent (grid cells). */
     width: Dp? = cardWidth(aspect),
+    compactRow: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     onFocused: (() -> Unit)? = null,
     restoreFocus: Boolean = false,
@@ -362,15 +378,41 @@ fun MediaCardView(
             onRestored()
         }
     }
+    val onFocus: (Boolean) -> Unit = {
+        focused = it
+        if (it) onFocused?.invoke()
+    }
+    if (compactRow) {
+        TvSurface(
+            onClick = onClick,
+            onLongClick = onLongClick,
+            modifier = modifier.fillMaxWidth().focusRequester(requester),
+            onFocus = onFocus,
+            focusScale = 1.02f,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Cover(coverUrl, Modifier.width(if (isTv) 78.dp else 66.dp).aspectRatio(aspect.ratio))
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val color = if (focused) TvColors.focusText else TvColors.text
+                    Text(card.title, style = MaterialTheme.typography.titleSmall, color = color,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val details = listOf(card.badge, card.subtitle.ifEmpty { card.author }, card.score)
+                        .filter { it.isNotBlank() }.joinToString(" · ")
+                    if (details.isNotEmpty()) {
+                        Text(details, style = MaterialTheme.typography.bodySmall, color = if (focused) color else TvColors.textDim,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        return
+    }
     Column(if (width != null) modifier.width(width) else modifier.fillMaxWidth()) {
         TvSurface(
             onClick = onClick,
             onLongClick = onLongClick,
             modifier = Modifier.fillMaxWidth().aspectRatio(aspect.ratio).focusRequester(requester),
-            onFocus = {
-                focused = it
-                if (it) onFocused?.invoke()
-            },
+            onFocus = onFocus,
         ) {
             if (card.isDynamicPostCard && coverUrl.isBlank()) {
                 DynamicTextCardSurface(card, Modifier.fillMaxSize())

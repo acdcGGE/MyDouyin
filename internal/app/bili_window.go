@@ -67,6 +67,7 @@ type biliWindow struct {
 	clear       bool
 	winBg       string
 	toast       string
+	picViewer   picViewer
 	indicator   indicator
 	fwd         forward
 	blurClick   blurResumeClick
@@ -752,7 +753,7 @@ func (bw *biliWindow) nudgeVolume(delta float64) {
 	if bw.muted {
 		base = 0
 	}
-	bw.setVolume(base+delta, false)
+	bw.setVolume(nudgedVolume(base, delta), false)
 	bw.indicate("音量", fmt.Sprintf("%d%%", int(math.Round(bw.volume*100))))
 }
 
@@ -834,6 +835,7 @@ func (bw *biliWindow) teardownPlayer() {
 		bw.player = nil
 	}
 	bw.dlPickerOpen = false
+	bw.picViewer = picViewer{}
 	bw.fwd = forward{}
 }
 
@@ -999,6 +1001,10 @@ func (bw *biliWindow) pictureInput(bp *biliPlayer) func(ui.InputEvent) bool {
 }
 
 func (bw *biliWindow) escape() {
+	if bw.picViewer.open {
+		bw.picViewer.open = false
+		return
+	}
 	if bw.dlPickerOpen {
 		bw.dlPickerOpen = false
 		return
@@ -1012,8 +1018,8 @@ func (bw *biliWindow) escape() {
 			bp.chaptersOpen = false
 			return
 		}
-		if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.sponsor.menuOpen || bp.accel.menuOpen {
-			bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false, false
+		if bp.audioOpen || bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.sponsor.menuOpen || bp.accel.menuOpen {
+			bp.audioOpen, bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false, false, false
 			bp.sponsor.menuOpen, bp.accel.menuOpen = false, false
 			return
 		}
@@ -1148,14 +1154,7 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 		}
 	})
 
-	c.OnShortcut(0, ui.KeyUp, func() { bw.nudgeVolume(0.1) })
-	c.OnShortcut(0, ui.KeyDown, func() { bw.nudgeVolume(-0.1) })
-	for _, k := range a.bound(actVolumeUp).combos {
-		c.OnShortcut(k.mods, k.key, func() { bw.nudgeVolume(0.1) })
-	}
-	for _, k := range a.bound(actVolumeDown).combos {
-		c.OnShortcut(k.mods, k.key, func() { bw.nudgeVolume(-0.1) })
-	}
+	a.volumeKeys(c, true, bw.nudgeVolume)
 
 	bindOnce(actSpeedUp, func() { bw.nudgeSpeed(1) })
 	bindOnce(actSpeedDown, func() { bw.nudgeSpeed(-1) })
@@ -1197,6 +1196,10 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 	}
 
 	if bp.pl.vp != nil {
+		bindOnce(actSeekStart, func() {
+			a.biliSeek(bp, 0)
+			bw.indicate("回到开头", "00:00")
+		})
 		back := func() {
 			if now := time.Now(); !c.ShortcutRepeated() || now.Sub(bw.fwd.backAt) >= backEvery {
 				bw.fwd.backAt = now
@@ -1225,20 +1228,17 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 	}
 }
 
-func (bw *biliWindow) topBar(c *ui.Context, bp *biliPlayer) {
+func (bw *biliWindow) topBar(c *ui.Context) {
 	a := bw.app
 	ui.Row(c.Key("bili-win-topbar")).Height(44).Padding(0, 12, 0, 14).Gap(8).AlignItems(ui.Center).DragWindow().Children(func() {
 		if !a.commentsBelow {
 			a.biliWatchLayoutToggle(c)
 		}
-		ui.Text(c, tl(bw.title())).FontSize(13.5).FontWeight(600).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		ui.Spacer(c)
 		pinLabel := onOff(bw.pinned, "取消置顶", "置顶")
 		if iconButton(c.Key("bili-win-pin"), onOff(bw.pinned, iconPinFilled, iconPin), 15, onOff(bw.pinned, pal.accent, pal.text), pinLabel).
 			Tooltip(tl(onOff(bw.pinned, "取消置顶播放窗口", "置顶播放窗口"))).Clicked() {
 			bw.togglePin()
-		}
-		if iconButton(c.Key("bili-win-close"), iconClose, 15, pal.muted, "关闭窗口").Tooltip(tl("关闭窗口")).Clicked() {
-			bw.close()
 		}
 	})
 }
@@ -1282,10 +1282,10 @@ func (bw *biliWindow) view(c *ui.Context) {
 	}
 	bw.video.rotation = &bw.rot
 	defer bw.video.end()
-	bw.video.off = bp == nil || bp.favOpen || bw.dlPickerOpen
+	modalOpen := (bp != nil && bp.favOpen) || bw.dlPickerOpen || bw.picViewer.open
+	bw.video.off = bp == nil || modalOpen
 
 	inputFocused := bp != nil && (c.Focused(bp.dmInputBox) || c.Focused(bp.cmInputBox))
-	modalOpen := (bp != nil && bp.favOpen) || bw.dlPickerOpen
 
 	root := ui.Box(c.Key(fmt.Sprintf("bili-win-root-%d", bw.id))).Fill().Font(t.Font)
 	bw.registerShortcuts(c, root, modalOpen || inputFocused)
@@ -1305,7 +1305,7 @@ func (bw *biliWindow) view(c *ui.Context) {
 			})
 		} else {
 			ui.Column(c.Key("bili-win-shell")).Fill().Children(func() {
-				bw.topBar(c, bp)
+				bw.topBar(c)
 				if bw.closed || bw.player == nil {
 					return
 				}
@@ -1321,6 +1321,7 @@ func (bw *biliWindow) view(c *ui.Context) {
 		a.biliDownloadPickerDialogFor(c, b, bw.player)
 	})
 
+	a.picViewerDialogFor(c, &bw.picViewer, bw.win, func(msg string) { a.biliNotify(bp, msg) })
 	if bw.indicator.fresh && !bw.indicator.drawn {
 		c.AddToast(ui.Toast{ID: "indicator", Title: tl(strings.TrimSpace(bw.indicator.label + " " + bw.indicator.value))})
 		bw.indicator = indicator{}
