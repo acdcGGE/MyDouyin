@@ -168,6 +168,78 @@ done
 echo ""
 echo "=== [3/3] Arch pkg ==="
 
+# hand_build_arch <local_bin_suffix> <pkg_arch>
+#
+# 手工打 pkg。macOS / 某些容器里的 makepkg 会报 "fakeroot: nested operation
+# not yet supported"（fakeroot 拒绝二次进入），这条路径只用一次 fakeroot，
+# 所以既能打 foreign arch，也能顶替失败的 makepkg。
+hand_build_arch() {
+  local local_arch=$1 pkg_arch=$2
+  echo ""
+  echo "-- $pkg_arch (hand-build + fakeroot) --"
+  rm -rf "$OUT_DIR/arch-$pkg_arch"
+  mkdir -p "$OUT_DIR/arch-$pkg_arch/pkg/usr/bin" \
+           "$OUT_DIR/arch-$pkg_arch/pkg/usr/share/icons/hicolor/512x512/apps" \
+           "$OUT_DIR/arch-$pkg_arch/pkg/usr/share/applications"
+
+  cp "$OUT_DIR/mydouyin_$local_arch" "$OUT_DIR/arch-$pkg_arch/pkg/usr/bin/mydouyin"
+  cp "$ICON_SRC" "$OUT_DIR/arch-$pkg_arch/pkg/usr/share/icons/hicolor/512x512/apps/mydouyin.png"
+  cp "$DESKTOP_SRC" "$OUT_DIR/arch-$pkg_arch/pkg/usr/share/applications/mydouyin.desktop"
+  chmod 0755 "$OUT_DIR/arch-$pkg_arch/pkg/usr/bin/mydouyin"
+  chmod 0644 "$OUT_DIR/arch-$pkg_arch/pkg/usr/share/icons/hicolor/512x512/apps/mydouyin.png"
+  chmod 0644 "$OUT_DIR/arch-$pkg_arch/pkg/usr/share/applications/mydouyin.desktop"
+  find "$OUT_DIR/arch-$pkg_arch/pkg" -type d -exec chmod 0755 {} \;
+
+  # 依赖行在 fakeroot 外层展开，避免内部 heredoc 拿不到数组
+  local dep_block=""
+  for d in "${ARCH_DEPENDS[@]}"; do dep_block+="depend = ${d}"$'\n'; done
+
+  # MTREE 必须在 pkgroot 外面生成（不能把 MTREE 自己也塞进 MTREE 里），
+  # 然后拷进去。fakeroot 保证 owner/权限正确。
+  fakeroot bash -c "
+    cd '$OUT_DIR/arch-$pkg_arch'
+
+    cat > pkg/.PKGINFO <<PKGEOF
+pkgname = mydouyin
+pkgver = $VER-$PKGREL
+pkgdesc = 多平台视频客户端
+url = https://github.com/acdcGGE/MyDouyin
+builddate = \$(date +%s)
+packager = MyDouyin <acdcgge@users.noreply.github.com>
+size = \$(du -sb pkg | cut -f1)
+arch = $pkg_arch
+license = MIT
+${dep_block}PKGEOF
+
+    cat > pkg/.BUILDINFO <<BEOF
+format = 2
+pkgname = mydouyin
+pkgbase = mydouyin
+pkgver = $VER-$PKGREL
+pkgarch = $pkg_arch
+pkgbuild_sha256sum = abc123
+builddate = \$(date +%s)
+buildenv = full
+options = strip !debug !lto
+BEOF
+
+    mkdir -p tmptree && cd pkg
+    bsdtar -cf ../tmptree/.MTREE \
+      --format=mtree \
+      --options='!all,use-set,type,uid,gid,mode,size,link,time' .
+    cd .. && cp tmptree/.MTREE pkg/.MTREE && rm -rf tmptree
+  "
+
+  local out_file="$OUT_DIR/mydouyin-$VER-$PKGREL-$pkg_arch.pkg.tar.zst"
+  rm -f "$out_file"
+  cd "$OUT_DIR/arch-$pkg_arch/pkg"
+  # 关键：--transform='s,^\./,,' 把 archive 根的 ./ 剥掉，否则 pacman 认不出 .PKGINFO
+  tar --zstd --transform='s,^\./,,' -cf "$out_file" .
+  cd "$OUT_DIR"
+  rm -rf "$OUT_DIR/arch-$pkg_arch"
+  ls -lh "$out_file"
+}
+
 # --- x86_64 (makepkg) ---
 if [[ -z "$ONLY_ARCH" || "$ONLY_ARCH" == "amd64" ]]; then
   echo ""
@@ -203,8 +275,15 @@ package() {
 }
 EOF
   cd /tmp/mypkgbuild
-  makepkg -sf --noconfirm 2>&1 | tail -5
-  mv mydouyin-*.pkg.tar.zst "$OUT_DIR/"
+  if makepkg -sf --noconfirm 2>&1 | tail -5 && compgen -G 'mydouyin-*.pkg.tar.zst' >/dev/null; then
+    mv mydouyin-*.pkg.tar.zst "$OUT_DIR/"
+  else
+    # 有的环境 fakeroot 不允许二次进入（makepkg: nested operation not yet
+    # supported），别让整条发布链断在这里：退回一次 fakeroot 的手工打包。
+    echo "  ⚠ makepkg 失败（见上），退回手工打包"
+    cd "$OUT_DIR" && rm -rf /tmp/mypkgbuild
+    hand_build_arch amd64 x86_64
+  fi
   cd "$OUT_DIR" && rm -rf /tmp/mypkgbuild
 fi
 
@@ -215,70 +294,7 @@ for row in "${ARCHES[@]}"; do
   [[ "$pkg_arch" == "x86_64" ]] && continue  # 上面 makepkg 已经做了
   if [[ -n "$ONLY_ARCH" && "$ONLY_ARCH" != "$local_arch" ]]; then continue; fi
   [[ ! -f "$OUT_DIR/mydouyin_$local_arch" ]] && { echo "二进制缺失: $local_arch"; continue; }
-
-  echo ""
-  echo "-- $pkg_arch (hand-build + fakeroot) --"
-  rm -rf "$OUT_DIR/arch-$pkg_arch"
-  mkdir -p "$OUT_DIR/arch-$pkg_arch/pkg/usr/bin" \
-           "$OUT_DIR/arch-$pkg_arch/pkg/usr/share/icons/hicolor/512x512/apps" \
-           "$OUT_DIR/arch-$pkg_arch/pkg/usr/share/applications"
-
-  cp "$OUT_DIR/mydouyin_$local_arch" "$OUT_DIR/arch-$pkg_arch/pkg/usr/bin/mydouyin"
-  cp "$ICON_SRC" "$OUT_DIR/arch-$pkg_arch/pkg/usr/share/icons/hicolor/512x512/apps/mydouyin.png"
-  cp "$DESKTOP_SRC" "$OUT_DIR/arch-$pkg_arch/pkg/usr/share/applications/mydouyin.desktop"
-  chmod 0755 "$OUT_DIR/arch-$pkg_arch/pkg/usr/bin/mydouyin"
-  chmod 0644 "$OUT_DIR/arch-$pkg_arch/pkg/usr/share/icons/hicolor/512x512/apps/mydouyin.png"
-  chmod 0644 "$OUT_DIR/arch-$pkg_arch/pkg/usr/share/applications/mydouyin.desktop"
-  find "$OUT_DIR/arch-$pkg_arch/pkg" -type d -exec chmod 0755 {} \;
-
-  # 依赖行在 fakeroot 外层展开，避免内部 heredoc 拿不到数组
-  ARCH_DEP_BLOCK=""
-  for d in "${ARCH_DEPENDS[@]}"; do ARCH_DEP_BLOCK+="depend = ${d}"$'\n'; done
-
-  # MTREE 必须在 pkgroot 外面生成（不能把 MTREE 自己也塞进 MTREE 里），
-  # 然后拷进去。fakeroot 保证 owner/权限正确。
-  fakeroot bash -c "
-    cd '$OUT_DIR/arch-$pkg_arch'
-
-    cat > pkg/.PKGINFO <<PKGEOF
-pkgname = mydouyin
-pkgver = $VER-$PKGREL
-pkgdesc = 多平台视频客户端
-url = https://github.com/acdcGGE/MyDouyin
-builddate = \$(date +%s)
-packager = MyDouyin <acdcgge@users.noreply.github.com>
-size = \$(du -sb pkg | cut -f1)
-arch = $pkg_arch
-license = MIT
-${ARCH_DEP_BLOCK}PKGEOF
-
-    cat > pkg/.BUILDINFO <<BEOF
-format = 2
-pkgname = mydouyin
-pkgbase = mydouyin
-pkgver = $VER-$PKGREL
-pkgarch = $pkg_arch
-pkgbuild_sha256sum = abc123
-builddate = \$(date +%s)
-buildenv = full
-options = strip !debug !lto
-BEOF
-
-    mkdir -p tmptree && cd pkg
-    bsdtar -cf ../tmptree/.MTREE \
-      --format=mtree \
-      --options='!all,use-set,type,uid,gid,mode,size,link,time' .
-    cd .. && cp tmptree/.MTREE pkg/.MTREE && rm -rf tmptree
-  "
-
-  OUT_FILE="$OUT_DIR/mydouyin-$VER-$PKGREL-$pkg_arch.pkg.tar.zst"
-  rm -f "$OUT_FILE"
-  cd "$OUT_DIR/arch-$pkg_arch/pkg"
-  # 关键：--transform='s,^\./,,' 把 archive 根的 ./ 剥掉，否则 pacman 认不出 .PKGINFO
-  tar --zstd --transform='s,^\./,,' -cf "$OUT_FILE" .
-  cd "$OUT_DIR"
-  rm -rf "$OUT_DIR/arch-$pkg_arch"
-  ls -lh "$OUT_FILE"
+  hand_build_arch "$local_arch" "$pkg_arch"
 done
 
 # ============================================================
