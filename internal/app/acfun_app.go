@@ -130,6 +130,9 @@ const acfunBananaLimit = 5
 // without this a dead endpoint turned into a request per frame.
 const acfunEmoTryAgain = 30 * time.Second
 
+// acfunLikeScanTimeout bounds one 我的点赞 scan.
+const acfunLikeScanTimeout = 3 * time.Minute
+
 // acfunLikeScanEvery is how often 我的点赞 rescans outside likes on its own;
 // the tab's button forces a rescan.
 const acfunLikeScanEvery = 12 * time.Hour
@@ -788,7 +791,9 @@ func (d *acfunApp) initImages(a *app) {
 		return
 	}
 	d.img = newImages(func(raw string) ([]byte, error) {
-		ctx, cancel := d.sessionCtx(15 * time.Second)
+		// Independent of the mode's session: a suspend would abort the download
+		// and the cache would remember the cover as failed for good.
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 		if err != nil {
@@ -3512,7 +3517,10 @@ func (a *app) acfunScanLikes(d *acfunApp, force bool) {
 	if d.scanCancel != nil {
 		d.scanCancel()
 	}
-	ctx, cancel := d.sessionCtx(3 * time.Minute)
+	// Not the mode's session context: a suspend would cancel a scan halfway
+	// through and its partial result would then look complete. scanCancel is
+	// what stops this one.
+	ctx, cancel := context.WithTimeout(context.Background(), acfunLikeScanTimeout)
 	d.scanCancel = cancel
 	go func() {
 		// A cancelled context's cancel func stays valid, so leaving it in the
@@ -3623,7 +3631,11 @@ func (a *app) acfunScanLikes(d *acfunApp, force bool) {
 				}
 			}
 			st.scanning = false
-			a.acfunLikeScanAt = time.Now().UnixMilli()
+			// Only a scan that ran to the end counts as "done"; a cancelled one
+			// must not block the next visit for 12 hours.
+			if ctx.Err() == nil {
+				a.acfunLikeScanAt = time.Now().UnixMilli()
+			}
 			a.saveSettings()
 		})
 	}()
