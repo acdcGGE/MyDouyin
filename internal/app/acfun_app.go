@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -80,10 +81,15 @@ type acfunApp struct {
 	likedTab int
 	// likedSync scans 观看历史 and 收藏 for likes made outside MyAcFun.
 	likedSync  acfunLikeSync
+	session    context.Context    // cancelled when the mode is suspended or closed
+	stop       context.CancelFunc // its cancel; activate restarts it
 	durCache   map[string]time.Duration
 	emo        map[string]string
 	emoLoading bool
-	scanCancel context.CancelFunc // cancels a running acfunScanLikes / acfunEnsureEmotions goroutine
+	emoGen     int
+	emoNext    time.Time          // earliest retry after a failed emoticon load
+	emoCancel  context.CancelFunc // cancels a running acfunEnsureEmotions goroutine
+	scanCancel context.CancelFunc // cancels a running acfunScanLikes goroutine
 
 	cookiesLoaded  bool
 	signedIn       bool
@@ -107,9 +113,36 @@ type acfunApp struct {
 	webGen   int
 }
 
+// acfunFail records a load failure in app.log and returns the text the list
+// shows. Every loader used to put the error on screen only, so a user report
+// arrived with no trace of what AcFun actually answered.
+func acfunFail(where string, err error) string {
+	log.Printf("acfun: %s: %v", where, err)
+	return "加载失败：" + err.Error()
+}
+
 // acfunBananaLimit is how many bananas one user may throw at a video or
 // article, matching AcFun's five-banana picker.
 const acfunBananaLimit = 5
+
+// acfunEmoTryAgain is how long the emoticon table waits before retrying after
+// a failed load. The feed view calls acfunEnsureEmotions every frame, so
+// without this a dead endpoint turned into a request per frame.
+const acfunEmoTryAgain = 30 * time.Second
+
+// acfunLikeScanEvery is how often 我的点赞 rescans outside likes on its own;
+// the tab's button forces a rescan.
+const acfunLikeScanEvery = 12 * time.Hour
+
+// acfunDurCacheMax bounds the video-id → duration map the lists fill in as
+// they scroll; it is only a display cache, so dropping it at the cap is fine.
+const acfunDurCacheMax = 2000
+
+// Live chat reconnect delays; retry doubles from Min up to Max.
+const (
+	acfunLiveDmRetryMin = 3 * time.Second
+	acfunLiveDmRetryMax = time.Minute
+)
 
 type acfunList struct {
 	items   []acfun.Video
@@ -216,6 +249,10 @@ type acfunPlayer struct {
 	liveBusy     bool
 	loop         bool
 	autoNext     bool // theater only: auto-advance to next ep on end
+	// stepped records that autoNext already handed this episode off, so the
+	// player view stops asking the next frame (and does not loop on the last
+	// episode, where the step is a no-op).
+	stepped bool
 	// dmDraft is the bullet being written; innerVideoID and the channel are
 	// what new-danmaku/add wants beside the ac id.
 	dmDraft      string
@@ -378,8 +415,12 @@ type acfunDanmaku struct {
 	err     string
 	videoID string
 	items   []acfun.Danmaku
-	gen     int
-	stageW  float32
+	// order caches items sorted by timecode: the rail asks every frame while
+	// the player redraws, and sorting thousands of bullets per frame showed up
+	// on slow machines. Every write to items clears it.
+	order  []acfun.Danmaku
+	gen    int
+	stageW float32
 	// list is the rail's 弹幕 tab scroll state.
 	list ui.ListState
 }
@@ -710,7 +751,36 @@ func acfunSubChannelName(d *acfunApp) string {
 func newAcfunApp(a *app) *acfunApp {
 	d := &acfunApp{svc: acfun.New()}
 	d.initImages(a)
+	d.activate()
 	return d
+}
+
+// activate (re)starts the mode's session context. acfunSuspend cancels it so a
+// page load still in flight does not hold a connection for its whole timeout
+// after the user has switched modes; the next visit calls this again.
+func (d *acfunApp) activate() {
+	if d == nil || (d.session != nil && d.session.Err() == nil) {
+		return
+	}
+	d.session, d.stop = context.WithCancel(context.Background())
+}
+
+func (d *acfunApp) suspend() {
+	if d != nil && d.stop != nil {
+		d.stop()
+		d.stop = nil
+	}
+}
+
+// sessionCtx is context.WithTimeout on the mode's session, so every loader dies
+// with the mode. A nil session (a test's acfunApp literal) falls back to a
+// plain background context.
+func (d *acfunApp) sessionCtx(timeout time.Duration) (context.Context, context.CancelFunc) {
+	parent := context.Background()
+	if d != nil && d.session != nil && d.session.Err() == nil {
+		parent = d.session
+	}
+	return context.WithTimeout(parent, timeout)
 }
 
 func (d *acfunApp) initImages(a *app) {
@@ -718,7 +788,7 @@ func (d *acfunApp) initImages(a *app) {
 		return
 	}
 	d.img = newImages(func(raw string) ([]byte, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := d.sessionCtx(15 * time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 		if err != nil {
@@ -746,6 +816,7 @@ func (a *app) ensureAcfun() *acfunApp {
 	if a.ac == nil {
 		a.ac = newAcfunApp(a)
 	}
+	a.ac.activate()
 	a.acfunLoadCookies(a.ac)
 	return a.ac
 }
@@ -757,11 +828,24 @@ func (a *app) acfunSuspend(d *acfunApp) {
 		d.series = nil
 	}
 	a.acfunClosePlayer(d)
+	if d != nil {
+		// Stop whatever the old page still had in flight; ensureAcfun starts a
+		// new session context on the next visit.
+		d.suspend()
+	}
 }
 
 func (a *app) acfunClose(d *acfunApp) {
-	if d != nil && d.scanCancel != nil {
-		d.scanCancel()
+	if d != nil {
+		d.suspend()
+		if d.scanCancel != nil {
+			d.scanCancel()
+			d.scanCancel = nil
+		}
+		if d.emoCancel != nil {
+			d.emoCancel()
+			d.emoCancel = nil
+		}
 	}
 	a.acfunCloseLogin(d)
 	a.acfunClosePlayer(d)
@@ -810,7 +894,7 @@ func (a *app) acfunLoadFeed(d *acfunApp, page int) {
 	gen := d.feed.gen
 	all := period == acfun.RankAll
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		var p acfun.Page
 		var err error
 		if all {
@@ -825,7 +909,7 @@ func (a *app) acfunLoadFeed(d *acfunApp, page int) {
 			}
 			d.feed.loading = false
 			if err != nil {
-				d.feed.err = "加载失败：" + err.Error()
+				d.feed.err = acfunFail("acfunLoadFeed", err)
 				return
 			}
 			d.feed.loaded, d.feed.err = true, ""
@@ -901,7 +985,7 @@ func (a *app) acfunLoadChannels(d *acfunApp) {
 	}
 	d.chLoading = true
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.Channels(ctx)
 		cancel()
 		a.post(func() {
@@ -909,7 +993,12 @@ func (a *app) acfunLoadChannels(d *acfunApp) {
 				return
 			}
 			d.chLoading = false
-			if err != nil || len(items) == 0 {
+			if err != nil {
+				// The sidebar falls back to its built-in 分区 list; say why in the log.
+				log.Printf("acfun: channels: %v", err)
+				return
+			}
+			if len(items) == 0 {
 				return
 			}
 			d.channels = items
@@ -950,7 +1039,7 @@ func (a *app) acfunLoadMonkey(d *acfunApp, force bool) {
 	gen := d.monkey.gen
 	d.monkey.loading, d.monkey.err = true, ""
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.MonkeyVideos(ctx)
 		cancel()
 		a.post(func() {
@@ -959,7 +1048,7 @@ func (a *app) acfunLoadMonkey(d *acfunApp, force bool) {
 			}
 			d.monkey.loading = false
 			if err != nil {
-				d.monkey.err = "加载失败：" + err.Error()
+				d.monkey.err = acfunFail("acfunLoadMonkey", err)
 				return
 			}
 			d.monkey.items, d.monkey.loaded = items, true
@@ -988,7 +1077,7 @@ func (a *app) acfunLoadBanana(d *acfunApp, kind int, force bool) {
 	l.loading, l.err = true, ""
 	k, period := l.kind, l.period
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.BananaRank(ctx, k, period)
 		cancel()
 		a.post(func() {
@@ -997,7 +1086,7 @@ func (a *app) acfunLoadBanana(d *acfunApp, kind int, force bool) {
 			}
 			l.loading = false
 			if err != nil {
-				l.err = "加载失败：" + err.Error()
+				l.err = acfunFail("acfunLoadBanana", err)
 				return
 			}
 			if k == 3 {
@@ -1022,7 +1111,7 @@ func (a *app) acfunLoadLive(d *acfunApp, force bool) {
 	gen := d.live.gen
 	d.live.loading, d.live.err = true, ""
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.LiveRooms(ctx)
 		cancel()
 		a.post(func() {
@@ -1031,7 +1120,7 @@ func (a *app) acfunLoadLive(d *acfunApp, force bool) {
 			}
 			d.live.loading = false
 			if err != nil {
-				d.live.err = "加载失败：" + err.Error()
+				d.live.err = acfunFail("acfunLoadLive", err)
 				return
 			}
 			d.live.items, d.live.loaded = items, true
@@ -1054,7 +1143,7 @@ func (a *app) acfunLoadTheater(d *acfunApp, page int) {
 	gen := d.theater.gen
 	kind := d.theater.kind
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.Theaters(ctx, kind, page)
 		cancel()
 		a.post(func() {
@@ -1063,7 +1152,7 @@ func (a *app) acfunLoadTheater(d *acfunApp, page int) {
 			}
 			d.theater.loading = false
 			if err != nil {
-				d.theater.err = "加载失败：" + err.Error()
+				d.theater.err = acfunFail("acfunLoadTheater", err)
 				return
 			}
 			d.theater.loaded, d.theater.err = true, ""
@@ -1128,7 +1217,7 @@ func (a *app) acfunLoadTheaterSeries(d *acfunApp, s *acfunTheaterSeries) {
 	s.loading, s.err = true, ""
 	seriesID := s.id
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		info, err := d.svc.TheaterSeries(ctx, seriesID)
 		cancel()
 		a.post(func() {
@@ -1137,7 +1226,7 @@ func (a *app) acfunLoadTheaterSeries(d *acfunApp, s *acfunTheaterSeries) {
 			}
 			s.loading = false
 			if err != nil {
-				s.err = "加载失败：" + err.Error()
+				s.err = acfunFail("acfunLoadTheaterSeries", err)
 				return
 			}
 			s.loaded = true
@@ -1288,7 +1377,7 @@ func (a *app) acfunLoadSearch(d *acfunApp, page int) {
 	query := d.searchQuery
 	gen := d.search.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		p, err := d.svc.Search(ctx, query, page)
 		cancel()
 		a.post(func() {
@@ -1297,7 +1386,7 @@ func (a *app) acfunLoadSearch(d *acfunApp, page int) {
 			}
 			d.search.loading = false
 			if err != nil {
-				d.search.err = "加载失败：" + err.Error()
+				d.search.err = acfunFail("acfunLoadSearch", err)
 				return
 			}
 			d.search.loaded, d.search.err = true, ""
@@ -1325,7 +1414,7 @@ func (a *app) acfunLoadSearchArticles(d *acfunApp, page int) {
 	query := d.searchQuery
 	gen := l.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, more, err := d.svc.SearchArticles(ctx, query, page)
 		cancel()
 		a.post(func() {
@@ -1334,7 +1423,7 @@ func (a *app) acfunLoadSearchArticles(d *acfunApp, page int) {
 			}
 			l.loading = false
 			if err != nil {
-				l.err = "加载失败：" + err.Error()
+				l.err = acfunFail("acfunLoadSearchArticles", err)
 				return
 			}
 			l.loaded, l.err = true, ""
@@ -1361,7 +1450,7 @@ func (a *app) acfunLoadSearchUsers(d *acfunApp, page int) {
 	query := d.searchQuery
 	gen := l.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, more, err := d.svc.SearchUsers(ctx, query, page)
 		cancel()
 		a.post(func() {
@@ -1370,7 +1459,7 @@ func (a *app) acfunLoadSearchUsers(d *acfunApp, page int) {
 			}
 			l.loading = false
 			if err != nil {
-				l.err = "加载失败：" + err.Error()
+				l.err = acfunFail("acfunLoadSearchUsers", err)
 				return
 			}
 			l.loaded, l.err = true, ""
@@ -1394,7 +1483,7 @@ func (a *app) acfunLoadSearchTheaters(d *acfunApp) {
 	query := d.searchQuery
 	gen := l.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.SearchTheaters(ctx, query)
 		cancel()
 		a.post(func() {
@@ -1403,7 +1492,7 @@ func (a *app) acfunLoadSearchTheaters(d *acfunApp) {
 			}
 			l.loading = false
 			if err != nil {
-				l.err = "加载失败：" + err.Error()
+				l.err = acfunFail("acfunLoadSearchTheaters", err)
 				return
 			}
 			l.loaded, l.err = true, ""
@@ -1422,7 +1511,7 @@ func (a *app) acfunLoadSearchLive(d *acfunApp) {
 	l.loading, l.err = true, ""
 	gen := l.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.LiveRooms(ctx)
 		cancel()
 		a.post(func() {
@@ -1431,7 +1520,7 @@ func (a *app) acfunLoadSearchLive(d *acfunApp) {
 			}
 			l.loading = false
 			if err != nil {
-				l.err = "加载失败：" + err.Error()
+				l.err = acfunFail("acfunLoadSearchLive", err)
 				return
 			}
 			l.loaded, l.err = true, ""
@@ -1473,7 +1562,7 @@ func (a *app) acfunSignIn(d *acfunApp) {
 	}
 	d.checkInBusy = true
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), acfunRequestTimeout)
+		ctx, cancel := d.sessionCtx(acfunRequestTimeout)
 		err := d.svc.SignIn(ctx)
 		cancel()
 		a.post(func() {
@@ -1529,7 +1618,7 @@ func (a *app) acfunLoadHistory(d *acfunApp, page int) {
 	}
 	gen := l.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, more, err := d.svc.History(ctx, page)
 		cancel()
 		a.post(func() {
@@ -1539,7 +1628,7 @@ func (a *app) acfunLoadHistory(d *acfunApp, page int) {
 			l.loading = false
 			if err != nil {
 				if len(a.acfunHistory) == 0 {
-					l.err = "加载失败：" + err.Error()
+					l.err = acfunFail("acfunLoadHistory", err)
 					return
 				}
 				// Keep showing what the app itself played.
@@ -1598,6 +1687,18 @@ func (a *app) acfunRememberWatch(it acfun.HistoryItem) {
 	}
 	it.Browsed = time.Now().UnixMilli()
 	key := acfunHistoryKey(it)
+	if it.Played <= 0 {
+		// Opening an entry records it at 0 before the player knows where it
+		// stopped; keep the position that is already known instead of erasing
+		// it (acfunRecordWatch only writes a real position later, and a failed
+		// stream never gets there).
+		for _, old := range a.acfunHistory {
+			if acfunHistoryKey(old) == key && old.Played > 0 {
+				it.Played = old.Played
+				break
+			}
+		}
+	}
 	out := make([]acfun.HistoryItem, 0, len(a.acfunHistory)+1)
 	out = append(out, it)
 	for _, old := range a.acfunHistory {
@@ -1629,7 +1730,7 @@ func (a *app) acfunOpenHistoryItem(d *acfunApp, h acfun.HistoryItem) {
 	case 3:
 		a.acfunOpenArticleItem(d, acfun.Article{ID: h.ID, Title: h.Title, Cover: h.Cover})
 	default:
-		a.acfunPlay(d, acfun.Video{ID: h.ID, Title: h.Title, Cover: h.Cover})
+		a.acfunPlayAt(d, acfun.Video{ID: h.ID, Title: h.Title, Cover: h.Cover}, time.Duration(h.Played)*time.Second)
 	}
 }
 
@@ -1664,8 +1765,9 @@ func (a *app) acfunOpenMine(d *acfunApp, tab int) {
 			a.acfunLoadShows(d)
 		}
 	case 4:
-		// 我的点赞每次进入都重新扫描（12h 间隔只限制定时扫描, 手动进 tab 强制刷新）
-		a.acfunScanLikes(d)
+		// 我的点赞 rescans when the last scan is older than acfunLikeScanEvery;
+		// the tab's own button forces one.
+		a.acfunScanLikes(d, false)
 	case 5:
 		// 我的消息每次进入都刷新（需登录）
 		if d.signedIn {
@@ -1685,7 +1787,7 @@ func (a *app) acfunLoadShows(d *acfunApp) {
 	l.loading, l.err = true, ""
 	gen := l.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.FollowedShows(ctx)
 		cancel()
 		a.post(func() {
@@ -1694,7 +1796,7 @@ func (a *app) acfunLoadShows(d *acfunApp) {
 			}
 			l.loading = false
 			if err != nil {
-				l.err = "加载失败：" + err.Error()
+				l.err = acfunFail("acfunLoadShows", err)
 				return
 			}
 			l.loaded, l.err = true, ""
@@ -1743,7 +1845,7 @@ func (a *app) acfunLoadFollowLive(d *acfunApp) {
 	l.loading, l.err = true, ""
 	gen := l.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.FollowedLiveRooms(ctx)
 		cancel()
 		a.post(func() {
@@ -1752,7 +1854,7 @@ func (a *app) acfunLoadFollowLive(d *acfunApp) {
 			}
 			l.loading = false
 			if err != nil {
-				l.err = "加载失败：" + err.Error()
+				l.err = acfunFail("acfunLoadFollowLive", err)
 				return
 			}
 			l.loaded, l.err = true, ""
@@ -1773,7 +1875,7 @@ func (a *app) acfunLoadFeedPage(d *acfunApp, cursor string) {
 	}
 	gen := l.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, next, err := d.svc.FollowFeed(ctx, cursor)
 		cancel()
 		a.post(func() {
@@ -1782,7 +1884,7 @@ func (a *app) acfunLoadFeedPage(d *acfunApp, cursor string) {
 			}
 			l.loading = false
 			if err != nil {
-				l.err = "加载失败：" + err.Error()
+				l.err = acfunFail("acfunLoadFeedPage", err)
 				return
 			}
 			l.loaded, l.err = true, ""
@@ -1805,7 +1907,7 @@ func (a *app) acfunLoadFavorites(d *acfunApp) {
 	l.loading, l.err = true, ""
 	gen := l.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.Favorites(ctx)
 		var articles []acfun.Article
 		if err == nil {
@@ -1818,7 +1920,7 @@ func (a *app) acfunLoadFavorites(d *acfunApp) {
 			}
 			l.loading = false
 			if err != nil {
-				l.err = "加载失败：" + err.Error()
+				l.err = acfunFail("acfunLoadFavorites", err)
 				return
 			}
 			l.loaded, l.err = true, ""
@@ -1839,7 +1941,7 @@ func (a *app) acfunLoadNotices(d *acfunApp) {
 	kind := []int{acfun.MessageComments, acfun.MessageMentions, acfun.MessageLikes, acfun.MessageNotices}[l.tab]
 	gen := l.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.Messages(ctx, kind)
 		cancel()
 		a.post(func() {
@@ -1848,7 +1950,7 @@ func (a *app) acfunLoadNotices(d *acfunApp) {
 			}
 			l.loading = false
 			if err != nil {
-				l.err = "加载失败：" + err.Error()
+				l.err = acfunFail("acfunLoadNotices", err)
 				return
 			}
 			l.loaded, l.err = true, ""
@@ -1884,7 +1986,7 @@ func (a *app) acfunSendNoticeReply(d *acfunApp, m acfun.Message) {
 	l := &d.notices
 	l.sending = true
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		err := d.svc.ReplyComment(ctx, m.TargetID, sourceType, content, m.CommentID)
 		cancel()
 		a.post(func() {
@@ -1970,7 +2072,7 @@ func (a *app) acfunToggleShow(d *acfunApp) {
 	}
 	d.showBusy = true
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		err := d.svc.SetTheaterShow(ctx, id, on)
 		cancel()
 		a.post(func() {
@@ -2038,7 +2140,7 @@ func (a *app) acfunLoadCommentReplies(d *acfunApp, sourceID, sourceType string, 
 	st.gen++
 	gen := st.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		p, err := d.svc.CommentReplies(ctx, sourceID, sourceType, commentID, page)
 		cancel()
 		a.post(func() {
@@ -2109,10 +2211,19 @@ func (a *app) acfunHubOpen(it hub.Item) {
 		a.acfunOpenTheaterLater(d, v)
 		return
 	}
+	a.acfunPlayAt(d, v, it.Progress)
+}
+
+// acfunPlayAt opens v and resumes it at resume, so an entry opened from 观看历史
+// continues where it stopped instead of from the top.
+func (a *app) acfunPlayAt(d *acfunApp, v acfun.Video, resume time.Duration) {
 	a.acfunPlay(d, v)
-	if dp := d.player; dp != nil && dp.video.ID == it.ID && it.Progress > 0 {
-		dp.resume = it.Progress
+	dp := d.player
+	if dp == nil || dp.video.ID != v.ID || resume <= 0 {
+		return
 	}
+	dp.resume = resume
+	a.acfunRecordWatch(dp, resume)
 }
 
 func (a *app) acfunPlay(d *acfunApp, v acfun.Video) {
@@ -2141,7 +2252,7 @@ func (a *app) acfunLoadRelated(d *acfunApp, videoID string) {
 	d.related.items, d.related.err = nil, ""
 	d.related.loaded, d.related.loading = false, true
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.Related(ctx, videoID)
 		cancel()
 		a.post(func() {
@@ -2179,7 +2290,7 @@ func (a *app) acfunToggleLike(d *acfunApp) {
 	dp.likeBusy = true
 	like, videoID := !dp.liked, dp.video.ID
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		err := d.svc.SetLike(ctx, videoID, like)
 		cancel()
 		a.post(func() {
@@ -2256,7 +2367,7 @@ func (a *app) acfunToggleFavorite(d *acfunApp) {
 	dp.collectBusy = true
 	favorite, videoID := !dp.collected, dp.video.ID
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		err := d.svc.SetFavorite(ctx, videoID, favorite)
 		cancel()
 		a.post(func() {
@@ -2292,7 +2403,7 @@ func (a *app) acfunThrowBanana(d *acfunApp) {
 	dp.bananaBusy = true
 	videoID := dp.video.ID
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		n, err := d.svc.ThrowBanana(ctx, videoID, 1)
 		cancel()
 		a.post(func() {
@@ -2318,7 +2429,19 @@ func (a *app) acfunShare(d *acfunApp) {
 	if dp == nil || dp.video.ID == "" {
 		return
 	}
+	// A 剧场 episode has no /v/ac page (see acfunOpenStream's TheaterPlay
+	// comment), so sharing it has to hand out the series page with ?videoId=
+	// rather than a link that 404s.
 	link := acfun.BaseURL + "/v/ac" + dp.video.ID
+	switch {
+	case dp.live && dp.liveAuthorID != "":
+		link = "https://live.acfun.cn/live/" + dp.liveAuthorID
+	case dp.bangumiID != "":
+		link = acfun.BaseURL + "/bangumi/aa" + dp.bangumiID
+		if dp.itemVideoID != "" {
+			link += "?videoId=" + dp.itemVideoID
+		}
+	}
 	mygo.Clipboard.WriteText(link)
 	a.toast = "视频链接已复制"
 }
@@ -2341,7 +2464,7 @@ func (a *app) acfunSubmitComment(d *acfunApp) {
 	}
 	replyTo := dp.comments.replyTo
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		err := d.svc.ReplyComment(ctx, videoID, sourceType, text, replyTo)
 		cancel()
 		a.post(func() {
@@ -2372,7 +2495,7 @@ func (a *app) acfunToggleCommentLike(d *acfunApp, cm *acfun.Comment, sourceID, s
 	}
 	like := !cm.Liked
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		err := d.svc.SetCommentLike(ctx, sourceID, sourceType, cm.ID, like)
 		cancel()
 		a.post(func() {
@@ -2564,7 +2687,7 @@ func (a *app) acfunLoadLiveSide(d *acfunApp, dp *acfunPlayer, ac *acfundanmu.AcF
 			side.name, side.avatar, side.fans = u.Nickname, u.Avatar, u.FansCount
 			side.following = u.IsFollowing
 		}
-		pctx, pcancel := context.WithTimeout(context.Background(), 25*time.Second)
+		pctx, pcancel := d.sessionCtx(25 * time.Second)
 		if p, err := d.svc.LiveProfile(pctx, strconv.FormatInt(uid, 10)); err == nil && p.Name != "" {
 			side.name, side.avatar, side.fans = p.Name, p.Avatar, p.Fans
 			side.following = p.Following
@@ -2665,7 +2788,7 @@ func (a *app) acfunLikeLive(d *acfunApp) {
 	dp.side.likeBusy = true
 	authorID := dp.liveAuthorID
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		ctx, cancel := d.sessionCtx(25 * time.Second)
 		err := d.svc.LikeLive(ctx, authorID, 1)
 		cancel()
 		a.post(func() {
@@ -2691,7 +2814,7 @@ func (a *app) acfunSendGiftTo(d *acfunApp, gift acfunLiveGift) {
 	dp.side.giftBusy = true
 	authorID, name := dp.liveAuthorID, gift.Name
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		ctx, cancel := d.sessionCtx(25 * time.Second)
 		err := d.svc.SendGift(ctx, authorID, gift.ID, 1)
 		cancel()
 		a.post(func() {
@@ -2750,7 +2873,7 @@ func (a *app) acfunSubmitLiveComment(d *acfunApp) {
 	dp.liveBusy = true
 	authorID := dp.liveAuthorID
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		ctx, cancel := d.sessionCtx(25 * time.Second)
 		err := d.svc.SendLiveComment(ctx, authorID, text)
 		cancel()
 		a.post(func() {
@@ -2792,7 +2915,7 @@ func (a *app) acfunSendDanmaku(d *acfunApp) {
 		PositionMS:  int64(dp.position() / time.Millisecond),
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		err := d.svc.SendDanmaku(ctx, post)
 		cancel()
 		a.post(func() {
@@ -2831,7 +2954,7 @@ func (a *app) acfunLoadDanmaku(d *acfunApp, dp *acfunPlayer, videoID string) {
 	dp.danmaku.videoID = videoID
 	dp.danmaku.loading, dp.danmaku.loaded, dp.danmaku.err = true, false, ""
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.Danmakus(ctx, videoID)
 		cancel()
 		a.post(func() {
@@ -2843,7 +2966,7 @@ func (a *app) acfunLoadDanmaku(d *acfunApp, dp *acfunPlayer, videoID string) {
 				dp.danmaku.err = "弹幕加载失败：" + err.Error()
 				return
 			}
-			dp.danmaku.items = items
+			dp.danmaku.items, dp.danmaku.order = items, nil
 			dp.danmaku.list = ui.ListState{}
 		})
 	}()
@@ -2920,7 +3043,7 @@ func (a *app) acfunLoadComments(d *acfunApp, page int) {
 	}
 	dp.comments.sourceID, dp.comments.sourceType = sourceID, sourceType
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		p, err := d.svc.CommentsWithSource(ctx, sourceID, sourceType, page)
 		cancel()
 		a.post(func() {
@@ -2956,7 +3079,7 @@ func (a *app) acfunToggleFollow(d *acfunApp, author acfunAuthor) {
 	}
 	follow := !author.Following
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		err := d.svc.Follow(ctx, author.ID, follow)
 		cancel()
 		a.post(func() {
@@ -3059,7 +3182,7 @@ func (a *app) acfunLoadArticles(d *acfunApp, cursor string, first bool) {
 	}
 	gen := d.articles.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, next, err := d.svc.ArticleFeed(ctx, cursor)
 		cancel()
 		a.post(func() {
@@ -3068,7 +3191,7 @@ func (a *app) acfunLoadArticles(d *acfunApp, cursor string, first bool) {
 			}
 			d.articles.loading = false
 			if err != nil {
-				d.articles.err = "加载失败：" + err.Error()
+				d.articles.err = acfunFail("acfunLoadArticles", err)
 				return
 			}
 			d.articles.loaded, d.articles.err = true, ""
@@ -3113,7 +3236,7 @@ func (a *app) acfunLoadArticle(d *acfunApp, ar *acfunArticle) {
 	// remember whether we already had content (e.g. from a feed/rich-text jump)
 	had := len(ar.blocks) > 0
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		full, err := d.svc.Article(ctx, id)
 		cancel()
 		a.post(func() {
@@ -3186,7 +3309,7 @@ func (a *app) acfunLoadArticleComments(d *acfunApp, ar *acfunArticle, page int) 
 	gen := ar.comments.gen
 	ar.comments.sourceID, ar.comments.sourceType = ar.id, "3"
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		p, err := d.svc.CommentsWithSource(ctx, ar.id, "3", page)
 		cancel()
 		a.post(func() {
@@ -3195,7 +3318,7 @@ func (a *app) acfunLoadArticleComments(d *acfunApp, ar *acfunArticle, page int) 
 			}
 			ar.comments.loading = false
 			if err != nil {
-				ar.comments.err = "加载失败：" + err.Error()
+				ar.comments.err = acfunFail("acfunLoadArticleComments", err)
 				return
 			}
 			ar.comments.loaded, ar.comments.err = true, ""
@@ -3219,7 +3342,7 @@ func (a *app) acfunLoadArticlePosts(d *acfunApp, ar *acfunArticle) {
 	ar.posts.gen++
 	gen := ar.posts.gen
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.UserArticles(ctx, ar.authorID)
 		cancel()
 		a.post(func() {
@@ -3243,26 +3366,32 @@ func (a *app) acfunEnsureEmotions(d *acfunApp) {
 	if d == nil || d.emo != nil || d.emoLoading {
 		return
 	}
-	d.emoLoading = true
-	// Cancel any previously-running background task first, so exiting the
-	// AcFun mode cancels in-flight emoticon/scan goroutines immediately.
-	if d.scanCancel != nil {
-		d.scanCancel()
+	// The view calls this every frame: after a failure, wait before trying
+	// again instead of re-requesting at frame rate.
+	if !d.emoNext.IsZero() && time.Now().Before(d.emoNext) {
+		return
 	}
+	d.emoLoading = true
+	d.emoGen++
+	gen := d.emoGen
+	// The cancel func is stored from the main thread (this function runs in the
+	// view), so acfunClose can always reach it; the goroutine only reads it.
+	ctx, cancel := d.sessionCtx(acfunRequestTimeout)
+	d.emoCancel = cancel
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		d.scanCancel = cancel
-		defer func() {
-			cancel()
-			d.scanCancel = nil
-		}()
 		m, err := d.svc.Emotions(ctx)
+		cancel()
 		a.post(func() {
-			if a.ac != d {
+			if a.ac != d || d.emoGen != gen {
 				return
 			}
 			d.emoLoading = false
-			if err == nil && len(m) > 0 {
+			if err != nil {
+				log.Printf("acfun: emoticon table: %v", err)
+				d.emoNext = time.Now().Add(acfunEmoTryAgain)
+				return
+			}
+			if len(m) > 0 {
 				d.emo = m
 			}
 		})
@@ -3278,7 +3407,7 @@ func (a *app) acfunArticleToggleLike(d *acfunApp) {
 	ar.likeBusy = true
 	like := !ar.liked
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		err := d.svc.SetArticleLike(ctx, ar.id, like)
 		cancel()
 		a.post(func() {
@@ -3353,8 +3482,15 @@ func (a *app) acfunForgetArticleLike(id string) {
 // acfunScanLikes finds likes made outside MyAcFun. AcFun has no liked list, so
 // it checks what the account watched and collected instead: the first page of
 // 观看历史 plus 收藏, asking each entry whether it is still liked.
-func (a *app) acfunScanLikes(d *acfunApp) {
+// acfunScanLikes(d, force) rescans at most once per acfunLikeScanEvery unless
+// force is set (the 我的点赞 button), so merely opening the tab no longer walks
+// 观看历史 and 收藏 again.
+func (a *app) acfunScanLikes(d *acfunApp, force bool) {
 	if d == nil || d.likedSync.scanning || !d.signedIn {
+		return
+	}
+	if !force && a.acfunLikeScanAt > 0 &&
+		time.Since(time.UnixMilli(a.acfunLikeScanAt)) < acfunLikeScanEvery {
 		return
 	}
 	st := &d.likedSync
@@ -3376,13 +3512,12 @@ func (a *app) acfunScanLikes(d *acfunApp) {
 	if d.scanCancel != nil {
 		d.scanCancel()
 	}
+	ctx, cancel := d.sessionCtx(3 * time.Minute)
+	d.scanCancel = cancel
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		d.scanCancel = cancel
-		defer func() {
-			cancel()
-			d.scanCancel = nil
-		}()
+		// A cancelled context's cancel func stays valid, so leaving it in the
+		// field is safe: the next scan and acfunClose both call it again.
+		defer cancel()
 
 		var cands []candidate
 		seen := map[string]bool{}
@@ -3503,7 +3638,7 @@ func (a *app) acfunArticleToggleFavorite(d *acfunApp) {
 	ar.stowBusy = true
 	favorite := !ar.favorited
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		err := d.svc.SetArticleFavorite(ctx, ar.id, favorite)
 		cancel()
 		a.post(func() {
@@ -3537,7 +3672,7 @@ func (a *app) acfunArticleThrowBanana(d *acfunApp) {
 	}
 	ar.bananaBusy = true
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		n, err := d.svc.ThrowArticleBanana(ctx, ar.id, 1)
 		cancel()
 		a.post(func() {
@@ -3577,7 +3712,7 @@ func (a *app) acfunArticleSubmitComment(d *acfunApp) {
 	}
 	replyTo := ar.comments.replyTo
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		err := d.svc.ReplyComment(ctx, ar.id, sourceType, text, replyTo)
 		cancel()
 		a.post(func() {
@@ -3747,10 +3882,11 @@ func (a *app) acfunLoadUserInfo(d *acfunApp) {
 	}
 	userID := u.id
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		p, err := d.svc.UserInfo(ctx, userID)
 		cancel()
 		if err != nil {
+			log.Printf("acfun: user info %s: %v", userID, err)
 			return
 		}
 		a.post(func() {
@@ -3789,7 +3925,7 @@ func (a *app) acfunLoadUserVideos(d *acfunApp, page int) {
 	gen := u.list.gen
 	userID := u.id
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		p, err := d.svc.UserVideos(ctx, userID, page)
 		cancel()
 		a.post(func() {
@@ -3798,7 +3934,7 @@ func (a *app) acfunLoadUserVideos(d *acfunApp, page int) {
 			}
 			u.list.loading = false
 			if err != nil {
-				u.list.err = "加载失败：" + err.Error()
+				u.list.err = acfunFail("acfunLoadUserVideos", err)
 				return
 			}
 			u.list.loaded, u.list.err = true, ""
@@ -3849,7 +3985,7 @@ func (a *app) acfunFillDurations(d *acfunApp, u *acfunUserPage) {
 			sem <- struct{}{}
 			go func(id string) {
 				defer func() { <-sem }()
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				ctx, cancel := d.sessionCtx(15 * time.Second)
 				dur, err := d.svc.VideoDuration(ctx, id)
 				cancel()
 				if err != nil || dur <= 0 {
@@ -3861,6 +3997,9 @@ func (a *app) acfunFillDurations(d *acfunApp, u *acfunUserPage) {
 					}
 					if d.durCache == nil {
 						d.durCache = map[string]time.Duration{}
+					}
+					if len(d.durCache) >= acfunDurCacheMax {
+						clear(d.durCache)
 					}
 					d.durCache[id] = dur
 					cur := d.user
@@ -3895,7 +4034,7 @@ func (a *app) acfunLoadUserDynamics(d *acfunApp) {
 	gen := u.dyn.gen
 	userID, cursor := u.id, u.dyn.cursor
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, next, err := d.svc.UserDynamics(ctx, userID, cursor)
 		cancel()
 		a.post(func() {
@@ -3904,7 +4043,7 @@ func (a *app) acfunLoadUserDynamics(d *acfunApp) {
 			}
 			u.dyn.loading = false
 			if err != nil {
-				u.dyn.err = "加载失败：" + err.Error()
+				u.dyn.err = acfunFail("acfunLoadUserDynamics", err)
 				return
 			}
 			u.dyn.loaded, u.dyn.err = true, ""
@@ -3938,7 +4077,7 @@ func (a *app) acfunLoadUserFollows(d *acfunApp, fans bool, page int) {
 	gen := l.gen
 	userID := u.id
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := d.sessionCtx(20 * time.Second)
 		items, err := d.svc.UserFollows(ctx, userID, kind, page)
 		cancel()
 		a.post(func() {
@@ -3947,7 +4086,7 @@ func (a *app) acfunLoadUserFollows(d *acfunApp, fans bool, page int) {
 			}
 			l.loading = false
 			if err != nil {
-				l.err = "加载失败：" + err.Error()
+				l.err = acfunFail("acfunLoadUserFollows", err)
 				return
 			}
 			l.loaded, l.err = true, ""
@@ -3969,6 +4108,7 @@ func (a *app) acfunOpenStream(d *acfunApp) {
 	}
 	dp.release()
 	dp.loading, dp.err, dp.paused, dp.finished = true, "", false, false
+	dp.stepped = false
 	dp.seekTo = 0
 	dp.gen++
 	gen := dp.gen
@@ -4146,6 +4286,20 @@ func (a *app) acfunStartLiveDanmaku(d *acfunApp, dp *acfunPlayer) {
 	ctx, cancel := context.WithCancel(context.Background())
 	dp.liveDmCancel = cancel
 	go func() {
+		defer cancel()
+		defer func() {
+			// Clearing this on the way out is what lets the same player start a
+			// new chat: the guard above refuses while it is set, and a room that
+			// simply ended used to leave it set forever.
+			a.post(func() {
+				if d.player == dp && dp.liveDmCancel != nil {
+					dp.liveDmCancel = nil
+				}
+			})
+		}()
+		// retry doubles up to a minute: a chat socket that keeps dropping is
+		// usually being rate limited, and a fixed 3s/5s beat makes it worse.
+		retry := acfunLiveDmRetryMin
 		for ctx.Err() == nil {
 			ended := make(chan struct{}, 1)
 			ac, err := acfundanmu.NewAcFunLive(acfundanmu.SetLiverUID(uid))
@@ -4158,8 +4312,9 @@ func (a *app) acfunStartLiveDanmaku(d *acfunApp, dp *acfunPlayer) {
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(5 * time.Second):
+				case <-time.After(retry):
 				}
+				retry = min(retry*2, acfunLiveDmRetryMax)
 				continue
 			}
 			a.post(func() {
@@ -4233,6 +4388,7 @@ func (a *app) acfunStartLiveDanmaku(d *acfunApp, dp *acfunPlayer) {
 					})
 					if len(dp.danmaku.items) > 300 {
 						dp.danmaku.items = dp.danmaku.items[len(dp.danmaku.items)-300:]
+						dp.danmaku.order = nil
 					}
 				})
 			})
@@ -4494,12 +4650,14 @@ func (a *app) acfunStartLiveDanmaku(d *acfunApp, dp *acfunPlayer) {
 				return
 			case <-ch:
 			}
-			// The chat socket dropped (EOF and the like): reconnect shortly.
+			// The chat socket dropped (EOF and the like): reconnect, backing off
+			// if it keeps happening.
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(3 * time.Second):
+			case <-time.After(retry):
 			}
+			retry = min(retry*2, acfunLiveDmRetryMax)
 		}
 	}()
 }
@@ -4570,6 +4728,9 @@ func (a *app) acfunStopPlayer(d *acfunApp) {
 		a.acfunRecordWatch(d.player, d.player.position())
 		d.player.release()
 		d.player = nil
+		// These are keyed by the video/episode that was open: keeping them for
+		// the life of the session only grows (each reply holds whole comments).
+		d.commentReplies = nil
 	}
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
@@ -4601,6 +4762,7 @@ func (a *app) acfunSeekPlayer(dp *acfunPlayer, t time.Duration) {
 		cp.Seek(t)
 	}
 	dp.finished = false
+	dp.stepped = false
 	a.acfunRecordWatch(dp, t)
 }
 

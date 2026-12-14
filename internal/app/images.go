@@ -32,6 +32,7 @@ type images struct {
 
 type picture struct {
 	bmp      *ui.Bitmap
+	edge     int // the maxEdge bmp was decoded for
 	loading  bool
 	failed   bool // kept, so a broken address is not asked for every frame
 	used     int  // the frame that last showed it
@@ -134,6 +135,20 @@ func (im *images) picture(key, url string, maxEdge int, motion bool) *picture {
 		go im.load(key, url, p, maxEdge, motion)
 		return nil
 	}
+	if p.bmp != nil && !motion && p.edge > 0 && maxEdge > p.edge+p.edge/2 {
+		// The cached decode is much smaller than this box asks for (a 224px
+		// history row loaded before the 640px card): re-decode at the larger
+		// edge, showing the small one meanwhile. Keying by url keeps one entry
+		// per cover, which the disk cache and the tests also assume.
+		if !p.loading {
+			select {
+			case im.slots <- struct{}{}:
+				p.loading = true
+				go im.load(key, url, p, maxEdge, false)
+			default:
+			}
+		}
+	}
 	if p.bmp != nil && p.drawn == 0 {
 		p.drawn = im.frame + 1
 	}
@@ -187,6 +202,9 @@ func (im *images) load(key, url string, p *picture, maxEdge int, motion bool) {
 			return
 		}
 		p.loading, p.bmp, p.player, p.failed = false, bmp, player, err != nil
+		if bmp != nil {
+			p.edge = maxEdge
+		}
 		if err != nil && im.failed != nil {
 			im.failed(err)
 		}

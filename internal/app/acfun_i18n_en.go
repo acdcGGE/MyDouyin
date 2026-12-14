@@ -218,4 +218,11 @@ func init() {
 	enText["送一根香蕉给 UP 主"] = "Send a banana to the creator"
 	enText["暂无弹幕"] = "No comments yet"
 	enText["举报评论"] = "Report comment"
+	// acfun_auth.go: session file and login-validation wording.
+	enText["AcFun 登录状态已损坏，请重新登录"] = "The saved AcFun session was unreadable, please sign in again"
+	enText["AcFun 登录已过期，请重新登录"] = "Your AcFun session expired, please sign in again"
+	enText["登录超时，请点刷新重试"] = "Login timed out, press Refresh to retry"
+	enText["登录校验失败："] = "Login check failed: "
+	enText["账号信息为空"] = "the account details were empty"
+	enText["AcFun 未接受这次登录，请重新扫码"] = "AcFun did not accept this sign-in, please scan again"
 }

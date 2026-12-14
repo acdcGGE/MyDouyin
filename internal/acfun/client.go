@@ -108,6 +108,48 @@ type AuthService interface {
 // cookies no longer name anyone: AcFun replies HTTP 200 with result != 0.
 var ErrNotSignedIn = errors.New("acfun: not signed in")
 
+// ErrUnauthorized is an HTTP 401: the saved session is gone and the caller may
+// drop it.
+var ErrUnauthorized = errors.New("acfun: session rejected")
+
+// ErrForbidden is an HTTP 403. AcFun answers 403 for rate limits and bot
+// checks as well, so this is *not* a reason to forget a session.
+var ErrForbidden = errors.New("acfun: request forbidden")
+
+// statusError turns a non-200 reply into an error, keeping 401 and 403 apart:
+// callers decide whether to forget the session, so a rate-limited IP must not
+// look like a logout.
+func statusError(code int) error {
+	switch code {
+	case http.StatusUnauthorized:
+		return fmt.Errorf("%w: HTTP %d", ErrUnauthorized, code)
+	case http.StatusForbidden:
+		return fmt.Errorf("%w: HTTP %d", ErrForbidden, code)
+	}
+	return fmt.Errorf("acfun: HTTP %d", code)
+}
+
+// resultError is AcFun's "HTTP 200 but result != 0" reply: not signed in, rate
+// limited, or refused. It must surface as an error, never as an empty list —
+// otherwise "you have no favorites" and "we will not show them" look alike.
+func resultError(what string, result int, msg string) error {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		msg = "request refused"
+	}
+	return fmt.Errorf("acfun: %s: %s (result %d)", what, msg, result)
+}
+
+// Write limits. These are the server's own caps: clamping them here keeps a
+// caller's mistake (a held button, a wrong constant) from spending more
+// bananas or gifts than the site allows.
+const (
+	maxBananasPerThrow = 5    // the five-banana picker
+	maxGiftBatch       = 100  // one combo
+	maxCommentRunes    = 1000 // /rest/pc-direct/comment/add
+	maxDanmakuRunes    = 100
+)
+
 // Account is the signed-in AcFun user.
 type Account struct {
 	UserID string
@@ -1179,8 +1221,9 @@ func (c *Client) SearchUsers(ctx context.Context, keyword string, page int) ([]U
 		return nil, false, err
 	}
 	var env struct {
-		Result   int `json:"result"`
-		TotalNum int `json:"totalNum"`
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
+		TotalNum int    `json:"totalNum"`
 		UserList []struct {
 			UserID          flexString `json:"userId"`
 			UserName        string     `json:"userName"`
@@ -1194,6 +1237,9 @@ func (c *Client) SearchUsers(ctx context.Context, keyword string, page int) ([]U
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, false, err
+	}
+	if env.Result != 0 {
+		return nil, false, resultError("user search", env.Result, env.ErrorMsg)
 	}
 	items := make([]UserBrief, 0, len(env.UserList))
 	for _, u := range env.UserList {
@@ -1296,7 +1342,7 @@ func (c *Client) getRaw(ctx context.Context, u string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("acfun: HTTP %d", resp.StatusCode)
+		return nil, statusError(resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
@@ -1314,7 +1360,7 @@ func (c *Client) postJSON(ctx context.Context, path string, form url.Values) ([]
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("acfun: HTTP %d", resp.StatusCode)
+		return nil, statusError(resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
@@ -1336,7 +1382,7 @@ func (c *Client) Play(ctx context.Context, videoID string) (Play, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return Play{}, fmt.Errorf("acfun: HTTP %d", resp.StatusCode)
+		return Play{}, statusError(resp.StatusCode)
 	}
 	html, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
@@ -1453,7 +1499,7 @@ func (c *Client) VideoDuration(ctx context.Context, videoID string) (time.Durati
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("acfun: HTTP %d", resp.StatusCode)
+		return 0, statusError(resp.StatusCode)
 	}
 	html, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
@@ -1762,7 +1808,7 @@ func (c *Client) postFormURL(ctx context.Context, u string, form url.Values) ([]
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("acfun: HTTP %d", resp.StatusCode)
+		return nil, statusError(resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
@@ -2279,7 +2325,8 @@ func (c *Client) Favorites(ctx context.Context) ([]Video, error) {
 		return nil, err
 	}
 	var folders struct {
-		Result   int `json:"result"`
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
 		DataList []struct {
 			FolderID flexString `json:"folderId"`
 			Name     string     `json:"name"`
@@ -2288,7 +2335,10 @@ func (c *Client) Favorites(ctx context.Context) ([]Video, error) {
 	if err := json.Unmarshal(raw, &folders); err != nil {
 		return nil, err
 	}
-	if folders.Result != 0 || len(folders.DataList) == 0 {
+	if folders.Result != 0 {
+		return nil, resultError("favorite folders", folders.Result, folders.ErrorMsg)
+	}
+	if len(folders.DataList) == 0 {
 		return nil, nil
 	}
 	raw, err = c.postForm(ctx, "/rest/pc-direct/favorite/resource/dougaList", url.Values{
@@ -2300,7 +2350,8 @@ func (c *Client) Favorites(ctx context.Context) ([]Video, error) {
 		return nil, err
 	}
 	var env struct {
-		Result       int `json:"result"`
+		Result       int    `json:"result"`
+		ErrorMsg     string `json:"error_msg"`
 		FavoriteList []struct {
 			ContentID    flexString `json:"contentId"`
 			ContentTitle string     `json:"contentTitle"`
@@ -2313,6 +2364,9 @@ func (c *Client) Favorites(ctx context.Context) ([]Video, error) {
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, err
+	}
+	if env.Result != 0 {
+		return nil, resultError("favorite videos", env.Result, env.ErrorMsg)
 	}
 	out := make([]Video, 0, len(env.FavoriteList))
 	for _, it := range env.FavoriteList {
@@ -2341,7 +2395,8 @@ func (c *Client) FavoriteArticles(ctx context.Context) ([]Article, error) {
 		return nil, err
 	}
 	var folders struct {
-		Result   int `json:"result"`
+		Result   int    `json:"result"`
+		ErrorMsg string `json:"error_msg"`
 		DataList []struct {
 			FolderID flexString `json:"folderId"`
 		} `json:"dataList"`
@@ -2349,7 +2404,10 @@ func (c *Client) FavoriteArticles(ctx context.Context) ([]Article, error) {
 	if err := json.Unmarshal(raw, &folders); err != nil {
 		return nil, err
 	}
-	if folders.Result != 0 || len(folders.DataList) == 0 {
+	if folders.Result != 0 {
+		return nil, resultError("favorite folders", folders.Result, folders.ErrorMsg)
+	}
+	if len(folders.DataList) == 0 {
 		return nil, nil
 	}
 	raw, err = c.postForm(ctx, "/rest/pc-direct/favorite/articleList", url.Values{
@@ -2361,7 +2419,8 @@ func (c *Client) FavoriteArticles(ctx context.Context) ([]Article, error) {
 		return nil, err
 	}
 	var env struct {
-		Result       int `json:"result"`
+		Result       int    `json:"result"`
+		ErrorMsg     string `json:"error_msg"`
 		FavoriteList []struct {
 			ContentID    flexString `json:"contentId"`
 			ContentTitle string     `json:"contentTitle"`
@@ -2378,6 +2437,9 @@ func (c *Client) FavoriteArticles(ctx context.Context) ([]Article, error) {
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, err
+	}
+	if env.Result != 0 {
+		return nil, resultError("favorite articles", env.Result, env.ErrorMsg)
 	}
 	out := make([]Article, 0, len(env.FavoriteList))
 	for _, it := range env.FavoriteList {
@@ -2410,7 +2472,8 @@ func (c *Client) FollowedShows(ctx context.Context) ([]Theater, error) {
 		return nil, err
 	}
 	var env struct {
-		Result       int `json:"result"`
+		Result       int    `json:"result"`
+		ErrorMsg     string `json:"error_msg"`
 		FavoriteList []struct {
 			BangumiID flexString `json:"bangumiId"`
 			Title     string     `json:"bangumiTitle"`
@@ -2423,6 +2486,9 @@ func (c *Client) FollowedShows(ctx context.Context) ([]Theater, error) {
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, err
+	}
+	if env.Result != 0 {
+		return nil, resultError("favorite bangumi", env.Result, env.ErrorMsg)
 	}
 	out := make([]Theater, 0, len(env.FavoriteList))
 	for _, it := range env.FavoriteList {
@@ -2974,7 +3040,7 @@ func (c *Client) articleFromSSR(ctx context.Context, articleID string) (Article,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return Article{}, fmt.Errorf("acfun: HTTP %d for /a/ac%s", resp.StatusCode, articleID)
+		return Article{}, fmt.Errorf("acfun: article %s: %w", articleID, statusError(resp.StatusCode))
 	}
 	html, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
@@ -3036,7 +3102,7 @@ func (c *Client) articleFromSSR(ctx context.Context, articleID string) (Article,
 		// encoding/json drops both fields when two share a tag, so take the
 		// raw value and read whichever shape it is below.
 		Channel json.RawMessage `json:"channel"`
-		User struct {
+		User    struct {
 			Href   string `json:"href"`
 			Name   string `json:"name"`
 			Avatar string `json:"avatarImage"`
@@ -3243,6 +3309,9 @@ func (c *Client) ThrowArticleBanana(ctx context.Context, articleID string, count
 	}
 	if count <= 0 {
 		count = 1
+	}
+	if count > maxBananasPerThrow {
+		count = maxBananasPerThrow
 	}
 	raw, err := c.postForm(ctx, "/rest/pc-direct/banana/throwBanana", url.Values{
 		"resourceId":   {articleID},
@@ -3703,7 +3772,7 @@ func (c *Client) livePost(ctx context.Context, endpoint string, query, form url.
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("acfun: live HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("acfun: live: %w", statusError(resp.StatusCode))
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 }
@@ -3912,7 +3981,7 @@ func (c *Client) BangumiEpisodeInfo(ctx context.Context, bangumiID, videoID stri
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return Play{}, fmt.Errorf("acfun: bangumi page HTTP %d", resp.StatusCode)
+		return Play{}, fmt.Errorf("acfun: bangumi page: %w", statusError(resp.StatusCode))
 	}
 	html, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
@@ -4236,6 +4305,9 @@ func (c *Client) ThrowBanana(ctx context.Context, videoID string, count int) (in
 	if count <= 0 {
 		count = 1
 	}
+	if count > maxBananasPerThrow {
+		count = maxBananasPerThrow
+	}
 	raw, err := c.postForm(ctx, "/rest/pc-direct/banana/throwBanana", url.Values{
 		"resourceId":   {videoID},
 		"count":        {strconv.Itoa(count)},
@@ -4269,7 +4341,14 @@ func (c *Client) ThrowBanana(ctx context.Context, videoID string, count int) (in
 
 // SendComment posts a comment under a video or an episode.
 func (c *Client) SendComment(ctx context.Context, videoID, content string) error {
-	return c.ReplyComment(ctx, videoID, "3", content, 0)
+	return c.SendCommentWithSource(ctx, videoID, "3", content)
+}
+
+// SendCommentWithSource posts a top-level comment under any source: "3" for a
+// video or article, "2" for a 番剧 series, "4" for a 剧场 episode. Theater
+// episodes have no /v/ac page, so their comments must not be filed as "3".
+func (c *Client) SendCommentWithSource(ctx context.Context, sourceID, sourceType, content string) error {
+	return c.ReplyComment(ctx, sourceID, sourceType, content, 0)
 }
 
 // ReplyComment posts a comment; replyTo > 0 answers that comment in its
@@ -4280,11 +4359,18 @@ func (c *Client) ReplyComment(ctx context.Context, sourceID, sourceType, content
 	if !videoIDRe.MatchString(sourceID) {
 		return errors.New("acfun: invalid video id")
 	}
-	if sourceType == "" {
+	switch sourceType {
+	case "":
 		sourceType = "3"
+	case "2", "3", "4": // 番剧系列, 视频/文章, 剧场分集
+	default:
+		return errors.New("acfun: invalid comment source type")
 	}
 	if content == "" {
 		return errors.New("acfun: empty comment")
+	}
+	if r := []rune(content); len(r) > maxCommentRunes {
+		return fmt.Errorf("acfun: comment is %d characters, the limit is %d", len(r), maxCommentRunes)
 	}
 	form := url.Values{
 		"sourceId":   {sourceID},
@@ -4530,6 +4616,9 @@ func (c *Client) SendGift(ctx context.Context, authorID string, giftID int64, ba
 	if batch <= 0 {
 		batch = 1
 	}
+	if batch > maxGiftBatch {
+		batch = maxGiftBatch
+	}
 	userID, liveID, q, did, err := c.liveSession(ctx, authorID)
 	if err != nil {
 		return err
@@ -4628,6 +4717,9 @@ func (c *Client) SendDanmaku(ctx context.Context, dm DanmakuPost) error {
 	}
 	if dm.Body == "" {
 		return errors.New("acfun: empty danmaku")
+	}
+	if r := []rune(dm.Body); len(r) > maxDanmakuRunes {
+		return fmt.Errorf("acfun: danmaku is %d characters, the limit is %d", len(r), maxDanmakuRunes)
 	}
 	if dm.PositionMS < 0 {
 		dm.PositionMS = 0

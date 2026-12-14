@@ -561,12 +561,16 @@ func TestAcfunDanmakuRail(t *testing.T) {
 		{ID: 2, Position: 5 * time.Second, Body: "后一条"},
 		{ID: 1, Position: 2 * time.Second, Body: "先一条"},
 	}
-	got := acfunDanmakuInOrder(items)
+	dmc := acfunDanmaku{items: items}
+	got := dmc.ordered()
 	if len(got) != 2 || got[0].Body != "先一条" || got[1].Body != "后一条" {
 		t.Fatalf("danmaku not sorted by time: %+v", got)
 	}
 	if items[0].Body != "后一条" {
 		t.Fatal("ordering mutated the source slice")
+	}
+	if again := dmc.ordered(); len(again) != 2 || again[0].Body != "先一条" {
+		t.Fatalf("cached order lost: %+v", again)
 	}
 	full := &acfunPlayer{stats: acfunStats{danmakus: 12}, danmaku: acfunDanmaku{items: items}}
 	if n := acfunDanmakuCount(full); n != 12 {

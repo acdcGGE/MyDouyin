@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,9 +25,11 @@ const (
 )
 
 // acfunCookiesPath is where the AcFun session cookies are kept between
-// launches, "" without a configuration directory (as in a test).
+// launches, "" without a configuration directory (as in a test). It follows
+// appUserConfigDir like settings.json, so a portable build keeps its session
+// beside the binary instead of on the host.
 func acfunCookiesPath() string {
-	dir, err := os.UserConfigDir()
+	dir, err := appUserConfigDir()
 	if err != nil {
 		return ""
 	}
@@ -62,6 +65,14 @@ func (a *app) acfunLoadCookies(d *acfunApp) {
 	}
 	var cookies map[string]string
 	if json.Unmarshal(b, &cookies) != nil || len(cookies) == 0 {
+		// A truncated file (older builds wrote it in place) would otherwise be
+		// retried every launch with no hint at all. Keep it aside for support
+		// and say so once.
+		bad := path + ".bad"
+		if err := os.Rename(path, bad); err == nil {
+			log.Printf("acfun: session file was unreadable, moved to %s", bad)
+			a.toast = "AcFun 登录状态已损坏，请重新登录"
+		}
 		return
 	}
 	auth.SetCookies(cookies)
@@ -84,17 +95,21 @@ func (a *app) acfunFetchProfile(d *acfunApp) {
 		acc, err := auth.Profile(ctx)
 		cancel()
 		if err != nil {
-			// AcFun answers HTTP 200 with result != 0 for an expired session,
-			// and 401/403 once the cookie is gone: any of them means the saved
-			// session is dead, so the UI must stop claiming to be signed in.
-			if errors.Is(err, acfun.ErrNotSignedIn) ||
-				strings.Contains(err.Error(), "HTTP 401") ||
-				strings.Contains(err.Error(), "HTTP 403") {
+			// AcFun answers HTTP 200 with result != 0 for an expired session, and
+			// 401 once the cookie is gone. A 403 is *not* an expiry — rate limits
+			// and bot checks come back that way too, and dropping the saved
+			// session there turns a temporary block into "scan the QR code again".
+			switch {
+			case errors.Is(err, acfun.ErrNotSignedIn), errors.Is(err, acfun.ErrUnauthorized):
 				a.post(func() {
 					if a.ac == d {
 						a.acfunExpireSession(d)
 					}
 				})
+			case errors.Is(err, acfun.ErrForbidden):
+				log.Printf("acfun: profile check got HTTP 403, keeping the saved session")
+			default:
+				log.Printf("acfun: profile check failed: %v", err)
 			}
 			return
 		}
@@ -115,9 +130,17 @@ func (a *app) acfunExpireSession(d *acfunApp) {
 	if auth, ok := d.svc.(acfun.AuthService); ok {
 		auth.SetCookies(nil)
 	}
-	_ = a.acfunClearCookies()
+	// The shared WebView store keeps its own copy: without this the next 举报 /
+	// 私信 page still opens as the old account.
+	if a.win != nil {
+		acfunPurgeWebCookies()
+	}
+	if err := a.acfunClearCookies(); err != nil {
+		log.Printf("acfun: could not remove the saved session: %v", err)
+	}
 	d.signedIn = false
 	d.account = acfun.Account{}
+	a.toast = "AcFun 登录已过期，请重新登录"
 }
 
 func (a *app) acfunSaveCookies(cookies map[string]string) error {
@@ -125,14 +148,14 @@ func (a *app) acfunSaveCookies(cookies map[string]string) error {
 	if path == "" {
 		return errors.New("没有可写的配置目录")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
 	b, err := json.MarshalIndent(cookies, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o600)
+	// Atomic write, and 0o600 applied to the new inode: os.WriteFile only
+	// honours perm when it creates the file, so an existing 0644 cookie file
+	// stayed world-readable for the rest of its life.
+	return writeFileAtomicSynced(path, b, 0o600)
 }
 
 func (a *app) acfunClearCookies() error {
@@ -181,6 +204,19 @@ func (a *app) acfunOpenLogin(d *acfunApp) {
 	a.acfunStartWebLogin(d)
 }
 
+// acfunRestartWebLogin reopens the login page and its poll loop: the dialog's
+// 刷新 button uses it once polling has given up (timeout, rejected session), so
+// the retry actually re-watches the page instead of just reloading it.
+func (a *app) acfunRestartWebLogin(d *acfunApp) {
+	if d == nil {
+		return
+	}
+	a.acfunCloseLogin(d)
+	d.loginOpen = true
+	d.webLoginStatus = "请在下方页面完成登录，成功后自动保存"
+	a.acfunStartWebLogin(d)
+}
+
 func (a *app) acfunStartWebLogin(d *acfunApp) {
 	if a.win == nil {
 		d.webLoginErr = "无法打开应用内登录页：窗口不可用"
@@ -203,6 +239,13 @@ func (a *app) acfunStartWebLogin(d *acfunApp) {
 	d.webLoginGen++
 	gen := d.webLoginGen
 	auth := d.svc.(acfun.AuthService)
+	// previous is the session the client held before this dialog: a failed (or
+	// abandoned) validation restores it rather than leaving an unverified
+	// cookie set in memory.
+	var previous map[string]string
+	if r, ok := d.svc.(interface{ Cookies() map[string]string }); ok {
+		previous = r.Cookies()
+	}
 
 	go func() {
 		deadline := time.Now().Add(acfunWebLoginMaxDuration)
@@ -214,7 +257,20 @@ func (a *app) acfunStartWebLogin(d *acfunApp) {
 				return
 			case <-tk.C:
 			}
-			if v.IsDestroyed() || time.Now().After(deadline) {
+			if v.IsDestroyed() {
+				return
+			}
+			if time.Now().After(deadline) {
+				// Say so: the poll loop used to just stop, leaving the dialog
+				// asking the user to finish a login nobody was watching anymore.
+				a.post(func() {
+					if a.ac != d || d.webLoginGen != gen || !d.loginOpen {
+						return
+					}
+					d.webLoginSaving = false
+					d.webLoginStatus = ""
+					d.webLoginErr = "登录超时，请点刷新重试"
+				})
 				return
 			}
 			list, err := mygo.Cookies.List(mygo.CookieFilter{})
@@ -246,14 +302,40 @@ func (a *app) acfunStartWebLogin(d *acfunApp) {
 			acc, perr := auth.Profile(sctx)
 			scancel()
 			if ctx.Err() != nil {
+				auth.SetCookies(previous)
+				return
+			}
+			if perr != nil || strings.TrimSpace(acc.UserID) == "" {
+				// The pass token showed up, but AcFun did not accept it: a
+				// challenge, a half-finished login, or the network failed. Save
+				// nothing — an unverified token in acfun-cookies.json shows as
+				// "signed in" today and as "logged out" on the next launch.
+				auth.SetCookies(previous)
+				msg := "登录校验失败："
+				switch {
+				case perr == nil:
+					msg += "账号信息为空"
+				case errors.Is(perr, acfun.ErrNotSignedIn):
+					msg += "AcFun 未接受这次登录，请重新扫码"
+				default:
+					msg += perr.Error()
+				}
+				a.post(func() {
+					if a.ac != d || d.webLoginGen != gen || !d.loginOpen {
+						return
+					}
+					d.webLoginSaving = false
+					d.webLoginStatus = ""
+					d.webLoginErr = msg
+				})
 				return
 			}
 			a.post(func() {
 				if a.ac != d || d.webLoginGen != gen || !d.loginOpen {
+					// The dialog was closed while the profile was in flight: do
+					// not keep a session the UI never acknowledged.
+					auth.SetCookies(previous)
 					return
-				}
-				if perr != nil {
-					acc = acfun.Account{Name: "AcFun 账号"}
 				}
 				a.acfunOnLogin(d, cookies, acc)
 			})
@@ -292,6 +374,9 @@ func (a *app) acfunOnLogin(d *acfunApp, cookies map[string]string, acc acfun.Acc
 		return
 	}
 	auth.SetCookies(cookies)
+	// A session change invalidates everything that was recorded for the account
+	// that was signed in before it.
+	a.acfunDropAccountData(d)
 	if err := a.acfunSaveCookies(cookies); err != nil {
 		a.toast = "已登录 AcFun，但保存 Cookie 失败：" + err.Error()
 	} else {
@@ -319,11 +404,38 @@ func (a *app) acfunLogout(d *acfunApp) {
 	d.signedIn = false
 	d.account = acfun.Account{}
 	d.accountOpen = false
+	// The lists below live in settings, not in AcFun's account: leaving them
+	// means the next launch (or the next account) sees who the previous user
+	// liked, followed and watched.
+	a.acfunDropAccountData(d)
 	if err != nil {
 		a.toast = "退出 AcFun 失败：" + err.Error()
 		return
 	}
 	a.toast = "已退出 AcFun 账号"
+}
+
+// acfunDropAccountData clears the MyAcFun lists that belong to one AcFun
+// account (稍后再看 / 追剧 / 我的点赞 / 观看历史) and persists the result. They
+// are stored once in settings.json with no uid, so they must not survive a
+// logout or an account switch.
+func (a *app) acfunDropAccountData(d *acfunApp) {
+	a.acfunLater = nil
+	a.acfunShows = nil
+	a.acfunLikeVideos = nil
+	a.acfunLikeArticles = nil
+	a.acfunHistory = nil
+	a.acfunLikeScanAt = 0
+	if d != nil {
+		d.history = acfunHistory{}
+		d.shows = acfunShowList{}
+		d.favorites = acfunFavorites{}
+		d.likedSync = acfunLikeSync{}
+		d.laterList = ui.ListState{}
+		d.likedList = ui.ListState{}
+		d.likedTab = 0
+	}
+	a.saveSettings()
 }
 
 // acfunAccountCapsule is the top-right 登录 pill, or the signed-in account's.
@@ -407,8 +519,11 @@ func (a *app) acfunLoginDialog(c *ui.Context) {
 				}
 				ui.Text(c, tl(status)).FontSize(12.5).TextColor(statusColor).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				if d.webLogin != nil && ui.Button(c.Key("acfun-weblogin-reload"), tl("刷新")).Disabled(d.webLoginSaving).Clicked() {
-					d.webLoginErr = ""
-					d.webLogin.Page().Reload()
+					if d.webLoginErr != "" {
+						a.acfunRestartWebLogin(d)
+					} else {
+						d.webLogin.Page().Reload()
+					}
 				}
 				if iconButton(c.Key("acfun-weblogin-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 					open = false
