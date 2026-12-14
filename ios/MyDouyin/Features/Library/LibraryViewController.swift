@@ -10,6 +10,7 @@ final class LibraryViewController: UIViewController {
         case collections = 1
         case bookshelf = 2
         case sources = 3
+        case downloads = 4
 
         var title: String {
             switch self {
@@ -17,6 +18,7 @@ final class LibraryViewController: UIViewController {
             case .collections: return "收藏追剧"
             case .bookshelf: return "书架订阅"
             case .sources: return "影视源"
+            case .downloads: return "离线下载"
             }
         }
     }
@@ -29,6 +31,10 @@ final class LibraryViewController: UIViewController {
         case audio(title: String, items: [MediaCard])
         case sources([TvboxSourceItem])
         case addSourceAction
+        /// A platform that could not fill its shelf (signed out, failed), or the loading note.
+        case hints([LibraryHint])
+        /// Download jobs of one phase; the header subtitle counts them (and their size once finished).
+        case downloads(title: String, subtitle: String, items: [CoreDownloadItem])
 
         var itemCount: Int {
             switch self {
@@ -39,6 +45,8 @@ final class LibraryViewController: UIViewController {
             case .audio(_, let items): return items.count
             case .sources(let items): return items.count
             case .addSourceAction: return 1
+            case .hints(let hints): return hints.count
+            case .downloads(_, _, let items): return items.count
             }
         }
     }
@@ -48,8 +56,8 @@ final class LibraryViewController: UIViewController {
 
     private var selectedTab: LibraryTab = .history
     private var sections: [LibrarySection] = []
-    private var localAddedSources: [TvboxSourceItem] = []
-    private var sourceActiveOverrides: [String: Bool] = [:]
+    private var shelfResults: [ModeID: ShelfResult] = [:]
+    private var loadingTabs: Set<LibraryTab> = []
 
     private let segmentContainer = UIView()
     private let segmentControl = UISegmentedControl(items: LibraryTab.allCases.map(\.title))
@@ -97,6 +105,17 @@ final class LibraryViewController: UIViewController {
             name: .myDouyinModeDidChange,
             object: store
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAuthDidChange),
+            name: .myDouyinAuthDidChange,
+            object: store
+        )
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshSelectedTab()
     }
 
     // MARK: - Header & Collection View
@@ -155,6 +174,11 @@ final class LibraryViewController: UIViewController {
         collectionView.register(AudioRowCell.self, forCellWithReuseIdentifier: AudioRowCell.reuseId)
         collectionView.register(LibrarySourceRowCell.self, forCellWithReuseIdentifier: LibrarySourceRowCell.reuseId)
         collectionView.register(AddSourceActionCell.self, forCellWithReuseIdentifier: AddSourceActionCell.reuseId)
+        collectionView.register(LibraryHintCell.self, forCellWithReuseIdentifier: LibraryHintCell.reuseId)
+        collectionView.register(DownloadRowCell.self, forCellWithReuseIdentifier: DownloadRowCell.reuseId)
+        let refreshControl = UIRefreshControl()
+        refreshControl.addTarget(self, action: #selector(handlePullToRefresh), for: .valueChanged)
+        collectionView.refreshControl = refreshControl
         collectionView.register(
             ShelfSectionHeaderView.self,
             forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,
@@ -294,6 +318,22 @@ final class LibraryViewController: UIViewController {
             layoutSection.boundarySupplementaryItems = [makeHeaderItem()]
             return layoutSection
 
+        case .downloads:
+            let columns = width >= 680 ? 2 : 1
+            let itemSize = NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1.0 / CGFloat(columns)),
+                heightDimension: .estimated(92)
+            )
+            let item = NSCollectionLayoutItem(layoutSize: itemSize)
+            let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(92))
+            let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: columns)
+            group.interItemSpacing = .fixed(Theme.Space.md)
+            let layoutSection = NSCollectionLayoutSection(group: group)
+            layoutSection.interGroupSpacing = 10
+            layoutSection.contentInsets = NSDirectionalEdgeInsets(top: Theme.Space.sm, leading: inset, bottom: Theme.Space.xl, trailing: inset)
+            layoutSection.boundarySupplementaryItems = [makeHeaderItem()]
+            return layoutSection
+
         case .sources:
             let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(74))
             let item = NSCollectionLayoutItem(layoutSize: itemSize)
@@ -303,6 +343,15 @@ final class LibraryViewController: UIViewController {
             layoutSection.interGroupSpacing = 10
             layoutSection.contentInsets = NSDirectionalEdgeInsets(top: Theme.Space.sm, leading: inset, bottom: Theme.Space.md, trailing: inset)
             layoutSection.boundarySupplementaryItems = [makeHeaderItem()]
+            return layoutSection
+
+        case .hints:
+            let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(64))
+            let item = NSCollectionLayoutItem(layoutSize: itemSize)
+            let group = NSCollectionLayoutGroup.horizontal(layoutSize: itemSize, subitems: [item])
+            let layoutSection = NSCollectionLayoutSection(group: group)
+            layoutSection.interGroupSpacing = 10
+            layoutSection.contentInsets = NSDirectionalEdgeInsets(top: Theme.Space.sm, leading: inset, bottom: Theme.Space.xxl, trailing: inset)
             return layoutSection
 
         case .addSourceAction:
@@ -333,17 +382,30 @@ final class LibraryViewController: UIViewController {
 
     // MARK: - Section Data
 
-    private var effectiveSources: [TvboxSourceItem] {
-        (store.tvboxSources + localAddedSources).map { item in
-            guard let overrideActive = sourceActiveOverrides[item.id] else { return item }
-            return TvboxSourceItem(
-                id: item.id,
-                name: item.name,
-                kindLabel: item.kindLabel,
-                url: item.url,
-                active: overrideActive
-            )
-        }
+    /// One platform shelf a library tab gathers from the core's `mine`-style channels.
+    private struct RemoteShelf {
+        enum Style { case poster, landscape, books, audio }
+        let mode: ModeID
+        let channelId: String
+        let title: String
+        let style: Style
+    }
+
+    private static let remoteShelves: [LibraryTab: [RemoteShelf]] = [
+        .collections: [
+            RemoteShelf(mode: .hongguo, channelId: "track", title: "红果 · 我的追剧", style: .poster),
+            RemoteShelf(mode: .bili, channelId: "mine", title: "B 站 · 我的收藏", style: .landscape),
+            RemoteShelf(mode: .renren, channelId: "mine", title: "人人视频 · 追剧", style: .poster),
+        ],
+        .bookshelf: [
+            RemoteShelf(mode: .fanqie, channelId: "shelf", title: "番茄小说 · 云书架", style: .books),
+            RemoteShelf(mode: .ximalaya, channelId: "mine", title: "喜马拉雅 · 订阅", style: .audio),
+        ],
+    ]
+
+    private struct ShelfResult {
+        var items: [MediaCard] = []
+        var hint: LibraryHint?
     }
 
     private func rebuildSections() {
@@ -355,50 +417,88 @@ final class LibraryViewController: UIViewController {
                 built.append(.history(store.watchHistory))
             }
 
-        case .collections:
-            let posters = store.collections.filter {
-                $0.aspect == .poster || $0.aspect == .portrait || $0.aspect == .vertical
+        case .collections, .bookshelf:
+            var hints: [LibraryHint] = []
+            for shelf in Self.remoteShelves[selectedTab] ?? [] {
+                guard let result = shelfResults[shelf.mode] else { continue }
+                if let hint = result.hint {
+                    hints.append(hint)
+                }
+                guard !result.items.isEmpty else { continue }
+                switch shelf.style {
+                case .poster: built.append(.posterCollection(title: shelf.title, items: result.items))
+                case .landscape: built.append(.landscapeCollection(title: shelf.title, items: result.items))
+                case .books: built.append(.books(title: shelf.title, items: result.items))
+                case .audio: built.append(.audio(title: shelf.title, items: result.items))
+                }
             }
-            let landscapes = store.collections.filter { $0.aspect == .landscape }
-            let audios = store.collections.filter { $0.source == .ximalaya }
-            let books = store.collections.filter { $0.source == .fanqie }
-
-            let dramaPosters = posters.filter { $0.source != .fanqie }
-            if !dramaPosters.isEmpty {
-                built.append(.posterCollection(title: "追剧与短剧", items: dramaPosters))
-            }
-            if !landscapes.isEmpty {
-                built.append(.landscapeCollection(title: "收藏视频", items: landscapes))
-            }
-            if !books.isEmpty {
-                built.append(.books(title: "收藏小说", items: books))
-            }
-            if !audios.isEmpty {
-                built.append(.audio(title: "收藏有声节目", items: audios))
-            }
-
-        case .bookshelf:
-            let books = store.bookshelf.filter { $0.source == .fanqie }
-            let audios = store.bookshelf.filter { $0.source == .ximalaya }
-            let others = store.bookshelf.filter { $0.source != .fanqie && $0.source != .ximalaya }
-            if !books.isEmpty {
-                built.append(.books(title: "番茄小说 · 云书架", items: books))
-            }
-            if !audios.isEmpty {
-                built.append(.audio(title: "喜马拉雅 · 有声订阅", items: audios))
-            }
-            if !others.isEmpty {
-                built.append(.posterCollection(title: "其他订阅", items: others))
+            if loadingTabs.contains(selectedTab) {
+                built.append(.hints([LibraryHint(mode: nil, message: "正在同步各平台的收藏…", action: .none)]))
+            } else if !hints.isEmpty {
+                built.append(.hints(hints))
             }
 
         case .sources:
-            built.append(.sources(effectiveSources))
+            built.append(.sources(store.tvboxSources))
             built.append(.addSourceAction)
+
+        case .downloads:
+            let groups: [(CoreDownloadItem.Phase, String)] = [(.active, "正在下载"), (.completed, "已下载"), (.failed, "失败与已取消")]
+            for (phase, title) in groups {
+                let items = store.downloads.filter { $0.phase == phase }
+                guard !items.isEmpty else { continue }
+                var subtitle = "\(items.count) 个"
+                if phase == .completed {
+                    let bytes = items.reduce(Int64(0)) { $0 + max($1.bytesTotal, $1.bytesDone) }
+                    subtitle += " · 共 " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+                }
+                built.append(.downloads(title: title, subtitle: subtitle, items: items))
+            }
         }
 
         sections = built
         collectionView.reloadData()
         updateEmptyState()
+    }
+
+    /// Fetches the tab's platform shelves in parallel; a signed-out or failing platform leaves a hint instead.
+    private func loadRemoteShelves(for tab: LibraryTab) {
+        guard let shelves = Self.remoteShelves[tab], !loadingTabs.contains(tab) else { return }
+        loadingTabs.insert(tab)
+        rebuildSections()
+        Task { [weak self] in
+            guard let self else { return }
+            let results = await withTaskGroup(of: (ModeID, ShelfResult).self) { group in
+                for shelf in shelves {
+                    group.addTask { [store] in
+                        await (shelf.mode, Self.fetch(shelf, store: store))
+                    }
+                }
+                var collected: [ModeID: ShelfResult] = [:]
+                for await (mode, result) in group {
+                    collected[mode] = result
+                }
+                return collected
+            }
+            self.shelfResults.merge(results) { _, new in new }
+            self.loadingTabs.remove(tab)
+            self.collectionView.refreshControl?.endRefreshing()
+            self.rebuildSections()
+        }
+    }
+
+    private static func fetch(_ shelf: RemoteShelf, store: AppStore) async -> ShelfResult {
+        do {
+            let page = try await store.media().feed(mode: shelf.mode, channelId: shelf.channelId, cursor: "", filter: [:])
+            var seen = Set<String>()
+            let items = (page.snapshot.gridItems + page.snapshot.shelves.flatMap(\.items)).filter { seen.insert($0.id).inserted }
+            return ShelfResult(items: items)
+        } catch {
+            if case .server(_, let detail)? = error as? CoreClientError, detail.action == .login {
+                return ShelfResult(hint: LibraryHint(mode: shelf.mode, message: "\(shelf.mode.label) 未登录，登录后显示\(shelf.title.components(separatedBy: " · ").last ?? "收藏")", action: .login))
+            }
+            return ShelfResult(hint: LibraryHint(mode: shelf.mode, message: "\(shelf.mode.label)：\(error.localizedDescription)", action: .retry))
+        }
     }
 
     private func updateEmptyState() {
@@ -417,19 +517,25 @@ final class LibraryViewController: UIViewController {
             emptyStateView.configure(
                 symbol: "bookmark",
                 title: "暂无收藏追剧",
-                subtitle: "长按任意卡片或在详情页点按收藏，即可集中追更"
+                subtitle: "在红果、B 站、人人视频里追剧或收藏后，会集中显示在这里"
             )
         case .bookshelf:
             emptyStateView.configure(
                 symbol: "books.vertical",
                 title: "书架与订阅为空",
-                subtitle: "前往番茄小说或喜马拉雅添加想读想听的作品"
+                subtitle: "在番茄小说加入书架、在喜马拉雅订阅节目后，会显示在这里"
             )
         case .sources:
             emptyStateView.configure(
                 symbol: "tv.and.mediabox",
                 title: "暂无影视源",
                 subtitle: "点按下方按钮添加 TVBox 订阅、OpenList 网盘或 M3U 直播源"
+            )
+        case .downloads:
+            emptyStateView.configure(
+                symbol: "arrow.down.circle",
+                title: "暂无离线下载",
+                subtitle: "在详情页、播放器或短视频的「下载」里加入，下载完成后没有网络也能在这里播放"
             )
         }
     }
@@ -440,59 +546,236 @@ final class LibraryViewController: UIViewController {
         guard let tab = LibraryTab(rawValue: segmentControl.selectedSegmentIndex) else { return }
         selectedTab = tab
         updateNavBarItems()
+        refreshSelectedTab()
         rebuildSections()
     }
 
-    @objc private func didTapAddSource() {
-        let alert = UIAlertController(
-            title: "添加订阅 / 网盘源",
-            message: "支持 TVBox JSON 订阅、OpenList / WebDAV 网盘或 M3U 直播源地址",
-            preferredStyle: .alert
-        )
-        alert.addTextField { field in
-            field.placeholder = "名称（例如：客厅 4K 主源）"
+    /// Refetches what the selected tab shows from the core.
+    private func refreshSelectedTab() {
+        switch selectedTab {
+        case .history:
+            Task { [weak self] in
+                await self?.store.refreshHistory()
+                self?.collectionView.refreshControl?.endRefreshing()
+            }
+        case .collections, .bookshelf:
+            loadRemoteShelves(for: selectedTab)
+        case .sources:
+            Task { [weak self] in
+                await self?.store.refreshTvboxSources()
+                self?.collectionView.refreshControl?.endRefreshing()
+            }
+        case .downloads:
+            Task { [weak self] in
+                await self?.store.refreshDownloads()
+                self?.collectionView.refreshControl?.endRefreshing()
+            }
         }
+    }
+
+    // MARK: - Downloads
+
+    private func performDownloadAction(_ action: DownloadRowCell.Action, item: CoreDownloadItem, from source: UIView) {
+        switch action {
+        case .cancel:
+            runDownloadAction("已取消下载") { try await $0.cancelDownload(jobId: item.jobId) }
+        case .retry:
+            runDownloadAction("已重新开始下载") { try await $0.retryDownload(jobId: item.jobId) }
+        case .share:
+            guard let file = item.localFile() else {
+                ToastPresenter.show("文件已不在本机", in: self)
+                return
+            }
+            let activity = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+            activity.popoverPresentationController?.sourceView = source
+            activity.popoverPresentationController?.sourceRect = source.bounds
+            present(activity, animated: true)
+        case .delete:
+            let alert = UIAlertController(
+                title: "删除「\(item.title)」？",
+                message: item.phase == .completed ? "下载的文件会从本机删除" : nil,
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+                self?.runDownloadAction("已删除") { try await $0.deleteDownload(jobId: item.jobId) }
+            })
+            present(alert, animated: true)
+        }
+    }
+
+    private func runDownloadAction(_ done: String, _ action: @escaping (AppStore) async throws -> Void) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await action(self.store)
+                ToastPresenter.show(done, in: self)
+            } catch {
+                ToastPresenter.show("操作失败：\(PlaybackEngine.message(for: error))", in: self)
+            }
+        }
+    }
+
+    @objc private func handlePullToRefresh() {
+        refreshSelectedTab()
+    }
+
+    /// The kind first, then its fields: a TVBox subscription, a WebDAV or OpenList drive, or an M3U live source.
+    @objc private func didTapAddSource() {
+        let sheet = UIAlertController(title: "添加影视源", message: nil, preferredStyle: .actionSheet)
+        let kinds: [(title: String, input: CoreTvboxSourceInput)] = [
+            ("TVBox 订阅", CoreTvboxSourceInput(kind: "sub", url: "")),
+            ("WebDAV 网盘", CoreTvboxSourceInput(kind: "disk", url: "", type: "webdav")),
+            ("OpenList 网盘", CoreTvboxSourceInput(kind: "disk", url: "", type: "openlist")),
+            ("M3U / TXT 直播源", CoreTvboxSourceInput(kind: "live", url: "")),
+        ]
+        for kind in kinds {
+            sheet.addAction(UIAlertAction(title: kind.title, style: .default) { [weak self] _ in
+                self?.presentSourceForm(title: kind.title, template: kind.input)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.barButtonItem = navigationItem.rightBarButtonItem
+            if popover.barButtonItem == nil {
+                popover.sourceView = view
+                popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            }
+        }
+        present(sheet, animated: true)
+    }
+
+    private func presentSourceForm(title: String, template: CoreTvboxSourceInput) {
+        let alert = UIAlertController(title: "添加\(title)", message: nil, preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "名称（可留空）" }
         alert.addTextField { field in
             field.placeholder = "地址 URL（https:// 或 http://）"
             field.keyboardType = .URL
             field.autocapitalizationType = .none
+            field.autocorrectionType = .no
         }
-        alert.addTextField { field in
-            field.placeholder = "类型（TVBox 订阅 / WebDAV 网盘 / M3U 直播源）"
-            field.text = "TVBox 订阅"
+        let isWebDAV = template.type == "webdav"
+        let isOpenList = template.type == "openlist"
+        if isWebDAV {
+            alert.addTextField { field in
+                field.placeholder = "用户名"
+                field.autocapitalizationType = .none
+            }
+            alert.addTextField { field in
+                field.placeholder = "密码"
+                field.isSecureTextEntry = true
+            }
+        } else if isOpenList {
+            alert.addTextField { field in
+                field.placeholder = "令牌 Token（可留空）"
+                field.autocapitalizationType = .none
+            }
         }
-
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "添加", style: .default) { [weak self, weak alert] _ in
-            guard let self, let fields = alert?.textFields else { return }
-            let rawName = fields[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let rawURL = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let rawKind = fields[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
-            guard !rawURL.isEmpty else {
-                ToastPresenter.show("请输入有效的订阅或网盘地址", in: self)
+            guard let self else { return }
+            let fields = (alert?.textFields ?? []).map { ($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard fields.count >= 2, !fields[1].isEmpty else {
+                ToastPresenter.show("请输入有效的地址", in: self)
                 return
             }
-
-            let newItem = TvboxSourceItem(
-                id: "local-\(UUID().uuidString.prefix(6))",
-                name: rawName.isEmpty ? "自定义源" : rawName,
-                kindLabel: rawKind.isEmpty ? "TVBox 订阅" : rawKind,
-                url: rawURL,
-                active: true
-            )
-            self.localAddedSources.append(newItem)
-            self.rebuildSections()
-            ToastPresenter.show("已添加「\(newItem.name)」并启用", in: self)
+            var input = template
+            input.name = fields[0]
+            input.url = fields[1]
+            if isWebDAV, fields.count >= 4 {
+                input.username = fields[2]
+                input.password = fields[3]
+            } else if isOpenList, fields.count >= 3 {
+                input.token = fields[2]
+            }
+            self.addSource(input)
         })
-
         present(alert, animated: true)
     }
 
-    @objc private func handleLibraryDidChange() {
-        if selectedTab != .sources {
-            rebuildSections()
+    /// POST /api/v1/tvbox/sources.
+    private func addSource(_ input: CoreTvboxSourceInput) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let added = try await self.store.client().addTvboxSource(input)
+                await self.store.refreshTvboxSources()
+                ToastPresenter.show("已添加「\(added.name.isEmpty ? input.url : added.name)」", in: self)
+            } catch {
+                ToastPresenter.show("添加失败：\(error.localizedDescription)", in: self)
+            }
         }
+    }
+
+    /// A subscription becomes MyTV's active one (POST /api/v1/tvbox/sources/{id}/activate).
+    private func activateSource(_ item: TvboxSourceItem) {
+        guard Self.wireKind(of: item) == "sub" else {
+            ToastPresenter.show("「\(item.name)」在 MyTV 的网盘或直播频道里浏览", in: self)
+            return
+        }
+        guard !item.active else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.store.client().activateTvboxSource(id: item.id)
+                await self.store.refreshTvboxSources()
+                ToastPresenter.show("已启用「\(item.name)」", in: self)
+            } catch {
+                ToastPresenter.show("启用失败：\(error.localizedDescription)", in: self)
+            }
+        }
+    }
+
+    /// DELETE /api/v1/tvbox/sources/{id}?kind=…
+    private func deleteSource(_ item: TvboxSourceItem) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.store.client().deleteTvboxSource(id: item.id, kind: Self.wireKind(of: item))
+                await self.store.refreshTvboxSources()
+                ToastPresenter.show("已删除「\(item.name)」", in: self)
+            } catch {
+                ToastPresenter.show("删除失败：\(error.localizedDescription)", in: self)
+            }
+        }
+    }
+
+    /// The core's source kind behind `CoreMediaRepository.tvboxSources`' labels.
+    private static func wireKind(of item: TvboxSourceItem) -> String {
+        if item.kindLabel == "订阅源" { return "sub" }
+        if item.kindLabel.hasPrefix("网盘") { return "disk" }
+        return "live"
+    }
+
+    private func performHintAction(_ hint: LibraryHint) {
+        switch hint.action {
+        case .login:
+            router.openAccounts(highlighting: hint.mode, from: self)
+        case .retry:
+            refreshSelectedTab()
+        default:
+            break
+        }
+    }
+
+    /// Un-collects in the platform account, then drops the card from the shelf it came from.
+    private func uncollect(_ card: MediaCard) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.store.setCollectedRemotely(false, card: card)
+                self.shelfResults[card.source]?.items.removeAll { $0.id == card.id }
+                self.rebuildSections()
+                ToastPresenter.show("已取消收藏「\(card.title)」", in: self)
+            } catch {
+                ToastPresenter.show("取消收藏失败：\(error.localizedDescription)", in: self)
+            }
+        }
+    }
+
+    @objc private func handleLibraryDidChange() {
+        rebuildSections()
     }
 
     @objc private func handleAudioDidChange() {
@@ -504,6 +787,13 @@ final class LibraryViewController: UIViewController {
     @objc private func handleModeDidChange() {
         if selectedTab == .sources {
             collectionView.reloadData()
+        }
+    }
+
+    @objc private func handleAuthDidChange() {
+        shelfResults.removeAll()
+        if selectedTab == .collections || selectedTab == .bookshelf {
+            loadRemoteShelves(for: selectedTab)
         }
     }
 
@@ -605,6 +895,26 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
             ) as? AddSourceActionCell else { return UICollectionViewCell() }
             cell.configure(accent: Theme.accent(for: store.activeMode))
             return cell
+
+        case .hints(let hints):
+            guard let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: LibraryHintCell.reuseId,
+                for: indexPath
+            ) as? LibraryHintCell else { return UICollectionViewCell() }
+            cell.configure(hint: hints[indexPath.item], accent: Theme.accent(for: store.activeMode))
+            return cell
+
+        case .downloads(_, _, let items):
+            guard let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: DownloadRowCell.reuseId,
+                for: indexPath
+            ) as? DownloadRowCell else { return UICollectionViewCell() }
+            let item = items[indexPath.item]
+            cell.configure(item: item, card: store.coreRepository?.offlineCard(item)) { [weak self, weak cell] action in
+                guard let self, let cell else { return }
+                self.performDownloadAction(action, item: item, from: cell)
+            }
+            return cell
         }
     }
 
@@ -639,6 +949,8 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
             ) { [weak self] in
                 self?.didTapAddSource()
             }
+        case .downloads(let title, let subtitle, _):
+            header.configure(title: title, subtitle: subtitle)
         default:
             break
         }
@@ -662,15 +974,18 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
 
         case .sources(let items):
             guard items.indices.contains(indexPath.item) else { return }
-            let item = items[indexPath.item]
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            let nextActive = !item.active
-            sourceActiveOverrides[item.id] = nextActive
-            rebuildSections()
-            ToastPresenter.show(nextActive ? "已启用「\(item.name)」" : "已停用「\(item.name)」", in: self)
+            activateSource(items[indexPath.item])
 
         case .addSourceAction:
             didTapAddSource()
+
+        case .hints(let hints):
+            guard hints.indices.contains(indexPath.item) else { return }
+            performHintAction(hints[indexPath.item])
+
+        case .downloads(_, _, let items):
+            guard items.indices.contains(indexPath.item), items[indexPath.item].phase == .completed else { return }
+            router.openOfflineDownload(items[indexPath.item], from: self)
         }
     }
 
@@ -697,9 +1012,16 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
                     title: collected ? "移出收藏" : "加入收藏",
                     image: UIImage(systemName: collected ? "bookmark.slash" : "bookmark")
                 ) { [weak self] _ in
-                    guard let self else { return }
-                    let now = self.store.toggleCollection(card)
-                    ToastPresenter.show(now ? "已加入收藏「\(card.title)」" : "已移出收藏", in: self)
+                    Task { [weak self] in
+                        do {
+                            try await self?.store.setCollectedRemotely(!collected, card: card)
+                            guard let self else { return }
+                            ToastPresenter.show(collected ? "已移出收藏" : "已加入收藏「\(card.title)」", in: self)
+                        } catch {
+                            guard let self else { return }
+                            ToastPresenter.show("操作失败：\(error.localizedDescription)", in: self)
+                        }
+                    }
                 }
                 let deleteAction = UIAction(
                     title: "删除观看记录",
@@ -719,7 +1041,7 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
              .audio(_, let items):
             guard items.indices.contains(indexPath.item) else { return nil }
             let card = items[indexPath.item]
-            let isInCollectionsTab = selectedTab == .collections
+            let isInCollectionsTab = selectedTab == .collections || selectedTab == .bookshelf
 
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 guard let self else { return nil }
@@ -741,16 +1063,194 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
                         image: UIImage(systemName: "bookmark.slash"),
                         attributes: .destructive
                     ) { [weak self] _ in
-                        guard let self else { return }
-                        _ = self.store.toggleCollection(card)
-                        ToastPresenter.show("已取消收藏「\(card.title)」", in: self)
+                        self?.uncollect(card)
                     })
                 }
                 return UIMenu(title: card.title, children: actions)
             }
 
-        case .sources, .addSourceAction:
+        case .sources(let items):
+            guard items.indices.contains(indexPath.item) else { return nil }
+            let item = items[indexPath.item]
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                UIMenu(title: item.name, children: [
+                    UIAction(title: "删除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                        self?.deleteSource(item)
+                    },
+                ])
+            }
+
+        case .downloads(_, _, let items):
+            guard items.indices.contains(indexPath.item) else { return nil }
+            let item = items[indexPath.item]
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                guard let self, let cell = collectionView.cellForItem(at: indexPath) else { return nil }
+                let actions = DownloadRowCell.actions(for: item).map { action in
+                    UIAction(
+                        title: action.title, image: UIImage(systemName: action.symbol),
+                        attributes: action == .delete ? .destructive : []
+                    ) { [weak self] _ in
+                        self?.performDownloadAction(action, item: item, from: cell)
+                    }
+                }
+                return UIMenu(title: item.title, children: actions)
+            }
+
+        case .addSourceAction, .hints:
             return nil
+        }
+    }
+}
+
+// MARK: - Download Row Cell
+
+/// One download job: cover, title, progress or size, and the actions its phase allows.
+@MainActor
+private final class DownloadRowCell: UICollectionViewCell {
+    static let reuseId = "DownloadRowCell"
+
+    enum Action {
+        case cancel, retry, share, delete
+
+        var title: String {
+            switch self {
+            case .cancel: return "取消"
+            case .retry: return "重试"
+            case .share: return "导出"
+            case .delete: return "删除"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .cancel: return "xmark.circle"
+            case .retry: return "arrow.clockwise"
+            case .share: return "square.and.arrow.up"
+            case .delete: return "trash"
+            }
+        }
+    }
+
+    /// Active jobs can be canceled; finished ones exported (a single file still on disk) or deleted;
+    /// failed or canceled ones retried or deleted.
+    static func actions(for item: CoreDownloadItem) -> [Action] {
+        switch item.phase {
+        case .active: return [.cancel]
+        case .completed: return item.localFile() != nil ? [.share, .delete] : [.delete]
+        case .failed: return [.retry, .delete]
+        }
+    }
+
+    private let cardContainer = UIView()
+    private let artworkView = MediaArtworkView()
+    private let titleLabel = UILabel()
+    private let metaLabel = UILabel()
+    private let progressView = UIProgressView(progressViewStyle: .default)
+    private let buttonStack = UIStackView()
+    private var onAction: ((Action) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        cardContainer.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(cardContainer)
+        cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: DownloadRowCell, _) in
+            self.cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
+        }
+
+        artworkView.translatesAutoresizingMaskIntoConstraints = false
+        artworkView.applyContinuousCorners(8)
+        artworkView.clipsToBounds = true
+
+        titleLabel.font = Theme.Font.cardTitleCompact()
+        titleLabel.textColor = Theme.textPrimary
+        titleLabel.numberOfLines = 2
+        metaLabel.font = Theme.Font.tabularMeta(size: 12, weight: .regular)
+        metaLabel.textColor = Theme.textSecondary
+        metaLabel.numberOfLines = 2
+        progressView.trackTintColor = Theme.surfaceElevated
+
+        buttonStack.axis = .horizontal
+        buttonStack.spacing = 8
+
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, metaLabel, progressView, buttonStack])
+        textStack.axis = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 6
+        textStack.setCustomSpacing(8, after: progressView)
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        cardContainer.addSubview(artworkView)
+        cardContainer.addSubview(textStack)
+        NSLayoutConstraint.activate([
+            cardContainer.topAnchor.constraint(equalTo: contentView.topAnchor),
+            cardContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            cardContainer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            cardContainer.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            artworkView.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
+            artworkView.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 12),
+            artworkView.bottomAnchor.constraint(lessThanOrEqualTo: cardContainer.bottomAnchor, constant: -12),
+            artworkView.widthAnchor.constraint(equalToConstant: 104),
+            artworkView.heightAnchor.constraint(equalToConstant: 58),
+
+            textStack.leadingAnchor.constraint(equalTo: artworkView.trailingAnchor, constant: 12),
+            textStack.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
+            textStack.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 12),
+            textStack.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -12),
+            progressView.widthAnchor.constraint(equalTo: textStack.widthAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(item: CoreDownloadItem, card: MediaCard?, onAction: @escaping (Action) -> Void) {
+        self.onAction = onAction
+        artworkView.configure(
+            mood: card?.artworkMood ?? .obsidianEmber,
+            monogram: card?.artworkMonogram ?? "",
+            topLeftText: item.isAudio ? "音频" : nil,
+            showBottomScrim: false,
+            coverURL: card?.coverURL
+        )
+        titleLabel.text = item.title.isEmpty ? item.id : item.title
+
+        let size = { (bytes: Int64) in ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
+        let episode = item.episodeIndex > 0 ? "第 \(item.episodeIndex + 1) 集" : ""
+        progressView.isHidden = item.phase != .active
+        switch item.phase {
+        case .active:
+            let fraction = Float(min(max(item.progress, 0), 1))
+            progressView.progress = fraction
+            progressView.progressTintColor = Theme.accent(for: CoreMediaRepository.mode(item.source))
+            let done = item.bytesTotal > 0 ? "\(size(item.bytesDone)) / \(size(item.bytesTotal))" : size(item.bytesDone)
+            let state = item.status == "queued" ? "等待中" : "\(Int(fraction * 100))%"
+            metaLabel.text = [state, done].joined(separator: " · ")
+            metaLabel.textColor = Theme.textSecondary
+        case .completed:
+            let bytes = max(item.bytesTotal, item.bytesDone)
+            metaLabel.text = [item.author, episode, bytes > 0 ? size(bytes) : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+            metaLabel.textColor = Theme.textSecondary
+        case .failed:
+            let reason = item.status == "canceled" ? "已取消" : (item.error.isEmpty ? "下载失败" : "失败：\(item.error)")
+            metaLabel.text = reason
+            metaLabel.textColor = item.status == "canceled" ? Theme.textTertiary : Theme.danger
+        }
+
+        buttonStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for action in Self.actions(for: item) {
+            var config = UIButton.Configuration.gray()
+            config.cornerStyle = .capsule
+            config.buttonSize = .mini
+            config.image = UIImage(systemName: action.symbol)
+            config.imagePadding = 4
+            config.title = action.title
+            config.baseForegroundColor = action == .delete ? Theme.danger : Theme.textPrimary
+            let button = UIButton(configuration: config)
+            button.addAction(UIAction { [weak self] _ in self?.onAction?(action) }, for: .touchUpInside)
+            buttonStack.addArrangedSubview(button)
         }
     }
 }
@@ -900,7 +1400,8 @@ private final class ContinueWatchingCell: UICollectionViewCell {
             bottomRightText: bottomBadge,
             progress: frac,
             progressAccent: accent,
-            bookStyle: card.source == .fanqie
+            bookStyle: card.source == .fanqie,
+            coverURL: card.coverURL
         )
         modeIconView.image = UIImage(named: card.source.iconAssetName)
         titleLabel.text = card.title
@@ -1191,5 +1692,69 @@ private final class LibraryEmptyStateView: UIView {
         iconView.image = UIImage(systemName: symbol, withConfiguration: cfg)
         titleLabel.text = title
         subtitleLabel.text = subtitle
+    }
+}
+
+/// What a library tab shows for a platform it could not fill: sign in, or try again.
+struct LibraryHint: Sendable {
+    let mode: ModeID?
+    let message: String
+    let action: CoreErrorAction
+}
+
+@MainActor
+private final class LibraryHintCell: UICollectionViewCell {
+    static let reuseId = "LibraryHintCell"
+
+    private let iconView = UIImageView()
+    private let messageLabel = UILabel()
+    private let actionLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        contentView.backgroundColor = Theme.surface
+        contentView.applyContinuousCorners(Theme.Radius.card)
+
+        iconView.contentMode = .scaleAspectFit
+        iconView.layer.cornerRadius = 6
+        iconView.clipsToBounds = true
+        messageLabel.font = .systemFont(ofSize: 14, weight: .medium)
+        messageLabel.textColor = Theme.textSecondary
+        messageLabel.numberOfLines = 2
+        actionLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        actionLabel.setContentHuggingPriority(.required, for: .horizontal)
+        actionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let stack = UIStackView(arrangedSubviews: [iconView, messageLabel, actionLabel])
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 24),
+            iconView.heightAnchor.constraint(equalToConstant: 24),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -14),
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(hint: LibraryHint, accent: UIColor) {
+        iconView.image = hint.mode.map { UIImage(named: $0.iconAssetName) } ?? UIImage(systemName: "arrow.triangle.2.circlepath")
+        iconView.tintColor = Theme.textSecondary
+        messageLabel.text = hint.message
+        actionLabel.textColor = accent
+        switch hint.action {
+        case .login: actionLabel.text = "去登录"
+        case .retry: actionLabel.text = "重试"
+        default: actionLabel.text = nil
+        }
+        actionLabel.isHidden = actionLabel.text == nil
     }
 }

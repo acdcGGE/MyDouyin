@@ -9,11 +9,16 @@ protocol AppRouting: AnyObject {
     func openCreator(authorId: String, name: String, source: ModeID, from presenter: UIViewController)
     func openShortFeed(items: [MediaCard], startIndex: Int, from presenter: UIViewController)
     func openDramaBinge(card: MediaCard, episodeIndex: Int, from presenter: UIViewController)
+    func openDramaBinge(card: MediaCard, detail: MediaDetailData, episodeIndex: Int, from presenter: UIViewController)
     func openLongPlayer(card: MediaCard, episodeIndex: Int, multiLive: Bool, from presenter: UIViewController)
     func openNovelReader(book: MediaCard, chapterIndex: Int, from presenter: UIViewController)
     func openAudioPlayer(from presenter: UIViewController)
+    /// Plays a finished download with no network: audio in the audio player, else the long player.
+    func openOfflineDownload(_ item: CoreDownloadItem, from presenter: UIViewController)
     func openComments(for card: MediaCard, from presenter: UIViewController)
     func openCompanion(from presenter: UIViewController)
+    /// The accounts & proxy page; with a mode, its login methods open right away.
+    func openAccounts(highlighting mode: ModeID?, from presenter: UIViewController)
     func switchToSearchTab()
     func switchToTab(_ tab: AppTab)
 }
@@ -96,8 +101,21 @@ final class AppRouter: AppRouting {
         presenter.present(vc, animated: true)
     }
 
+    /// Loads the series' episodes first; a detail screen that has them calls the `detail:` variant.
     func openDramaBinge(card: MediaCard, episodeIndex: Int, from presenter: UIViewController) {
-        let detail = store.repository.detail(for: card)
+        Task { [weak self, weak presenter] in
+            do {
+                let detail = try await self?.store.media().detail(for: card)
+                guard let self, let presenter, let detail else { return }
+                self.openDramaBinge(card: card, detail: detail, episodeIndex: episodeIndex, from: presenter)
+            } catch {
+                guard let presenter else { return }
+                ToastPresenter.show("打不开「\(card.title)」：\(error.localizedDescription)", in: presenter)
+            }
+        }
+    }
+
+    func openDramaBinge(card: MediaCard, detail: MediaDetailData, episodeIndex: Int, from presenter: UIViewController) {
         let vc = ShortFeedViewController(
             items: [card],
             startIndex: episodeIndex,
@@ -134,6 +152,27 @@ final class AppRouter: AppRouting {
         presenter.present(vc, animated: true)
     }
 
+    func openOfflineDownload(_ item: CoreDownloadItem, from presenter: UIViewController) {
+        guard let repository = store.coreRepository else { return }
+        if item.isAudio {
+            let vc = AudioPlayerViewController(store: store, offlineDownload: item)
+            if let sheet = vc.sheetPresentationController {
+                sheet.detents = [.large()]
+                sheet.prefersGrabberVisible = true
+                sheet.preferredCornerRadius = 24
+            }
+            presenter.present(vc, animated: true)
+            return
+        }
+        let vc = LongPlayerViewController(
+            card: repository.offlineCard(item), episodeIndex: item.episodeIndex, multiLive: false,
+            store: store, router: self, offlineDownload: item
+        )
+        vc.modalPresentationStyle = .overFullScreen
+        vc.modalTransitionStyle = .crossDissolve
+        presenter.present(vc, animated: true)
+    }
+
     func openComments(for card: MediaCard, from presenter: UIViewController) {
         let vc = CommentsSheetController(card: card, store: store)
         if let sheet = vc.sheetPresentationController {
@@ -151,6 +190,16 @@ final class AppRouter: AppRouting {
         } else {
             let nav = UINavigationController(rootViewController: vc)
             presenter.present(nav, animated: true)
+        }
+    }
+
+    func openAccounts(highlighting mode: ModeID?, from presenter: UIViewController) {
+        let vc = AccountAndProxyViewController(store: store, loginMode: mode)
+        vc.hidesBottomBarWhenPushed = true
+        if let nav = presenter.navigationController {
+            nav.pushViewController(vc, animated: true)
+        } else {
+            presenter.present(UINavigationController(rootViewController: vc), animated: true)
         }
     }
 

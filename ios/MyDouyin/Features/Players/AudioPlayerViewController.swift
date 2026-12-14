@@ -6,8 +6,8 @@ final class AudioPlayerViewController: UIViewController {
     private let store: AppStore
     private var activeSegment: Int = 0
     private var isScrubbing: Bool = false
-
-    private nonisolated(unsafe) var playbackTimer: Timer?
+    /// What the transcript tab shows now, so the per-second store update does not rebuild it.
+    private var renderedTranscript: (lines: [String], active: Int)?
 
     // MARK: - Ambient Background
 
@@ -42,7 +42,10 @@ final class AudioPlayerViewController: UIViewController {
 
     private let speedButton = UIButton(type: .system)
     private let sleepTimerButton = UIButton(type: .system)
+    private let downloadButton = UIButton(type: .system)
     private let shareButton = UIButton(type: .system)
+    /// The offline download could not start (its file is gone); said once the sheet is up.
+    private var offlineStartFailed = false
 
     // MARK: - Transcript Container
 
@@ -57,21 +60,26 @@ final class AudioPlayerViewController: UIViewController {
 
     // MARK: - Init
 
-    init(store: AppStore) {
+    /// `offlineDownload` plays a finished audio download from disk instead of the current track.
+    init(store: AppStore, offlineDownload: CoreDownloadItem? = nil) {
         self.store = store
         super.init(nibName: nil, bundle: nil)
-        if store.activeAudio == nil,
-           let first = store.repository.feed(mode: .ximalaya, channelId: "featured", filterChip: nil).gridItems.first {
+        let manager = AudioPlaybackManager.shared
+        manager.install()
+        if let offlineDownload {
+            offlineStartFailed = !store.startOfflineAudio(offlineDownload)
+        } else if let track = store.activeAudio {
+            // Started before the manager was installed: hand the track to the real player.
+            if store.coreRepository != nil, !manager.isActive, store.audioPlaybackDelegate === manager {
+                manager.start(card: track.card, episodeIndex: track.currentIndex)
+            }
+        } else if let first = store.repository.feed(mode: .ximalaya, channelId: "featured", filterChip: nil).gridItems.first {
             store.startAudio(from: first)
         }
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
-    }
-
-    deinit {
-        playbackTimer?.invalidate()
     }
 
     // MARK: - Lifecycle
@@ -106,12 +114,10 @@ final class AudioPlayerViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        startTimerIfNeeded()
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        stopTimer()
+        if offlineStartFailed {
+            offlineStartFailed = false
+            ToastPresenter.show("离线文件已不存在，请重新下载", in: self)
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -280,10 +286,13 @@ final class AudioPlayerViewController: UIViewController {
         sleepTimerButton.showsMenuAsPrimaryAction = true
         rebuildSleepTimerMenu()
 
+        configureUtilityButton(downloadButton, symbol: "arrow.down.circle", title: "下载")
+        downloadButton.addTarget(self, action: #selector(didTapDownload), for: .touchUpInside)
+
         configureUtilityButton(shareButton, symbol: "square.and.arrow.up", title: "分享")
         shareButton.addTarget(self, action: #selector(didTapShare), for: .touchUpInside)
 
-        let utilityStack = UIStackView(arrangedSubviews: [speedButton, sleepTimerButton, shareButton])
+        let utilityStack = UIStackView(arrangedSubviews: [speedButton, sleepTimerButton, downloadButton, shareButton])
         utilityStack.axis = .horizontal
         utilityStack.distribution = .fillEqually
         utilityStack.spacing = Theme.Space.md
@@ -435,6 +444,7 @@ final class AudioPlayerViewController: UIViewController {
         modeBadge.layer.borderColor = border
         speedButton.layer.borderColor = border
         sleepTimerButton.layer.borderColor = border
+        downloadButton.layer.borderColor = border
         shareButton.layer.borderColor = border
     }
 
@@ -462,12 +472,14 @@ final class AudioPlayerViewController: UIViewController {
         updateUtilityButtonBorders()
 
         guard let track = store.activeAudio else { return }
+        downloadButton.isHidden = store.usesMockData || track.card.extra["offlineJobId"] != nil
 
         artworkView.configure(
             mood: track.card.artworkMood,
             monogram: "",
             topLeftText: nil,
-            showBottomScrim: false
+            showBottomScrim: false,
+            coverURL: track.card.coverURL
         )
 
         trackTitleLabel.text = track.trackTitle
@@ -511,11 +523,22 @@ final class AudioPlayerViewController: UIViewController {
         refreshSleepButtonTitle()
         rebuildTranscript(for: track)
         playlistTableView.reloadData()
-        startTimerIfNeeded()
     }
 
     private func rebuildTranscript(for track: AudioTrackState) {
-        transcriptStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        guard !track.transcriptLines.isEmpty else {
+            guard renderedTranscript?.lines != [] else { return }
+            renderedTranscript = ([], 0)
+            transcriptStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            let empty = UILabel()
+            empty.text = "当前节目暂无逐字文稿"
+            empty.font = Theme.Font.body()
+            empty.textColor = Theme.textTertiary
+            empty.textAlignment = .center
+            empty.heightAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
+            transcriptStack.addArrangedSubview(empty)
+            return
+        }
 
         let parsed: [(seconds: Int, stamp: String, text: String)] = track.transcriptLines.map { line in
             let parts = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
@@ -533,6 +556,9 @@ final class AudioPlayerViewController: UIViewController {
                 activeIndex = idx
             }
         }
+        if let rendered = renderedTranscript, rendered.lines == track.transcriptLines, rendered.active == activeIndex { return }
+        renderedTranscript = (track.transcriptLines, activeIndex)
+        transcriptStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
         for (idx, row) in parsed.enumerated() {
             let isActive = idx == activeIndex
@@ -640,40 +666,6 @@ final class AudioPlayerViewController: UIViewController {
         return String(format: "%.2gx", value)
     }
 
-    // MARK: - Timer
-
-    private func startTimerIfNeeded() {
-        guard store.activeAudio?.isPlaying == true else {
-            stopTimer()
-            return
-        }
-        if playbackTimer != nil { return }
-        playbackTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.tickPlayback()
-            }
-        }
-    }
-
-    private func stopTimer() {
-        playbackTimer?.invalidate()
-        playbackTimer = nil
-    }
-
-    private func tickPlayback() {
-        guard let track = store.activeAudio, track.isPlaying, !isScrubbing else { return }
-        let next = track.currentSec + 1
-        if next >= track.durationSec {
-            if track.currentIndex + 1 < track.playlist.count {
-                store.selectAudioEpisode(index: track.currentIndex + 1)
-            } else {
-                store.updateAudioProgress(seconds: 0)
-            }
-        } else {
-            store.updateAudioProgress(seconds: next)
-        }
-    }
-
     // MARK: - Actions
 
     @objc private func handleAudioDidChange() {
@@ -722,6 +714,24 @@ final class AudioPlayerViewController: UIViewController {
         let nextSpeed = speeds[(idx + 1) % speeds.count]
         store.updateAudioSpeed(nextSpeed)
         ToastPresenter.show("音频倍速：\(formatSpeed(nextSpeed))", in: self)
+    }
+
+    /// Queues the episode playing now (POST /api/v1/downloads).
+    @objc private func didTapDownload() {
+        guard let track = store.activeAudio else { return }
+        let episode = track.playlist.indices.contains(track.currentIndex) ? track.playlist[track.currentIndex] : nil
+        Task { [weak self] in
+            do {
+                try await self?.store.enqueueDownload(
+                    for: track.card, episodeIndex: episode?.index ?? track.currentIndex, episodeId: episode?.id ?? ""
+                )
+                guard let self else { return }
+                ToastPresenter.show("已加入离线下载", in: self)
+            } catch {
+                guard let self else { return }
+                ToastPresenter.show("下载失败：\(PlaybackEngine.message(for: error))", in: self)
+            }
+        }
     }
 
     @objc private func didTapShare() {
