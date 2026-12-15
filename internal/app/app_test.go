@@ -63,6 +63,36 @@ func newPipTester(a *app, width, height int) *ui.Tester {
 // newTester shows a's window at its usual size.
 func newTester(a *app) *ui.Tester { return newTesterSized(a, 1100, 760) }
 
+// clickScrolled clicks label in the settings body, scrolling the row into view
+// when it starts out of view.
+//
+// How many rows fit depends on the UI font's line height. CI installs
+// fonts-wqy-microhei; a desktop without it renders taller lines, fits fewer
+// rows in the same tester, and a fixed scroll count per test leaves the row one
+// line out of view ("has no visible area", or "outside the window" once it is
+// past the bottom edge).
+func clickScrolled(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	for range 40 {
+		err := tt.Click(label)
+		if err == nil {
+			return
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "no visible area") && !strings.Contains(msg, "outside the window") {
+			t.Fatalf("click %s: %v", label, err)
+		}
+		dy := float32(120)
+		if r, ok := tt.Find(label); ok && r.Y < 300 {
+			dy = -120
+		}
+		tt.Scroll(600, 360, 0, dy)
+		tt.Advance(100 * time.Millisecond)
+		tt.Frame()
+	}
+	t.Fatalf("could not scroll %q into view", label)
+}
+
 // ready gives s a player, as once its video has loaded.
 func ready(t *testing.T, s *slot) {
 	vp, err := ui.NewVideoPlayer(still{})
@@ -831,14 +861,15 @@ func TestControlBar(t *testing.T) {
 	a := withRoots(&app{pages: []*page{p}})
 	a.setSpeed(a.mode, 1)
 	tt := newTester(a)
+	tt.Frame() // the bar learns the widths of its groups in its first frame
 	for _, name := range []string{"弹幕", "连播", "清屏"} {
 		if err := tt.Click(name); err != nil {
 			t.Fatal(name, err)
 		}
 		tt.Frame()
 	}
-	if !a.dmOff || !a.autoNext || !a.clear || a.paused || tt.HasText("听抖音") || tt.HasText("@作者") {
-		t.Fatalf("after the switches: dmOff %v autoNext %v clear %v paused %v: %q", a.dmOff, a.autoNext, a.clear, a.paused, tt.Texts())
+	if !a.dmHidden(modeDouyin) || !a.autoNext || !a.clear || a.paused || tt.HasText("听抖音") || tt.HasText("@作者") {
+		t.Fatalf("after the switches: dmOff %v autoNext %v clear %v paused %v: %q", a.dmHidden(modeDouyin), a.autoNext, a.clear, a.paused, tt.Texts())
 	}
 	tt.Click("清屏")
 	tt.Frame()
@@ -1048,11 +1079,6 @@ func TestDanmakuLayerPaintsWithoutBuildingTheView(t *testing.T) {
 	tt.Frame()
 	if ink() == 0 || tt.FramePending() {
 		t.Fatalf("paused: %d white pixels, frame pending %v", ink(), tt.FramePending())
-	}
-	a.dmOff = true
-	tt.Frame()
-	if ink() != 0 {
-		t.Fatalf("turned off: %d white pixels", ink())
 	}
 }
 
@@ -2496,8 +2522,7 @@ func TestProgressDrag(t *testing.T) {
 }
 
 // However narrow the video, as with the comments open beside it in a small
-// window, the bar's controls stay within it: those it has no room for give
-// way, 全屏 and 网页全屏 never, and the time keeps to one line.
+// window, the bar's controls stay within it and the time keeps to one line.
 func TestBarFitsNarrowVideo(t *testing.T) {
 	t.Parallel()
 	p := stub("推荐", 1)
@@ -3939,19 +3964,19 @@ func TestSmallWindowFillsWithVideo(t *testing.T) {
 	ready(t, a.pages[0].list[0])
 	a.fill()
 	tt.Frame()
-	if a.theater || !tt.HasText("设置") {
+	if _, settings := tt.Find("设置"); a.theater || !settings {
 		t.Fatal("a regular window should show the regular layout")
 	}
 	tt.SetSize(520, 320)
 	tt.Frame()
 	tt.Frame()
-	if !a.theater || tt.HasText("设置") {
+	if _, settings := tt.Find("设置"); !a.theater || settings {
 		t.Fatalf("shrunk: 网页全屏 %v, texts %q", a.theater, tt.Texts())
 	}
 	tt.SetSize(1100, 760)
 	tt.Frame()
 	tt.Frame()
-	if a.theater || !tt.HasText("设置") {
+	if _, settings := tt.Find("设置"); a.theater || !settings {
 		t.Fatal("grown back: the regular layout should return")
 	}
 

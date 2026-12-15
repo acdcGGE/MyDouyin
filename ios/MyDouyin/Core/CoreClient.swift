@@ -121,8 +121,12 @@ final class CoreClient: Sendable {
         ])
     }
 
-    func comments(mode: CoreModeID, id: String, cursor: String = "") async throws -> CoreCommentPage {
-        try await get(["modes", mode.rawValue, "comments"], query: ["id": id, "cursor": cursor])
+    func comments(mode: CoreModeID, id: String, cursor: String = "", replyId: String = "") async throws -> CoreCommentPage {
+        var query = ["id": id, "cursor": cursor]
+        if !replyId.isEmpty {
+            query["replyId"] = replyId
+        }
+        return try await get(["modes", mode.rawValue, "comments"], query: query)
     }
 
     /// Posts a comment on `id`, or a reply under comment `replyId`; returns the comment as the site shows it.
@@ -130,6 +134,17 @@ final class CoreClient: Sendable {
         try await send("POST", ["modes", mode.rawValue, "comments"], body: CoreCommentPostRequest(
             id: id, text: text, replyId: replyId, replyToReplyId: replyToReplyId
         ))
+    }
+
+    /// Likes or unlikes comment `commentId` under `id`.
+    func likeComment(mode: CoreModeID, id: String, commentId: String, like: Bool) async throws -> CoreCommentLikeResult {
+        try await send("POST", ["modes", mode.rawValue, "comments", "like"], body: CoreCommentLikeRequest(
+            id: id, commentId: commentId, like: like
+        ))
+    }
+
+    func emotePanel(mode: CoreModeID) async throws -> CoreEmotePanel {
+        try await get(["modes", mode.rawValue, "emotes"], query: [:])
     }
 
     // MARK: - Search
@@ -146,6 +161,26 @@ final class CoreClient: Sendable {
     /// Deletes one recent query, or all of them when `query` is empty.
     func deleteRecent(query: String = "") async throws {
         try await send("DELETE", ["search", "recent"], query: ["q": query])
+    }
+
+    /// Asks a plugin declaring `ai_search` in plain words; answers once the plugin has finished.
+    func aiSearch(mode: CoreModeID, prompt: String) async throws -> CoreAISearchResponse {
+        try await send("POST", ["modes", mode.rawValue, "ai_search"], body: CoreAISearchRequest(prompt: prompt))
+    }
+
+    // MARK: - Plugins
+
+    func pluginMarket() async throws -> [CorePluginMarketItem] {
+        try await (get(["plugins", "market"]) as CorePluginMarketResponse).plugins
+    }
+
+    /// Installs the market's plugin, or updates it when installed.
+    func installMarketPlugin(id: String) async throws {
+        try await send("POST", ["plugins", "market", id, "install"], body: [String: String]())
+    }
+
+    func removePlugin(id: String) async throws {
+        try await send("DELETE", ["plugins", id])
     }
 
     // MARK: - Playback

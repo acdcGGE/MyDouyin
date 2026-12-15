@@ -1,10 +1,12 @@
 package dev.margbug.mydouyin.tv.player
 
+import android.content.pm.PackageManager
 import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -45,6 +47,7 @@ import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayActions
 import dev.margbug.mydouyin.tv.core.PlayRequest
+import dev.margbug.mydouyin.tv.core.TapToPause
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.remote.KeyInput
 import dev.margbug.mydouyin.tv.remote.KeyPhase
@@ -56,6 +59,7 @@ import dev.margbug.mydouyin.tv.ui.AppRoot
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.CoreUi
 import dev.margbug.mydouyin.tv.ui.LocalIsTv
+import dev.margbug.mydouyin.tv.ui.detectIsTvDevice
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -74,6 +78,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
@@ -339,6 +344,92 @@ class ShortProgressUiTest {
     }
 
     @Test
+    @Config(qualifiers = "sw1136dp-w1704dp-h1136dp-land-xhdpi")
+    fun landscapeTabletSeeksHorizontallyAndSwipesBetweenDouyinVideos() {
+        val app = RuntimeEnvironment.getApplication()
+        Shadows.shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_TOUCHSCREEN, true)
+        val vm = createReadyVm()
+        val player = FakePlayerState(45_000L, 180_000L)
+        val cards = listOf("dy-1", "dy-2").map { MediaCard(Mode.DOUYIN, it, isVertical = true) }
+        composeRule.runOnIdle {
+            vm.openCard(cards.first(), cards)
+            attachPlayer(vm.playback, player.asExoPlayer())
+            vm.playback.applyOpenedState(douyinSession(), PlayRequest(Mode.DOUYIN, "dy-1"))
+        }
+        val tv = mutableStateOf(detectIsTvDevice(app))
+        assertFalse("Both APKs start in touch mode on tablets", tv.value)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalIsTv provides tv.value) { AppRoot(vm) }
+        }
+        val stage = composeRule.onRoot()
+        stage.performTouchInput {
+            down(center)
+            moveBy(Offset(width / 4f, 0f))
+            up()
+        }
+        composeRule.runOnIdle { assertEquals(listOf(60_000L), player.seeks) }
+
+        // The first down after remote use hits the TV tree before Compose switches layouts.
+        fun startSwipeAfterRemote() {
+            composeRule.runOnIdle { tv.value = true }
+            stage.performTouchInput { down(center) }
+            composeRule.runOnIdle { tv.value = false }
+        }
+        startSwipeAfterRemote()
+        stage.performTouchInput {
+            moveBy(Offset(-width / 4f, 0f))
+            up()
+        }
+        composeRule.runOnIdle { assertEquals(listOf(60_000L, 45_000L), player.seeks) }
+        startSwipeAfterRemote()
+        stage.performTouchInput {
+            moveBy(Offset(0f, -height / 4f))
+            up()
+        }
+        composeRule.runOnIdle { assertEquals("dy-2", vm.playbackQueue?.current?.id) }
+        stage.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, height / 4f))
+            up()
+        }
+        composeRule.runOnIdle { assertEquals("dy-1", vm.playbackQueue?.current?.id) }
+    }
+
+    @Test
+    fun tapToPauseSettingPicksWhichTapPausesAndWhichTogglesControls() {
+        val vm = createReadyVm()
+        val player = FakePlayerState(0L, 180_000L, playing = true)
+        val pb = vm.playback
+        val mode = mutableStateOf(TapToPause.DOUBLE)
+        var controlTaps = 0
+        composeRule.runOnIdle {
+            attachPlayer(pb, player.asExoPlayer())
+            pb.applyOpenedState(douyinSession(), PlayRequest(Mode.DOUYIN, "dy-1"))
+        }
+        composeRule.setContent {
+            Box(Modifier.fillMaxSize()) {
+                TouchStageGestures(pb, shortFeed = true, live = false, tapToPause = mode.value, onTap = { controlTaps++ }, onStep = {})
+            }
+        }
+        val stage = composeRule.onRoot()
+        fun tap() {
+            stage.performTouchInput { click(center) }
+            composeRule.mainClock.advanceTimeBy(500L)
+        }
+
+        tap()
+        composeRule.runOnIdle { assertEquals(1, controlTaps); assertTrue(player.playing) }
+        stage.performTouchInput { doubleClick(center) }
+        composeRule.runOnIdle { assertEquals(1, controlTaps); assertFalse(player.playing) }
+
+        composeRule.runOnIdle { mode.value = TapToPause.SINGLE }
+        tap()
+        composeRule.runOnIdle { assertEquals(1, controlTaps); assertTrue(player.playing) }
+        stage.performTouchInput { doubleClick(center) }
+        composeRule.runOnIdle { assertEquals(2, controlTaps); assertTrue(player.playing) }
+    }
+
+    @Test
     fun firstAxisWinsEvenWhenTheFingerTurnsAndLiveCannotSeek() {
         val vm = createReadyVm()
         val steps = mutableListOf<Int>()
@@ -347,7 +438,7 @@ class ShortProgressUiTest {
         composeRule.runOnIdle { pb.applyOpenedState(douyinSession(), PlayRequest(Mode.DOUYIN, "dy-1")) }
         composeRule.setContent {
             Box(Modifier.fillMaxSize()) {
-                TouchStageGestures(pb, shortFeed = true, live = pb.session!!.isLive,
+                TouchStageGestures(pb, shortFeed = true, live = pb.session!!.isLive, tapToPause = TapToPause.DOUBLE,
                     onTap = { error("drag must not tap") }, onStep = steps::add, onSeek = seeks::add)
             }
         }
@@ -463,6 +554,7 @@ class ShortProgressUiTest {
 
         // Tap upper stage to hide controls -> ambient hairline appears with current progress.
         composeRule.onNodeWithText("加载中…").performTouchInput { click(center) }
+        composeRule.mainClock.advanceTimeBy(500L) // past the double-tap window that pauses
         composeRule.waitForIdle()
 
         composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
@@ -470,6 +562,7 @@ class ShortProgressUiTest {
 
         // Tap again to show controls, then enter clean-screen mode -> both indicators hide.
         composeRule.onNodeWithText("加载中…").performTouchInput { click(center) }
+        composeRule.mainClock.advanceTimeBy(500L) // past the double-tap window that pauses
         composeRule.waitForIdle()
         composeRule.onNodeWithText("清屏").performClick()
         composeRule.waitForIdle()

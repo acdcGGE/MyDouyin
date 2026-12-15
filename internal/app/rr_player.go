@@ -616,6 +616,12 @@ func (a *app) rrSeek(rp *rrPlayer, target time.Duration) {
 		return
 	}
 	dur := rp.duration()
+	if a.rr != nil && seekRunsOut(rp.paused, rp.currentPos(), target, dur) {
+		if !rp.finished {
+			a.rrFinish(rp)
+		}
+		return
+	}
 	if dur > time.Second {
 		target = max(0, min(target, dur-time.Second))
 	} else {
@@ -1517,30 +1523,41 @@ func (a *app) rrTick(rp *rrPlayer, at, dur time.Duration) {
 	if rp.paused || rp.finished {
 		return
 	}
-	hasNext := !rp.playingTrailer && rp.epIdx >= 0 && rp.epIdx+1 < len(rp.detail.Episodes)
-	skipOutro := hasNext && rp.skip.inOutro(at, dur)
+	skipOutro := rp.hasNext() && rp.skip.inOutro(at, dur)
 	if skipOutro || rp.ended(at, dur) {
 		if skipOutro {
 			a.toast = "已跳过片尾，播放下一集"
 		}
-		rp.finished = true
-		a.rrCheckpoint(true)
-		if hasNext {
-			nextIdx := rp.epIdx + 1
-			a.post(func() {
-				if a.rr == r && r.player == rp && rp.epIdx+1 == nextIdx {
-					a.rrPlayEpisode(nextIdx)
-				}
-			})
-		} else {
-			rp.paused = true
-			rp.pauseMedia()
-		}
+		a.rrFinish(rp)
 		return
 	}
 	rp.lastAt = at
 	rp.resume = at
 	a.rrCheckpoint(false)
+}
+
+func (rp *rrPlayer) hasNext() bool {
+	return !rp.playingTrailer && rp.epIdx >= 0 && rp.epIdx+1 < len(rp.detail.Episodes)
+}
+
+// rrFinish ends the episode playing: the next one plays, or it stops at the
+// end. Playback reaching the end calls it, and so does a seek that runs into
+// the end (#739).
+func (a *app) rrFinish(rp *rrPlayer) {
+	r := a.rr
+	rp.finished = true
+	a.rrCheckpoint(true)
+	if rp.hasNext() {
+		nextIdx := rp.epIdx + 1
+		a.post(func() {
+			if a.rr == r && r.player == rp && rp.epIdx+1 == nextIdx {
+				a.rrPlayEpisode(nextIdx)
+			}
+		})
+	} else {
+		rp.paused = true
+		rp.pauseMedia()
+	}
 }
 
 // --- 16:9 Widescreen Watch Page View ---
@@ -1690,7 +1707,7 @@ func (a *app) rrDanmakuFooterBar(c *ui.Context, r *rrApp, rp *rrPlayer) {
 
 		ui.Box(c).Width(1).Height(16).Background(pal.hairline)
 
-		on := !a.dmOff
+		on := !a.dmHidden(modeRenren)
 		dmToggle := ui.ButtonBase(c.Key("rr-bar-dm-toggle")).Height(26).PaddingX(8).Radius(6).Center().FocusRing(false).Label(tl("弹幕开关"))
 		if on {
 			dmToggle.Background(pal.accent.Alpha(0.14)).Border(1, pal.accent.Alpha(0.35))
@@ -1702,8 +1719,8 @@ func (a *app) rrDanmakuFooterBar(c *ui.Context, r *rrApp, rp *rrPlayer) {
 				TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
 		})
 		if dmToggle.Clicked() {
-			a.dmOff = !a.dmOff
-			if !a.dmOff && !rp.dmLoaded && !rp.dmLoading {
+			a.toggleDanmaku(modeRenren)
+			if !a.dmHidden(modeRenren) && !rp.dmLoaded && !rp.dmLoading {
 				if sid := rp.currentEpisodeSID(); sid != "" {
 					a.rrLoadDanmaku(rp, sid)
 				}
@@ -1872,7 +1889,7 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 		dur := rp.duration()
 		a.rrTick(rp, at, dur)
 
-		if !a.clear && !rp.playingTrailer {
+		if !a.clear && !rp.playingTrailer && !a.dmHidden(modeRenren) {
 			top, height := a.danmakuBand(rp.pl.vp, bounds)
 			ui.Box(c.Key("rr-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, "rr-danmaku-layer", !rp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
@@ -2078,8 +2095,8 @@ func (a *app) rrControls(c *ui.Context, r *rrApp, rp *rrPlayer, at, dur time.Dur
 			ui.Text(c, tl(biliClock(shown)+" / "+biliClock(dur))).FontSize(12).FontWeight(500).
 				TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 6, 0, 4).SingleLine()
 
-			if !rp.playingTrailer && show[rrPlayerBarDanmaku] && chip(c.Key("rr-dm"), "弹", !a.dmOff).Label(tl(onOff(a.dmOff, "开启弹幕", "关闭弹幕"))).Clicked() {
-				a.dmOff = !a.dmOff
+			if !rp.playingTrailer && show[rrPlayerBarDanmaku] && chip(c.Key("rr-dm"), "弹", !a.dmHidden(modeRenren)).Label(tl(onOff(a.dmHidden(modeRenren), "开启弹幕", "关闭弹幕"))).Clicked() {
+				a.toggleDanmaku(modeRenren)
 				a.rrEnsureDanmaku(rp)
 			}
 			if !rp.playingTrailer && show[rrPlayerBarDanmakuSet] {
@@ -2269,7 +2286,7 @@ func (a *app) rrFly(rp *rrPlayer, w, h float32, late time.Duration, pt dmPointer
 // rrEnsureDanmaku loads rp's bullet comments once they are on and not
 // loaded yet.
 func (a *app) rrEnsureDanmaku(rp *rrPlayer) {
-	if a.dmOff || rp.dmLoaded || rp.dmLoading {
+	if a.dmHidden(modeRenren) || rp.dmLoaded || rp.dmLoading {
 		return
 	}
 	if sid := rp.currentEpisodeSID(); sid != "" {

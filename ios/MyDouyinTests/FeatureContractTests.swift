@@ -50,6 +50,99 @@ final class FeatureContractTests: XCTestCase {
         }
     }
 
+    // MARK: - Opening a card
+
+    func testTappedCardsPlayAtOnce() {
+        XCTAssertEqual(card(.bili).destination, .player(.longPlayer))
+        XCTAssertEqual(card(.bili, id: "ugc_season:42", totalEpisodes: 30).destination, .player(.longPlayer), "a collection plays its first video")
+        XCTAssertEqual(card(.renren, totalEpisodes: 24).destination, .player(.longPlayer))
+        XCTAssertEqual(card(.tvbox).destination, .player(.longPlayer))
+        XCTAssertEqual(card(.hongguo, totalEpisodes: 80).destination, .player(.dramaBinge))
+        XCTAssertEqual(card(.douyin).destination, .player(.shortFeed))
+        XCTAssertEqual(card(.fanqie).destination, .player(.reader))
+        XCTAssertEqual(card(.ximalaya).destination, .player(.audio))
+    }
+
+    func testCardsWithNothingToPlayGoElsewhere() {
+        let user = card(.douyin, id: "user:MS4w")
+        XCTAssertEqual(user.destination, .creator)
+        XCTAssertEqual(user.creatorId, "MS4w")
+        XCTAssertEqual(card(.bili, extra: ["kind": .string("user")]).destination, .creator)
+        XCTAssertEqual(card(.bili, id: "dyn:9").destination, .post)
+        XCTAssertEqual(card(.hongguo, extra: ["reservationOnly": .bool(true)]).destination, .upcoming)
+    }
+
+    func testStartEpisodeLeavesASeriesToItsResumePoint() {
+        XCTAssertEqual(card(.bili).startEpisodeIndex, 0, "a single video starts at once")
+        XCTAssertNil(card(.renren, totalEpisodes: 24).startEpisodeIndex, "the detail names the episode left off at")
+        XCTAssertEqual(card(.renren, episode: 5, totalEpisodes: 24).startEpisodeIndex, 4, "a history card knows its episode")
+    }
+
+    func testSeasonCardPlaysThatSeason() {
+        let show = card(.renren, id: "s1", totalEpisodes: 10)
+        let detail = MediaDetailData(
+            card: show, seriesTitle: "", seriesMeta: "", studioName: "", description: "", year: "", area: "",
+            tags: [], actors: [], castMembers: [], seasons: [], activeSeasonIndex: 0, originalNovelCard: nil,
+            routes: [], resumeRouteId: "", resumeEpisodeIndex: 0, resumePositionSec: 0,
+            collected: false, followed: false, related: [], comments: []
+        )
+        let second = SeasonItem(
+            seasonNumber: 2, label: "第 2 季", title: "", episodeCount: 12, score: "", ratingCountText: "",
+            heatValueText: "", heatLabel: "", collectCountText: "", description: "", mood: .inkPorcelain,
+            monogram: "", episodes: [], seriesId: "s2"
+        )
+        XCTAssertEqual(detail.card(for: second).id, "s2")
+        XCTAssertEqual(detail.card(for: second).totalEpisodes, 12)
+        var first = second
+        first.seriesId = "s1"
+        XCTAssertEqual(detail.card(for: first), show, "the detail's own season is its own card")
+    }
+
+    private func card(
+        _ source: ModeID, id: String = "1", episode: Int = 0, totalEpisodes: Int = 0, extra: [String: JSONValue] = [:]
+    ) -> MediaCard {
+        MediaCard(
+            id: id, source: source, title: "标题", subtitle: "", author: "", authorId: "", aspect: .landscape,
+            badge: "", categoryTag: "", score: "", durationSec: 0, progressSec: 0, episode: episode,
+            totalEpisodes: totalEpisodes, isLive: false, isVertical: false, viewerCountText: "", likeCountText: "",
+            commentCountText: "", publishedText: "", artworkMood: .inkPorcelain, artworkMonogram: "", coverURL: nil,
+            extra: extra
+        )
+    }
+
+    // MARK: - Reader pages
+
+    @MainActor
+    func testChapterPagesCoverTheTextOnceInOrder() {
+        let font = UIFont.systemFont(ofSize: 18)
+        let paragraphs = (0..<40).map { "第\($0)段" + String(repeating: "这是一段用来分页的正文。", count: 6) }
+        var starts: [Int] = []
+        let text = NSMutableAttributedString()
+        for paragraph in paragraphs {
+            if text.length > 0 { text.append(NSAttributedString(string: "\n")) }
+            starts.append(text.length)
+            text.append(NSAttributedString(string: paragraph, attributes: [.font: font]))
+        }
+        let pages = ChapterPages(text: text, paragraphStarts: starts, pageSize: CGSize(width: 340, height: 600), background: .white)
+
+        XCTAssertGreaterThan(pages.count, 3, "40 long paragraphs do not fit one phone page")
+        var next = 0
+        for page in 0..<pages.count {
+            let range = pages.characterRange(of: page)
+            XCTAssertEqual(range.location, next, "page \(page) starts where page \(page - 1) stopped")
+            XCTAssertGreaterThan(range.length, 0)
+            next = NSMaxRange(range)
+        }
+        XCTAssertEqual(next, text.length, "the pages end on the chapter's last character")
+
+        let middle = pages.characterRange(of: 2).location + 3
+        XCTAssertEqual(pages.index(for: .character(middle)), 2)
+        XCTAssertEqual(pages.index(for: .last), pages.count - 1)
+        let resumePage = pages.index(for: .paragraph(30))
+        XCTAssertTrue(NSLocationInRange(starts[30], pages.characterRange(of: resumePage)), "a resume paragraph opens on its page")
+        XCTAssertEqual(pages.paragraph(containing: starts[30] + 5), 30)
+    }
+
     // MARK: - Comments
 
     func testCommentPageCanPostDefaultsToReadOnly() throws {

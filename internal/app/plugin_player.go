@@ -957,7 +957,7 @@ func (a *app) pluginTogglePlayFor(p *pluginApp) {
 	}
 	if pl.finished {
 		pl.finished = false
-		a.pluginSeek(pl, 0)
+		a.pluginSeek(p, pl, 0)
 		pl.paused = false
 		pl.playMedia(a.sound(p.mode()))
 		return
@@ -972,11 +972,17 @@ func (a *app) pluginTogglePlayFor(p *pluginApp) {
 	}
 }
 
-func (a *app) pluginSeek(pl *pluginPlayer, target time.Duration) {
+func (a *app) pluginSeek(p *pluginApp, pl *pluginPlayer, target time.Duration) {
 	if pl == nil || pl.pl.vp == nil || pl.isLive() {
 		return
 	}
 	dur := pl.duration()
+	if p != nil && seekRunsOut(pl.paused, pl.currentPos(), target, dur) {
+		if !pl.finished {
+			a.pluginFinish(p, pl)
+		}
+		return
+	}
 	if dur > time.Second {
 		target = max(0, min(target, dur-time.Second))
 	} else {
@@ -992,7 +998,7 @@ func (a *app) pluginSeekRelative(d time.Duration) {
 	if p == nil || p.player == nil || p.player.pl.vp == nil || p.player.isLive() {
 		return
 	}
-	a.pluginSeek(p.player, p.player.currentPos()+d)
+	a.pluginSeek(p, p.player, p.player.currentPos()+d)
 }
 
 func (a *app) pluginStepEpisode(delta int) {
@@ -1049,7 +1055,7 @@ func (a *app) pluginPlayEpisodeFor(p *pluginApp, idx int) {
 	pl.dmLoading = false
 	pl.dmErr = ""
 	pl.releasePlayer()
-	if !a.dmOff && p.hasCap(plugin.CapDanmaku) {
+	if !a.dmHidden(p.mode()) && p.hasCap(plugin.CapDanmaku) {
 		a.pluginEnsureDanmakuFor(p, pl)
 	}
 	a.pluginResolveAndPlay(p, pl, pl.wantEpToken, pl.wantProviderID, 0)
@@ -1192,7 +1198,7 @@ func (a *app) pluginOpenWorkWithEpisodeID(p *pluginApp, card plugin.CatalogCard,
 	p.player = pl
 
 	if pl.wantEpToken != "" {
-		if pl.wantEpID != "" && !a.dmOff && p.hasCap(plugin.CapDanmaku) {
+		if pl.wantEpID != "" && !a.dmHidden(p.mode()) && p.hasCap(plugin.CapDanmaku) {
 			a.pluginEnsureDanmakuFor(p, pl)
 		}
 		a.pluginResolveAndPlay(p, pl, pl.wantEpToken, pl.wantProviderID, pl.resume)
@@ -1281,7 +1287,7 @@ func (a *app) pluginLoadDetailAndEpisodes(p *pluginApp, pl *pluginPlayer, startP
 						pl.errMsg = "暂无可播放的剧集源"
 						return
 					}
-					if !a.dmOff && !pl.dmLoaded && !pl.dmLoading && p.hasCap(plugin.CapDanmaku) {
+					if !a.dmHidden(p.mode()) && !pl.dmLoaded && !pl.dmLoading && p.hasCap(plugin.CapDanmaku) {
 						a.pluginEnsureDanmakuFor(p, pl)
 					}
 					a.pluginResolveAndPlay(p, pl, tok, pl.wantProviderID, pl.resume)
@@ -1358,11 +1364,11 @@ func (a *app) pluginLoadDetailAndEpisodes(p *pluginApp, pl *pluginPlayer, startP
 					pl.errMsg = "暂无可播放的剧集源"
 					return
 				}
-				if !a.dmOff && !pl.dmLoaded && !pl.dmLoading && p.hasCap(plugin.CapDanmaku) {
+				if !a.dmHidden(p.mode()) && !pl.dmLoaded && !pl.dmLoading && p.hasCap(plugin.CapDanmaku) {
 					a.pluginEnsureDanmakuFor(p, pl)
 				}
 				a.pluginResolveAndPlay(p, pl, tok, pl.wantProviderID, pl.resume)
-			} else if !a.dmOff && !pl.dmLoaded && !pl.dmLoading && (pl.pl.vp != nil || pl.currentEpisodeID() != "") && p.hasCap(plugin.CapDanmaku) {
+			} else if !a.dmHidden(p.mode()) && !pl.dmLoaded && !pl.dmLoading && (pl.pl.vp != nil || pl.currentEpisodeID() != "") && p.hasCap(plugin.CapDanmaku) {
 				a.pluginEnsureDanmakuFor(p, pl)
 			}
 		})
@@ -1591,7 +1597,7 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 				pl.playMedia(a.sound(p.mode()))
 			}
 
-			if !a.dmOff && !pl.dmLoaded && !pl.dmLoading && p.hasCap(plugin.CapDanmaku) {
+			if !a.dmHidden(p.mode()) && !pl.dmLoaded && !pl.dmLoading && p.hasCap(plugin.CapDanmaku) {
 				a.pluginEnsureDanmakuFor(p, pl)
 			}
 			a.pluginCheckpointFor(p, true)
@@ -1862,7 +1868,7 @@ func (a *app) pluginSelectLine(p *pluginApp, pl *pluginPlayer, line plugin.LineO
 			} else {
 				pl.playMedia(a.sound(p.mode()))
 			}
-			if !a.dmOff && !pl.dmLoaded && !pl.dmLoading && p.hasCap(plugin.CapDanmaku) {
+			if !a.dmHidden(p.mode()) && !pl.dmLoaded && !pl.dmLoading && p.hasCap(plugin.CapDanmaku) {
 				a.pluginEnsureDanmakuFor(p, pl)
 			}
 			a.pluginCheckpointFor(p, true)
@@ -1912,7 +1918,7 @@ func (a *app) pluginRetryPlayback(p *pluginApp, pl *pluginPlayer) {
 }
 
 func (a *app) pluginEnsureDanmakuFor(p *pluginApp, pl *pluginPlayer) {
-	if a.dmOff || p == nil || pl == nil || pl.dmLoaded || pl.dmLoading || !p.hasCap(plugin.CapDanmaku) {
+	if p == nil || pl == nil || a.dmHidden(p.mode()) || pl.dmLoaded || pl.dmLoading || !p.hasCap(plugin.CapDanmaku) {
 		return
 	}
 	epID := pl.currentEpisodeID()
@@ -2063,36 +2069,43 @@ func (a *app) pluginTick(p *pluginApp, pl *pluginPlayer, at, dur time.Duration) 
 		if skipOutro {
 			a.toast = "已跳过片尾，播放下一集"
 		}
-		pl.finished = true
-		a.pluginCheckpointFor(p, true)
-		if len(pl.episodes) > 1 && pl.epIdx >= 0 && pl.epIdx+1 < len(pl.episodes) {
-			nextIdx := pl.epIdx + 1
-			a.post(func() {
-				if a.pluginAlive(p) && p.player == pl && pl.epIdx+1 == nextIdx {
-					a.pluginPlayEpisodeFor(p, nextIdx)
-				}
-			})
-		} else if len(pl.episodes) == 0 && strings.TrimSpace(pl.stream.NextEpisodeToken) != "" {
-			nextTok := strings.TrimSpace(pl.stream.NextEpisodeToken)
-			a.post(func() {
-				if a.pluginAlive(p) && p.player == pl {
-					pl.wantEpID = ""
-					pl.wantEpToken = nextTok
-					pl.wantEpNum++
-					pl.resetEpisodeLinesState()
-					pl.dmLoaded, pl.dmLoading, pl.danmaku, pl.dm = false, false, nil, dmField{}
-					a.pluginResolveAndPlay(p, pl, nextTok, pl.wantProviderID, 0)
-				}
-			})
-		} else {
-			pl.paused = true
-			pl.pauseMedia()
-		}
+		a.pluginFinish(p, pl)
 		return
 	}
 	pl.lastAt = at
 	pl.resume = at
 	a.pluginCheckpointFor(p, false)
+}
+
+// pluginFinish ends the episode playing: the next one plays, or it stops at
+// the end. Playback reaching the end calls it, and so does a seek that runs
+// into the end (#739).
+func (a *app) pluginFinish(p *pluginApp, pl *pluginPlayer) {
+	pl.finished = true
+	a.pluginCheckpointFor(p, true)
+	if len(pl.episodes) > 1 && pl.epIdx >= 0 && pl.epIdx+1 < len(pl.episodes) {
+		nextIdx := pl.epIdx + 1
+		a.post(func() {
+			if a.pluginAlive(p) && p.player == pl && pl.epIdx+1 == nextIdx {
+				a.pluginPlayEpisodeFor(p, nextIdx)
+			}
+		})
+	} else if len(pl.episodes) == 0 && strings.TrimSpace(pl.stream.NextEpisodeToken) != "" {
+		nextTok := strings.TrimSpace(pl.stream.NextEpisodeToken)
+		a.post(func() {
+			if a.pluginAlive(p) && p.player == pl {
+				pl.wantEpID = ""
+				pl.wantEpToken = nextTok
+				pl.wantEpNum++
+				pl.resetEpisodeLinesState()
+				pl.dmLoaded, pl.dmLoading, pl.danmaku, pl.dm = false, false, nil, dmField{}
+				a.pluginResolveAndPlay(p, pl, nextTok, pl.wantProviderID, 0)
+			}
+		})
+	} else {
+		pl.paused = true
+		pl.pauseMedia()
+	}
 }
 
 func (a *app) pluginHandoffFor(p *pluginApp) {
@@ -2369,7 +2382,7 @@ func (a *app) pluginLineAndDanmakuBar(c *ui.Context, p *pluginApp, pl *pluginPla
 				ui.Text(c, tl(dmStat)).FontSize(12).TextColor(pal.muted).SingleLine().Shrink(0)
 				ui.Box(c).Width(1).Height(16).Background(pal.hairline)
 
-				on := !a.dmOff
+				on := !a.dmHidden(p.mode())
 				dmToggle := ui.ButtonBase(c.Key(prefix + "-bar-dm-toggle")).Height(26).PaddingX(8).Radius(6).Center().FocusRing(false).Label(tl("弹幕开关"))
 				if on {
 					dmToggle.Background(pal.accent.Alpha(0.14)).Border(1, pal.accent.Alpha(0.35))
@@ -2381,8 +2394,8 @@ func (a *app) pluginLineAndDanmakuBar(c *ui.Context, p *pluginApp, pl *pluginPla
 						TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
 				})
 				if dmToggle.Clicked() {
-					a.dmOff = !a.dmOff
-					if !a.dmOff {
+					a.toggleDanmaku(p.mode())
+					if !a.dmHidden(p.mode()) {
 						a.pluginEnsureDanmakuFor(p, pl)
 					}
 				}
@@ -2632,7 +2645,7 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 		dur := pl.duration()
 		a.pluginTick(p, pl, at, dur)
 
-		if !a.clear && p.hasCap(plugin.CapDanmaku) {
+		if !a.clear && p.hasCap(plugin.CapDanmaku) && !a.dmHidden(p.mode()) {
 			top, height := a.danmakuBand(pl.pl.vp, bounds)
 			ui.Box(c.Key(prefix + "-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, prefix+"-danmaku-layer", !pl.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
@@ -2971,8 +2984,8 @@ func (a *app) pluginControls(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, 
 					TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 6, 0, 4).SingleLine()
 			}
 
-			if hasDM && show[pluginPlayerBarDanmaku] && chip(c.Key(prefix+"-dm"), "弹", !a.dmOff).Label(tl(onOff(a.dmOff, "开启弹幕", "关闭弹幕"))).Clicked() {
-				a.dmOff = !a.dmOff
+			if hasDM && show[pluginPlayerBarDanmaku] && chip(c.Key(prefix+"-dm"), "弹", !a.dmHidden(p.mode())).Label(tl(onOff(a.dmHidden(p.mode()), "开启弹幕", "关闭弹幕"))).Clicked() {
+				a.toggleDanmaku(p.mode())
 				a.pluginEnsureDanmakuFor(p, pl)
 			}
 			if hasDM && show[pluginPlayerBarDanmakuSet] {
@@ -3046,7 +3059,7 @@ func (a *app) pluginProgress(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, 
 		case ev.Kind == ui.InputPointerUp && pl.dragging:
 			pl.dragging = false
 			if !ev.Canceled {
-				a.pluginSeek(pl, time.Duration(float64(dur)*float64(frac(ev.X))))
+				a.pluginSeek(p, pl, time.Duration(float64(dur)*float64(frac(ev.X))))
 			}
 			return true
 		}

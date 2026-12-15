@@ -1008,13 +1008,16 @@ func (a *app) topRight(c *ui.Context) {
 		}
 		if a.isShortVideo() {
 			if !a.isTikTok() {
-				if iconButton(c.Key("dm"), iconChat, 16, onOff(a.dms != nil, pal.strong, pal.muted), onOff(a.dms != nil, "收起私信", "私信")).Clicked() {
-					if a.dms != nil {
-						a.dms = nil
-					} else {
-						a.openDMs()
+				ui.Box(c.Key("dm-wrap")).Children(func() {
+					if iconButton(c.Key("dm"), iconChat, 16, onOff(a.dms != nil, pal.strong, pal.muted), onOff(a.dms != nil, "收起私信", "私信")).Clicked() {
+						if a.dms != nil {
+							a.dms = nil
+						} else {
+							a.openDMs()
+						}
 					}
-				}
+					countBadge(c, a.dmUnread())
+				})
 				ui.Box(c.Key("bell-wrap")).Children(func() {
 					if iconButton(c.Key("bell"), iconBell, 16, onOff(a.notes != nil, pal.strong, pal.muted), onOff(a.notes != nil, "收起通知", "通知")).Clicked() {
 						if a.notes != nil {
@@ -1023,14 +1026,7 @@ func (a *app) topRight(c *ui.Context) {
 							a.openNotes()
 						}
 					}
-					if a.unread > 0 {
-						ui.Box(c).Absolute().Top(3).Right(2).MinWidth(15).Height(15).PaddingX(4).Radius(8).
-							Background(pal.accent).Center().
-							HitTest(func(float32, float32, ui.Rect) bool { return false }). // the bell under it takes the click
-							Children(func() {
-								ui.Text(c, tl(fmt.Sprint(min(a.unread, 99)))).FontSize(9.5).FontWeight(700).TextColor(white)
-							})
-					}
+					countBadge(c, a.unread)
 				})
 			}
 			switch {
@@ -1565,7 +1561,8 @@ func (a *app) orbitPopover(c *ui.Context, hw float32, q string, focused bool) {
 	// The hub's rows (every source, the recent searches) are for a box being
 	// typed in, as in every mode's dropdown; with neither them nor words,
 	// nothing shows under the tabs.
-	showHub := focused && a.hub != nil && (q != "" || len(a.hub.Searches(1)) > 0)
+	history := a.searchHistory(a.shortVideoSource())
+	showHub := focused && a.hub != nil && (q != "" || len(history.Searches(1)) > 0)
 	if len(words) == 0 && !showHub {
 		return
 	}
@@ -1574,7 +1571,7 @@ func (a *app) orbitPopover(c *ui.Context, hw float32, q string, focused bool) {
 		Background(pal.popover).Border(1, pal.popoverBd).Label(tl("搜索建议")).
 		Shadow(0, 20, 48, -8, pal.searchShadow).Children(func() {
 		if showHub && q == "" {
-			a.hubRecentRows(c, func(w string) {
+			a.hubRecentRows(c, history, func(w string) {
 				a.query = w
 				a.orbit.hotOpen = false
 				a.search(w)

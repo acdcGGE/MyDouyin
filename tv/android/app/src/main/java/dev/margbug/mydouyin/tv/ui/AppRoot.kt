@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -86,11 +87,15 @@ import dev.margbug.mydouyin.tv.remote.UiIntent
 import dev.margbug.mydouyin.tv.remote.KeyInput
 import dev.margbug.mydouyin.tv.remote.KeyPhase
 import dev.margbug.mydouyin.tv.remote.RemoteKey
+import dev.margbug.mydouyin.tv.ui.phone.PhoneDockBottomClearance
+import dev.margbug.mydouyin.tv.ui.phone.PhoneModeDeckSheet
+import dev.margbug.mydouyin.tv.ui.phone.PhoneShell
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.MyDouyinTvTheme
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import dev.margbug.mydouyin.tv.ui.theme.TvDims
 import dev.margbug.mydouyin.tv.ui.theme.accentOf
+import dev.margbug.mydouyin.tv.ui.theme.onAccentInkOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -99,7 +104,11 @@ import kotlinx.coroutines.withContext
 fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
     val isTv = LocalIsTv.current
     val darkTheme = vm.themeMode.isDark(isSystemInDarkTheme())
-    MyDouyinTvTheme(accentOf(vm.mode, vm.modeInfo()), darkTheme = darkTheme) {
+    MyDouyinTvTheme(
+        accent = accentOf(vm.mode, vm.modeInfo(), darkTheme),
+        darkTheme = darkTheme,
+        onAccent = onAccentInkOf(vm.mode, darkTheme),
+    ) {
         CompositionLocalProvider(LocalImageLoader provides vm.imageLoader, LocalCoverUrl provides vm::coverUrl) {
             Box(Modifier.fillMaxSize().background(TvColors.ground)) {
                 when (val core = vm.core) {
@@ -113,7 +122,11 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
                     is CoreUi.Crashed -> CoreProblem("内核上次启动时崩溃了", core.report, vm::startCore, log = true)
                     CoreUi.Ready -> ReadyRoot(vm, onExit)
                 }
-                ToastHost(vm.toast, Modifier.align(Alignment.BottomCenter).then(if (isTv) Modifier else Modifier.safeDrawingPadding()))
+                ToastHost(
+                    vm.toast,
+                    Modifier.align(Alignment.BottomCenter).then(if (isTv) Modifier else Modifier.safeDrawingPadding()),
+                    bottomExtra = if (!isTv && vm.remote is RemoteState.Browse) PhoneDockBottomClearance - 16.dp else 0.dp,
+                )
             }
         }
     }
@@ -218,7 +231,7 @@ private fun BrowseLayout(vm: AppViewModel, railFocus: FocusRequester, contentFoc
     if (!LocalIsTv.current) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             if (maxWidth < CompactTouchWidth) {
-                CompactTouchChrome(vm, railFocus, contentFocus) { ContentPane(vm) }
+                PhoneShell(vm) { ContentPane(vm) }
             } else {
                 Row(Modifier.fillMaxSize().safeDrawingPadding()) {
                     Rail(vm, railFocus, contentFocus)
@@ -349,6 +362,21 @@ private fun modeStatusText(info: ModeInfo): String = when {
 @Composable
 private fun ModePickerOverlay(vm: AppViewModel) {
     val isTv = LocalIsTv.current
+    if (!isTv) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            if (maxWidth < CompactTouchWidth) {
+                PhoneModeDeckSheet(vm) { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }
+                return@BoxWithConstraints
+            }
+            WideModePickerOverlay(vm, isTv = false)
+        }
+        return
+    }
+    WideModePickerOverlay(vm, isTv = true)
+}
+
+@Composable
+private fun WideModePickerOverlay(vm: AppViewModel, isTv: Boolean) {
     val groups = ModeGroup.visibleGroups(vm.hiddenModes, vm.modes)
     val requesters = remember(groups) { groups.associateWith { FocusRequester() } }
     val targetGroup = modePickerInitialFocusGroup(groups, vm.mode, vm.modes)
@@ -605,7 +633,7 @@ private fun ModalFrame(title: String, onClose: () -> Unit, content: @Composable 
     val isTv = LocalIsTv.current
     OverlayFrame(TvColors.scrim, onClose) {
         Column(
-            Modifier.width(620.dp).background(TvColors.surface, RoundedCornerShape(20.dp))
+            Modifier.widthIn(max = 620.dp).fillMaxWidth().background(TvColors.surface, RoundedCornerShape(20.dp))
                 .border(1.dp, TvColors.border, RoundedCornerShape(20.dp))
                 .pointerInput(Unit) { detectTapGestures {} }
                 .then(if (isTv) Modifier else Modifier.verticalScroll(rememberScrollState()))
@@ -630,9 +658,27 @@ private fun ModalFrame(title: String, onClose: () -> Unit, content: @Composable 
 private fun AccountModal(vm: AppViewModel) {
     val mode = vm.accountMode
     ModalFrame(vm.modeInfo(mode).label, vm::closeModal) {
-        val account = vm.auth.modes[mode.id]?.account.orEmpty()
-        Text(account.ifBlank { "已登录" }, color = TvColors.text)
-        PillButton("退出登录", { vm.logout(mode) })
+        val saved = vm.savedAccounts
+        if (saved.isEmpty()) {
+            val account = vm.auth.modes[mode.id]?.account.orEmpty()
+            Text(account.ifBlank { "已登录" }, color = TvColors.text)
+            PillButton("退出登录", { vm.logout(mode) })
+            return@ModalFrame
+        }
+        // Several logins kept (#758): one tap switches, 移除 forgets one, 添加账号 signs another in.
+        Text("点账号即可切换，切换后重新加载推荐与媒体库", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
+        saved.forEach { a ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                PillButton(
+                    listOf(a.name, a.handle).filter { it.isNotBlank() }.distinct().joinToString(" · "),
+                    { if (!a.active) vm.switchAccount(mode, a) },
+                    selected = a.active,
+                    leading = if (a.active) "✓" else null,
+                )
+                PillButton("移除", { vm.removeAccount(mode, a) })
+            }
+        }
+        PillButton("添加账号", { vm.startLogin(mode) }, leading = "+")
     }
 }
 
@@ -854,8 +900,13 @@ private fun LoginModal(vm: AppViewModel) {
 }
 
 @Composable
-private fun ToastHost(toast: ToastUi?, modifier: Modifier) {
-    AnimatedVisibility(toast != null, modifier.padding(bottom = if (LocalIsTv.current) 48.dp else 16.dp), enter = fadeIn(), exit = fadeOut()) {
+private fun ToastHost(toast: ToastUi?, modifier: Modifier, bottomExtra: Dp = 0.dp) {
+    AnimatedVisibility(
+        toast != null,
+        modifier.padding(bottom = (if (LocalIsTv.current) 48.dp else 16.dp) + bottomExtra),
+        enter = fadeIn(),
+        exit = fadeOut(),
+    ) {
         val t = toast ?: return@AnimatedVisibility
         Text(
             t.message,
@@ -884,6 +935,14 @@ fun ErrorPane(vm: AppViewModel, error: dev.margbug.mydouyin.tv.core.ErrorDetail,
         )
         return
     }
+    if (error.code == NEED_LOCAL_T3) {
+        StatusMessage(
+            error.message + "\n" + LOCAL_T3_OFFER, Modifier.fillMaxWidth().height(240.dp),
+            "本机解析 T3", { vm.enableLocalT3(retry) }, autoFocus,
+            secondLabel = "连接桌面伴侣", onSecond = { vm.showPage(Page.COMPANION) },
+        )
+        return
+    }
     val isTv = LocalIsTv.current
     val webLogin = !isTv && WebLoginSite.forMode(vm.mode) != null
     val loginLabel = when {
@@ -893,7 +952,9 @@ fun ErrorPane(vm: AppViewModel, error: dev.margbug.mydouyin.tv.core.ErrorDetail,
     }
     val (label, action) = when (error.action) {
         dev.margbug.mydouyin.tv.core.ErrorAction.LOGIN -> loginLabel to { vm.startLogin(vm.mode, preferWeb = !isTv) }
-        dev.margbug.mydouyin.tv.core.ErrorAction.PROXY -> "用手机填写代理" to { vm.openPhoneRemote() }
+        dev.margbug.mydouyin.tv.core.ErrorAction.PROXY ->
+            if (isTv) "用手机填写代理" to { vm.openPhoneRemote() }
+            else "去设置填写代理" to { vm.showPage(Page.SETTINGS) }
         dev.margbug.mydouyin.tv.core.ErrorAction.COMPANION -> "连接桌面伴侣" to { vm.showPage(Page.COMPANION) }
         else -> "重试" to retry
     }

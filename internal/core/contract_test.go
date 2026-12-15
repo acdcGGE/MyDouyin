@@ -46,10 +46,15 @@ func contractFixtures() map[string]any {
 	settings.DanmakuBlock = []string{"剧透"}
 	settings.PreferredQuality = "1080P"
 	settings.BiliAudioQuality = "flac"
-	settings.HideDouyinPicks = true
+	settings.YouTubeQuality = 1440
+	settings.DefaultSpeed = 2.5
+	settings.HiddenDouyinChannels = []string{"picks"}
+	settings.HideDouyinHot = true
 	settings.HiddenModes = []Mode{ModeTikTok}
 	settings.NewModesDisabled = true
 	settings.KnownModes = append([]Mode(nil), AllModes...)
+	settings.TapToPause = TapToPauseSingle
+	settings.BackgroundPlayback = true
 	return map[string]any{
 		"startCoreConfig": Config{
 			DeviceID:        "android-tv-uuid",
@@ -109,6 +114,24 @@ func contractFixtures() map[string]any {
 				{ID: "discover", Title: "发现", Kind: "shelves"},
 				{ID: "live", Title: "直播", Kind: "live"},
 			},
+			"all": []ChannelTab{
+				{ID: "discover", Title: "发现", Kind: "shelves"},
+				{ID: "picks", Title: "精选", Kind: "grid"},
+				{ID: "live", Title: "直播", Kind: "live"},
+			},
+		},
+		"dmInbox": DMInbox{Conversations: []DMConversation{
+			{ID: "0:1:111:222", Name: "小明", Avatar: "http://127.0.0.1:43210/api/v1/image?source=douyin&url=a", LastText: "看这个", LastAt: 1765764000000, Unread: 2},
+			{ID: "group-1", Name: "家人群", Group: true, LastText: "妈妈：吃饭了", LastAt: 1765763000000},
+		}},
+		"dmThread": DMThread{
+			Conversation: DMConversation{ID: "0:1:111:222", Name: "小明", LastText: "看这个", LastAt: 1765764000000},
+			Messages: []DMMessage{
+				{Kind: "text", Text: "在吗", At: 1765763900000},
+				{Kind: "text", Mine: true, Text: "在", At: 1765763950000},
+				{Kind: "share", Text: "看这个", At: 1765764000000, Share: &MediaCard{Source: ModeDouyin, ID: "v42", Title: "猫猫视频", Aspect: Aspect9x16, IsVertical: true}},
+				{Kind: "tip", Text: "对方回复或关注你之前，只能发送一条文字消息", At: 1765764001000},
+			},
 		},
 		"feedPage": FeedPage{
 			Hero: nil,
@@ -153,7 +176,7 @@ func contractFixtures() map[string]any {
 					ID:   "route-0",
 					Name: "主线路",
 					Episodes: []Episode{
-						{Index: 0, ID: "ep1", Title: "第1集", Ref: 1001, DurationSec: 2700, URL: "", Extra: map[string]any{}},
+						{Index: 0, ID: "ep1", Title: "第1集", Ref: 1001, DurationSec: 2700, URL: "", Extra: map[string]any{}, Watched: true},
 					},
 				},
 			},
@@ -174,6 +197,7 @@ func contractFixtures() map[string]any {
 			EpisodeID:    "",
 			Quality:      "",
 			AudioQuality: "30280",
+			AudioTrack:   "ja.3",
 			Extra:        map[string]any{},
 		},
 		"playSession": PlaySession{
@@ -200,7 +224,8 @@ func contractFixtures() map[string]any {
 			SkipOutroSec:      0,
 			Qualities:         []Quality{{ID: "80", Label: "1080P 高清", Active: true}},
 			AudioQualities:    []Quality{{ID: "30251", Label: "Hi-Res 无损"}, {ID: "30280", Label: "高音质 192K", Active: true}},
-			Routes:            []RouteRef{{ID: "route-0", Name: "主线路", Active: true}},
+			AudioTracks:       []Quality{{ID: "ja.3", Label: "日本語（原声）", Active: true}, {ID: "en.4", Label: "English"}},
+			Routes:            []RouteRef{{ID: "route-0", Name: "主线路", Active: true}, {ID: "season", Name: "合集", Episodes: []Episode{{Index: 0, ID: "BV1", Title: "合集第一个"}}}},
 			Episodes:          []Episode{},
 			Chapters:          []Chapter{{Title: "正文", StartSec: 15, EndSec: 90, Cover: "https://example.com/chapter.jpg"}},
 			Subtitles: []Subtitle{
@@ -213,14 +238,18 @@ func contractFixtures() map[string]any {
 				WSEndpoint: "",
 			},
 			Actions: PlayActions{
-				CanLike:      true,
-				Liked:        false,
-				CanCollect:   true,
-				Collected:    false,
-				CanFollow:    true,
-				Followed:     false,
-				LikeCount:    1234,
-				CommentCount: 56,
+				CanLike:       true,
+				Liked:         false,
+				CanCollect:    true,
+				Collected:     false,
+				CanFollow:     true,
+				Followed:      false,
+				Coined:        false,
+				LikeCount:     1234,
+				CoinCount:     321,
+				FavoriteCount: 456,
+				ShareCount:    78,
+				CommentCount:  56,
 			},
 			NextCard: nil,
 		},
@@ -245,13 +274,30 @@ func contractFixtures() map[string]any {
 		"commentPage": CommentPage{
 			Items: []Comment{
 				{
-					ID: "c1", Author: "观众", Text: "不错", TimeText: "刚刚", LikeCount: 3, ReplyCount: 1,
-					Images:  []string{"https://example.com/comment.jpg"},
-					Replies: []CommentReply{{Author: "作者", Images: []string{"https://example.com/reply.jpg"}}},
+					ID: "c1", Author: "观众", Text: "不错", TimeText: "刚刚", Location: "广东", ReplyTo: "作者",
+					LikeCount: 3, Liked: true, ReplyCount: 1, Pinned: true, Level: 6, VIP: true, IsAuthor: true,
+					Images: []string{"https://example.com/comment.jpg"},
+					Segments: []CommentSegment{
+						{Kind: "text", Text: "不错"},
+						{Kind: "emote", Text: "[doge]", URL: "https://example.com/doge.png"},
+					},
+					Replies: []CommentReply{{
+						ID: "r1", Author: "作者", Avatar: "https://example.com/avatar.jpg", ReplyTo: "观众",
+						Text: "谢谢", TimeText: "刚刚", Location: "浙江", LikeCount: 2,
+						Images: []string{"https://example.com/reply.jpg"},
+						Segments: []CommentSegment{{Kind: "mention", Text: "@观众"}, {Kind: "text", Text: " 谢谢"}},
+					}},
 				},
 			},
 			NextCursor: "p2",
 			HasMore:    true,
+			Total:      26000,
+		},
+		"emotePanel": map[string]any{
+			"packages": []EmotePackage{
+				{ID: "1", Title: "小黄脸", Icon: "https://example.com/icon.png", Emotes: []Emote{{Text: "[doge]", URL: "https://example.com/doge.png"}}},
+				{ID: "4", Title: "颜文字", Text: true, Emotes: []Emote{{Text: "_(:з」∠)_"}}},
+			},
 		},
 		"searchResponse": map[string]any{
 			"sections": []SearchSection{
@@ -260,7 +306,7 @@ func contractFixtures() map[string]any {
 		},
 		"danmakuPage": map[string]any{
 			"items": []DanmakuItem{
-				{TimeSec: 1.5, Text: "前方高能", Color: "#ff0000", Mode: 5, Size: 25},
+				{TimeSec: 1.5, Text: "前方高能", Color: "#ff0000", Mode: 5, Size: 25, User: "观众A", Badge: "荣誉 8"},
 			},
 		},
 		"qrStart": QRStart{
@@ -320,6 +366,21 @@ func contractFixtures() map[string]any {
 			Path:  "/data/user/0/dev.margbug.mydouyin.tv/cache/core/update/1/mydouyin-tv-0.2.91-arm64-v8a.apk",
 			Error: "",
 		},
+		"pluginMarketResponse": map[string]any{
+			"plugins": []MarketPlugin{
+				{
+					ID: "dongpian", Label: "懂片帝", Description: "聚合影视与 AI 找片", Author: "MyDouyin Official",
+					Version: "0.2.0", InstalledVersion: "0.1.0", State: MarketUpdateAvailable, Group: "vod_drama",
+					AccentColor: "#6366F1", Capabilities: []string{"search", "ai_search"}, Tags: []string{"官方精选"},
+					Official: true, IconURL: "/api/v1/modes/dongpian/icon",
+				},
+				{ID: "radio", Label: "网络电台", Version: "0.1.0", State: MarketNotInstalled, Capabilities: []string{}, Tags: []string{}},
+			},
+		},
+		"aiSearchResponse": map[string]any{
+			"answer": "推荐《三体》",
+			"items":  []MediaCard{card},
+		},
 		"suggestResponse": map[string]any{
 			"suggestions": []string{"三体"},
 			"hot":         []string{"热门"},
@@ -355,8 +416,13 @@ func contractFixtures() map[string]any {
 			"modes": map[Mode]AuthState{
 				ModeBili: {SignedIn: true, Account: "user1", CanQR: true, CanImport: false},
 				ModeLive: {SignedIn: false, Account: "", CanQR: false, CanImport: true},
+				ModeYouTube: {SignedIn: true, Account: "Alice", CanQR: true, MultiAccount: true},
 			},
 		},
+		"authAccounts": accountsResponse{Accounts: []SavedAccount{
+			{ID: "dev-a", Name: "Alice", Handle: "@alice", Avatar: "http://127.0.0.1:43210/api/v1/image?url=a", Active: true},
+			{ID: "dev-b", Name: "Bob"},
+		}},
 		"proxyUpdate": map[string]any{
 			"proxyUrl": "http://127.0.0.1:7890",
 		},

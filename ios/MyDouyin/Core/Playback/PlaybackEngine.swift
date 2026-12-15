@@ -80,6 +80,7 @@ struct PlaybackState: Equatable {
     var isReadyForDisplay = false
     var currentSec: Double = 0
     var durationSec: Double = 0
+    var videoSize: CGSize = .zero
     var errorMessage: String?
     var session: PlaySessionData?
 }
@@ -106,6 +107,13 @@ final class PlaybackEngine {
     var isMuted: Bool {
         get { player.isMuted }
         set { player.isMuted = newValue }
+    }
+
+    /// Keeps the sound going when the app leaves the screen or the phone locks (听抖音); otherwise
+    /// iOS pauses a video player in the background.
+    var continuesInBackground: Bool {
+        get { player.audiovisualBackgroundPlaybackPolicy == .continuesIfPossible }
+        set { player.audiovisualBackgroundPlaybackPolicy = newValue ? .continuesIfPossible : .automatic }
     }
 
     /// Engines sharing a group do not pause each other; by default each engine is its own group.
@@ -272,6 +280,13 @@ final class PlaybackEngine {
             item.observe(\.status) { [weak self] _, _ in
                 Task { @MainActor in self?.itemStatusChanged() }
             },
+            item.observe(\.presentationSize) { [weak self] item, _ in
+                let size = item.presentationSize
+                Task { @MainActor in
+                    guard let self, size.width > 0, size.height > 0, self.state.videoSize != size else { return }
+                    self.state.videoSize = size
+                }
+            },
         ]
         noteTokens.forEach(NotificationCenter.default.removeObserver)
         noteTokens = [
@@ -289,6 +304,9 @@ final class PlaybackEngine {
         switch item.status {
         case .readyToPlay:
             state.isLoading = false
+            if item.presentationSize.width > 0, item.presentationSize.height > 0 {
+                state.videoSize = item.presentationSize
+            }
             if let start = pendingStartSec, start > 0 {
                 player.seek(to: CMTime(seconds: Double(start), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
             }
@@ -472,16 +490,20 @@ final class PlaybackEngine {
 
     // MARK: - Interactions
 
-    /// Sends like / collect / follow for `card` to the core and returns the new action state.
-    static func interact(_ action: String, on: Bool, card: MediaCard, client: CoreClient) async throws -> PlayActionState {
+    /// Sends `action` for `card` to the core and returns the new action state.
+    static func interact(_ action: PlayAction, on: Bool, card: MediaCard, client: CoreClient) async throws -> PlayActionState {
         let wire = try await client.interact(CoreInteraction(
             source: CoreModeID(rawValue: card.rawSourceID ?? card.source.rawValue),
             id: card.id, authorId: card.authorId, action: action, on: on
         ))
         return PlayActionState(
             canLike: wire.canLike, liked: wire.liked, canCollect: wire.canCollect, collected: wire.collected,
-            canFollow: wire.canFollow, followed: wire.followed,
-            likeCount: Int(clamping: wire.likeCount), commentCount: Int(clamping: wire.commentCount)
+            canFollow: wire.canFollow, followed: wire.followed, coined: wire.coined,
+            likeCount: Int(clamping: wire.likeCount),
+            coinCount: Int(clamping: wire.coinCount),
+            favoriteCount: Int(clamping: wire.favoriteCount),
+            shareCount: Int(clamping: wire.shareCount),
+            commentCount: Int(clamping: wire.commentCount)
         )
     }
 

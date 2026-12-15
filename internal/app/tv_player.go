@@ -104,6 +104,7 @@ type tvPlayer struct {
 	seekWait seekWait
 	dragAt   float32
 
+	dm            tvDanmaku
 	hud           hgStageHUD
 	speedOpen     bool
 	volumeOpen    bool
@@ -331,6 +332,7 @@ func (tp *tvPlayer) releasePlayer() {
 		tp.cancel()
 		tp.cancel = nil
 	}
+	tp.dm.stop()
 	tp.loading = false
 	tp.loadGen++
 	tp.pl.close()
@@ -453,6 +455,7 @@ func (tp *tvPlayer) seekMedia(t time.Duration) {
 	if cp, ok := tp.pl.vp.(hgClockPlayer); ok {
 		cp.Seek(t)
 	}
+	tp.dm.field.seek(t)
 	tp.seekTo, tp.seeking = t, true
 	tp.lastAt, tp.resume = t, t
 	tp.finished = false
@@ -607,6 +610,7 @@ func (a *app) tvTogglePlay() {
 	}
 	if tp.finished {
 		tp.finished = false
+		tp.dm.field = dmField{}
 		tp.seekMedia(0)
 		tp.seekWait.start()
 		tp.paused = false
@@ -627,7 +631,14 @@ func (a *app) tvSeek(tp *tvPlayer, target time.Duration) {
 	if tp == nil || tp.live || tp.pl.vp == nil {
 		return
 	}
-	if dur := tp.duration(); dur > time.Second {
+	dur := tp.duration()
+	if a.tv != nil && seekRunsOut(tp.paused, tp.currentPos(), target, dur) {
+		if !tp.finished {
+			a.tvFinish(tp)
+		}
+		return
+	}
+	if dur > time.Second {
 		target = min(target, dur-time.Second)
 	}
 	tp.seekMedia(max(0, target))
@@ -1173,6 +1184,9 @@ func (a *app) tvPlayEpisodeCore(tp *tvPlayer, routeIdx, epIdx int, resume time.D
 		a.tvCheckpoint(true)
 	}
 	tp.releasePlayer()
+	if epIdx != tp.epIdx || routeIdx != tp.routeIdx {
+		tp.dm = tvDanmaku{}
+	}
 	ep := tp.detail.Routes[routeIdx].Episodes[epIdx]
 	if file, ok := tp.remoteFiles[ep.URL]; ok && file.Path != tp.vod.ID {
 		tp.vod = tvRemoteVod(*tp.remoteLib, file)
@@ -2066,32 +2080,40 @@ func (a *app) tvTick(tp *tvPlayer, at, dur time.Duration) {
 	}
 	skipOutro := tp.skip.inOutro(at, dur) && tp.epIdx+1 < len(tp.episodes())
 	if skipOutro || tp.ended(at, dur) {
-		tp.finished = true
-		a.tvCheckpoint(true)
-		if tp.epIdx+1 < len(tp.episodes()) {
-			if skipOutro {
-				a.toast = "已跳过片尾，播放下一集"
-			}
-			gen := tp.loadGen
-			a.post(func() {
-				if a.tv != t || t.player != tp || tp.loadGen != gen || !tp.finished {
-					return
-				}
-				if next := tp.epIdx + 1; next < len(tp.episodes()) {
-					a.tvPlayEpisode(tp.routeIdx, next, 0)
-				} else {
-					tp.paused = true
-					tp.pauseMedia()
-				}
-			})
-		} else {
-			tp.paused = true
-			tp.pauseMedia()
+		if skipOutro {
+			a.toast = "已跳过片尾，播放下一集"
 		}
+		a.tvFinish(tp)
 		return
 	}
 	tp.lastAt, tp.resume = at, at
 	a.tvCheckpoint(false)
+}
+
+// tvFinish ends the episode playing: the next one plays, or it stops at the
+// end. Playback reaching the end calls it, and so does a seek that runs into
+// the end (#739).
+func (a *app) tvFinish(tp *tvPlayer) {
+	t := a.tv
+	tp.finished = true
+	a.tvCheckpoint(true)
+	if tp.epIdx+1 < len(tp.episodes()) {
+		gen := tp.loadGen
+		a.post(func() {
+			if a.tv != t || t.player != tp || tp.loadGen != gen || !tp.finished {
+				return
+			}
+			if next := tp.epIdx + 1; next < len(tp.episodes()) {
+				a.tvPlayEpisode(tp.routeIdx, next, 0)
+			} else {
+				tp.paused = true
+				tp.pauseMedia()
+			}
+		})
+	} else {
+		tp.paused = true
+		tp.pauseMedia()
+	}
 }
 
 // --- Views ---
@@ -2233,6 +2255,7 @@ func (a *app) tvStage(c *ui.Context, t *tvApp, tp *tvPlayer) {
 			c.After(250 * time.Millisecond)
 		}
 
+		a.tvDanmakuLayer(c, tp, bounds, overBar)
 		subBottom := onOff(wantControls, float32(76), 28)
 		hasNative := tp.subLoading || tp.hasSubtitleActive()
 		if !a.syncAndDrawAISubtitle(c, "tv", tp.aiSubSource(), at, tp.paused, hasNative, subBottom, bounds.H) {
@@ -2453,6 +2476,7 @@ const (
 	tvBarSub
 	tvBarSpeed
 	tvBarCast
+	tvBarDanmaku
 	tvBarSkip
 	tvBarSplit // 分屏 (#166)
 	tvBarExt
@@ -2472,17 +2496,18 @@ func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, 
 	winW, _ := a.roomSize(c)
 	fit := a.fitFor(c, tp.pl.vp, w, tvBarBase, sidePanel(&tp.drawerOpen, sideW(winW)))
 	show := fitBar(w-fit.width(), tvBarBase, []float32{
-		tvBarDrawer: onOff(uiEnglish.Load(), float32(112), 61),
-		tvBarNav:    onOff(multi, float32(70), 0),
-		tvBarStream: onOff(streams, float32(82), 0),
-		tvBarAudio:  onOff(hasMultiAudio, float32(64), 0),
-		tvBarSub:    onOff(subs, float32(64), 0),
-		tvBarSplit:  36,
-		tvBarSpeed:  onOff(!tp.live, float32(49), 0),
-		tvBarCast:   onOff(tp.cast != nil, float32(62), 49),
-		tvBarSkip:   onOff(!tp.live, dramaSkipWidth(), 0),
-		tvBarExt:    110,
-		tvBarRotate: onOff(a.canShowRotateButton(), float32(rotationButtonSize+4), 0),
+		tvBarDrawer:  onOff(uiEnglish.Load(), float32(112), 61),
+		tvBarNav:     onOff(multi, float32(70), 0),
+		tvBarStream:  onOff(streams, float32(82), 0),
+		tvBarAudio:   onOff(hasMultiAudio, float32(64), 0),
+		tvBarSub:     onOff(subs, float32(64), 0),
+		tvBarSplit:   36,
+		tvBarSpeed:   onOff(!tp.live, float32(49), 0),
+		tvBarCast:    onOff(tp.cast != nil, float32(62), 49),
+		tvBarDanmaku: onOff(!tp.live, onOff(uiEnglish.Load(), float32(95), 52), 0),
+		tvBarSkip:    onOff(!tp.live, dramaSkipWidth(), 0),
+		tvBarExt:     110,
+		tvBarRotate:  onOff(a.canShowRotateButton(), float32(rotationButtonSize+4), 0),
 	})
 	col := ui.Column(c.Key("tv-controls")).Absolute().Left(0).Right(0).Bottom(0).
 		Opacity(alpha).Translate(0, (1-alpha)*8).Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.65), 180)
@@ -2538,6 +2563,9 @@ func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, 
 			}
 			if hasMultiAudio && show[tvBarAudio] {
 				a.tvAudioMenu(c, tp)
+			}
+			if !tp.live {
+				a.tvDanmakuMenu(c, tp, show[tvBarDanmaku])
 			}
 			if subs && show[tvBarSub] {
 				a.tvSubMenu(c, tp)
@@ -2633,12 +2661,12 @@ func (a *app) tvProgress(c *ui.Context, tp *tvPlayer, at, dur time.Duration) {
 }
 
 func (tp *tvPlayer) menuOpen() bool {
-	return tp.speedOpen || tp.volumeOpen || tp.streamOpen || tp.audioMenuOpen || tp.subMenuOpen || tp.skip.open || tp.castOpen
+	return tp.dm.open || tp.speedOpen || tp.volumeOpen || tp.streamOpen || tp.audioMenuOpen || tp.subMenuOpen || tp.skip.open || tp.castOpen
 }
 
 func (a *app) tvCloseMenus(tp *tvPlayer) {
 	tp.speedOpen, tp.volumeOpen, tp.streamOpen, tp.audioMenuOpen, tp.subMenuOpen = false, false, false, false, false
-	tp.skip.open, tp.castOpen = false, false
+	tp.skip.open, tp.castOpen, tp.dm.open = false, false, false
 }
 
 // --- DLNA 投屏 ---

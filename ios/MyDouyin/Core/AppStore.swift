@@ -7,6 +7,8 @@ extension Notification.Name {
     static let myDouyinLibraryDidChange = Notification.Name("MyDouyin.LibraryDidChange")
     static let myDouyinCompanionDidChange = Notification.Name("MyDouyin.CompanionDidChange")
     static let myDouyinCoreStateDidChange = Notification.Name("MyDouyin.CoreStateDidChange")
+    /// The core pulled 红果's cloud history, 追剧 and reservations: its 追剧 lists are stale.
+    static let myDouyinHongguoDidSync = Notification.Name("MyDouyin.HongguoDidSync")
     /// A mode's login changed (`auth.updated`, a login or a logout): its channels and feeds may differ.
     static let myDouyinAuthDidChange = Notification.Name("MyDouyin.AuthDidChange")
     /// The core refused a settings change; `userInfo["message"]` says why and the settings were rolled back.
@@ -16,7 +18,8 @@ extension Notification.Name {
 /// Bridge from AppStore / MiniAudioBar / AppRouter into the native audio player engine.
 @MainActor
 protocol AudioPlaybackControlling: AnyObject {
-    func start(card: MediaCard, episodeIndex: Int)
+    /// `episodeIndex` nil plays the episode the album was left off at.
+    func start(card: MediaCard, episodeIndex: Int?)
     /// Plays a finished download's local session; no core play session, no network.
     func startOffline(card: MediaCard, session: PlaySessionData)
     func togglePlayPause()
@@ -66,6 +69,9 @@ final class AppStore {
     private var eventTask: Task<Void, Never>?
     private var bridge: NativeReverseBridge?
     private var eventsConnectedBefore = false
+    private var hongguoSyncTask: Task<Void, Never>?
+    private var lastHongguoSync: Date?
+    private static let hongguoSyncInterval: TimeInterval = 45
 
     func attachCore(state: CoreRuntimeState, client: CoreClient?, repository: CoreMediaRepository?) {
         self.coreState = state
@@ -103,6 +109,8 @@ final class AppStore {
     }
 
     private(set) var modeStatuses: [ModeID: ModeStatusInfo] = [:]
+    /// Installed plugin modes and what each declares, from GET /api/v1/modes; nil until it loads.
+    private(set) var installedPlugins: [String: Set<PluginCapability>]?
     /// Each mode's login state and the ways it can sign in, from GET /api/v1/auth/status.
     private(set) var authStates: [ModeID: CoreAuthState] = [:]
     private(set) var watchHistory: [MediaCard] = []
@@ -286,13 +294,29 @@ final class AppStore {
             if let mode = ModeID(rawValue: key) { states[mode] = state }
         }
         let loginChanged = statuses.mapValues(\.signedIn) != modeStatuses.mapValues(\.signedIn)
+        let hongguoSignedIn = statuses[.hongguo]?.signedIn == true && modeStatuses[.hongguo]?.signedIn != true
         modeStatuses = statuses
         authStates = states
+        installedPlugins = Dictionary(
+            modes.filter(\.isPlugin).map { ($0.id.rawValue, PluginCapability.parse($0.capabilities)) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        if !isInstalled(activeMode), let group = visibleGroups.first {
+            selectMode(primaryMode(for: group))
+        }
         if loginChanged {
             channelsByMode.removeAll()
             NotificationCenter.default.post(name: .myDouyinAuthDidChange, object: self)
         }
+        if hongguoSignedIn { syncHongguoCloud(force: true) }
         NotificationCenter.default.post(name: .myDouyinSettingsDidChange, object: self)
+    }
+
+    /// After a plugin install or uninstall: the modes it changed, and the hidden-mode list the core reconciled.
+    func reloadPlugins() async {
+        async let statuses: Void = refreshModeStatuses()
+        async let settings: Void = refreshSettings()
+        _ = await (statuses, settings)
     }
 
     func refreshHistory() async {
@@ -417,7 +441,12 @@ final class AppStore {
         let wanted = CoreMediaRepository.coreSettings(from: settings, base: base)
         guard wanted != base else { return }
         do {
-            applyCoreSettings(try await coreClient.saveSettings(wanted))
+            let saved = try await coreClient.saveSettings(wanted)
+            applyCoreSettings(saved)
+            if saved.hiddenDouyinChannels != base.hiddenDouyinChannels {
+                _ = try? await loadChannels(for: .douyin)
+                NotificationCenter.default.post(name: .myDouyinSettingsDidChange, object: self)
+            }
         } catch {
             applyCoreSettings(base)
             throw error
@@ -428,7 +457,6 @@ final class AppStore {
         static let appearance = "MyDouyin.local.appearance"
         static let readerPaperTheme = "MyDouyin.local.readerPaperTheme"
         static let readerFontSize = "MyDouyin.local.readerFontSize"
-        static let readerPagedMode = "MyDouyin.local.readerPagedMode"
         static let readerAutoScrollWPM = "MyDouyin.local.readerAutoScrollWPM"
         static let hongguoCompactList = "MyDouyin.local.hongguoCompactList"
     }
@@ -446,7 +474,6 @@ final class AppStore {
         if defaults.object(forKey: LocalSettingsKey.readerFontSize) != nil {
             settings.readerFontSize = CGFloat(defaults.double(forKey: LocalSettingsKey.readerFontSize))
         }
-        settings.readerPagedMode = defaults.bool(forKey: LocalSettingsKey.readerPagedMode)
         settings.readerAutoScrollWPM = defaults.integer(forKey: LocalSettingsKey.readerAutoScrollWPM)
         return settings
     }
@@ -456,7 +483,6 @@ final class AppStore {
         defaults.set(settings.appearance.rawValue, forKey: LocalSettingsKey.appearance)
         defaults.set(settings.readerPaperTheme.rawValue, forKey: LocalSettingsKey.readerPaperTheme)
         defaults.set(Double(settings.readerFontSize), forKey: LocalSettingsKey.readerFontSize)
-        defaults.set(settings.readerPagedMode, forKey: LocalSettingsKey.readerPagedMode)
         defaults.set(settings.readerAutoScrollWPM, forKey: LocalSettingsKey.readerAutoScrollWPM)
     }
 
@@ -467,7 +493,7 @@ final class AppStore {
     }
 
     func visibleModes(in group: ModeGroup) -> [ModeID] {
-        group.modes.filter { !settings.hiddenModes.contains($0) }
+        group.modes.filter { isInstalled($0) && !settings.hiddenModes.contains($0) }
     }
 
     func primaryMode(for group: ModeGroup) -> ModeID {
@@ -482,6 +508,23 @@ final class AppStore {
         activeMode = mode
         rememberedModes[mode.group] = mode
         NotificationCenter.default.post(name: .myDouyinModeDidChange, object: self)
+        if mode == .hongguo { syncHongguoCloud(force: false) }
+    }
+
+    /// Pulls 红果's cloud history, 追剧 and reservations into the core (POST /api/v1/hongguo/sync)
+    /// when signed in, at most once per `hongguoSyncInterval` unless `force`d, then refreshes what
+    /// shows them.
+    private func syncHongguoCloud(force: Bool) {
+        guard let coreClient, hongguoSyncTask == nil, modeStatuses[.hongguo]?.signedIn == true else { return }
+        let now = Date()
+        if !force, let lastHongguoSync, now.timeIntervalSince(lastHongguoSync) < Self.hongguoSyncInterval { return }
+        lastHongguoSync = now
+        hongguoSyncTask = Task {
+            defer { hongguoSyncTask = nil }
+            guard (try? await coreClient.syncHongguo()) != nil else { return }
+            await refreshHistory()
+            NotificationCenter.default.post(name: .myDouyinHongguoDidSync, object: self)
+        }
     }
 
     func selectOrCycleGroup(_ group: ModeGroup) {
@@ -609,7 +652,7 @@ final class AppStore {
         do {
             _ = try await client().interact(CoreInteraction(
                 source: CoreModeID(rawValue: card.rawSourceID ?? card.source.rawValue),
-                id: card.id, authorId: card.authorId, action: "collect", on: collected
+                id: card.id, authorId: card.authorId, action: .collect, on: collected
             ))
         } catch {
             setCollected(!collected, card: card)
@@ -621,7 +664,7 @@ final class AppStore {
     func setFollowing(_ on: Bool, source: ModeID, id: String, authorId: String) async throws -> Bool {
         guard !usesMockData else { return on }
         let actions = try await client().interact(CoreInteraction(
-            source: CoreModeID(source), id: id, authorId: authorId, action: "follow", on: on
+            source: CoreModeID(source), id: id, authorId: authorId, action: .follow, on: on
         ))
         return actions.followed
     }
@@ -660,7 +703,7 @@ final class AppStore {
 
     // MARK: - Audio Bar State (Ximalaya)
 
-    func startAudio(from card: MediaCard, episodeIndex: Int = 0) {
+    func startAudio(from card: MediaCard, episodeIndex: Int? = nil) {
         recordHistory(card)
         if let delegate = audioPlaybackDelegate {
             delegate.start(card: card, episodeIndex: episodeIndex)
@@ -816,13 +859,50 @@ struct MockAsyncMediaRepository: AsyncMediaRepository {
     }
 
     func comments(for card: MediaCard, cursor: String) async throws -> PagedCommentResult {
-        let items = await MainActor.run { MockMediaRepository.shared.comments(for: card) }
-        return PagedCommentResult(items: items, nextCursor: "", hasMore: false)
+        try await comments(for: card, episodeId: nil, cursor: cursor)
     }
 
-    func postComment(on card: MediaCard, text: String, replyId: String?) async throws -> CommentItem {
+    func comments(for card: MediaCard, episodeId: String?, cursor: String) async throws -> PagedCommentResult {
+        let items = await MainActor.run {
+            if let episodeId, !episodeId.isEmpty, card.source == .hongguo {
+                return MockMediaRepository.shared.episodeComments(for: card, episodeId: episodeId)
+            }
+            return MockMediaRepository.shared.comments(for: card)
+        }
+        let total = (episodeId?.isEmpty == false && card.source == .hongguo) ? 326 : (card.source == .hongguo ? 1080 : items.count)
+        return PagedCommentResult(items: items, nextCursor: "", hasMore: false, canPost: card.source != .hongguo, totalCount: total)
+    }
+
+    func commentReplies(for card: MediaCard, parentId: String, cursor: String) async throws -> PagedCommentResult {
+        try await commentReplies(for: card, episodeId: nil, parentId: parentId, cursor: cursor)
+    }
+
+    func commentReplies(for card: MediaCard, episodeId: String?, parentId: String, cursor: String) async throws -> PagedCommentResult {
+        let replies: [CommentItem] = [
+            CommentItem(
+                id: "\(parentId)-extra-1",
+                author: "远山青黛",
+                location: "北京",
+                text: "确实，这个思路很落地，比泛泛而谈强太多了。",
+                timeText: "昨天 16:20",
+                likeCount: 38,
+                liked: false,
+                isPinned: false,
+                replies: [],
+                avatarMood: .forestJade,
+                replyTo: ""
+            ),
+        ]
+        return PagedCommentResult(items: replies, nextCursor: "", hasMore: false)
+    }
+
+    func postComment(on card: MediaCard, episodeId: String?, text: String, replyId: String?, replyToReplyId: String?) async throws -> CommentItem {
         throw Self.unsupported
     }
+
+    func likeComment(on card: MediaCard, episodeId: String?, commentId: String, like: Bool) async throws {}
+
+    func emotePanel(for card: MediaCard) async throws -> [EmotePackageItem] { [] }
 
     func chapter(bookId: String, itemId: String) async throws -> ReadChapterData {
         throw Self.unsupported

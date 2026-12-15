@@ -206,11 +206,11 @@ var keyActions = [actCount]keyAction{
 			a.indicate("图文不支持弹幕", "")
 			return
 		}
-		a.dmOff = !a.dmOff
+		a.toggleDanmaku(a.shortMode())
 		if s.v.Live != nil {
 			s.clearDanmaku()
 		}
-		a.toast = onOff(a.dmOff, "已关闭弹幕", "已开启弹幕")
+		a.toast = onOff(a.dmHidden(a.shortMode()), "已关闭弹幕", "已开启弹幕")
 	}},
 
 	actRotateVideo:   {"rotateVideo", scopePlayer, "顺时针旋转画面 90°", key1(ui.KeyR), func(a *app, _ *slot) { a.videoRotation.rotate(false) }},
@@ -855,7 +855,7 @@ func (a *app) seekStart(c *ui.Context, pip bool) {
 		if p == nil || p.player == nil || p.player.pl.vp == nil || p.player.isLive() {
 			return
 		}
-		a.pluginSeek(p.player, 0)
+		a.pluginSeek(p, p.player, 0)
 	}
 	a.indicate("回到开头", "00:00")
 	if pip { // The minimized main stage cannot draw the indicator.

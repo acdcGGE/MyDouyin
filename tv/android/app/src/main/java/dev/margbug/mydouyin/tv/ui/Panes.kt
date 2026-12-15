@@ -89,6 +89,12 @@ import dev.margbug.mydouyin.tv.core.TvUpdate
 import dev.margbug.mydouyin.tv.core.VideoScaleMode
 import dev.margbug.mydouyin.tv.core.WebLoginSite
 import dev.margbug.mydouyin.tv.core.isUserCard
+import dev.margbug.mydouyin.tv.player.DANMAKU_LINES
+import dev.margbug.mydouyin.tv.player.danmakuLinesLabel
+import dev.margbug.mydouyin.tv.ui.phone.PhoneCompanionScreen
+import dev.margbug.mydouyin.tv.ui.phone.PhoneLibraryScreen
+import dev.margbug.mydouyin.tv.ui.phone.PhoneSearchScreen
+import dev.margbug.mydouyin.tv.ui.phone.PhoneSettingsScreen
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import dev.margbug.mydouyin.tv.ui.theme.TvDims
@@ -103,7 +109,7 @@ private val LETTER_KEYS = ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789").map { it.toSt
 @Composable
 fun SearchPane(vm: AppViewModel) {
     if (!LocalIsTv.current) {
-        TouchSearchPane(vm)
+        if (LocalCompactTouch.current) PhoneSearchScreen(vm) else TouchSearchPane(vm)
         return
     }
     val s = vm.search
@@ -174,7 +180,7 @@ fun SearchPane(vm: AppViewModel) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(vertical = 6.dp, horizontal = 8.dp),
             ) {
-                item { Text(if (s.text.isEmpty()) "热搜与最近" else "猜你想搜", style = MaterialTheme.typography.labelMedium, color = TvColors.textDim) }
+                item { Text(if (s.text.isNotEmpty()) "猜你想搜" else if (s.suggest.hot.isEmpty()) "最近搜索" else "热搜与最近", style = MaterialTheme.typography.labelMedium, color = TvColors.textDim) }
                 itemsIndexed(candidates, key = { i, word -> "$word:$i" }) { _, word ->
                     val recent = word in s.suggest.recent
                     PillButton(
@@ -365,6 +371,8 @@ private fun LazyListScope.searchResultItems(
                             PillButton("连接桌面伴侣", { vm.showPage(Page.COMPANION) })
                         } else if (section.errorCode == "need_login") {
                             PillButton("登录", { vm.startLogin(section.source, preferWeb = !isTv) })
+                        } else if (section.errorCode == NEED_LOCAL_T3) {
+                            PillButton("本机解析 T3", { vm.enableLocalT3(vm::retrySearch) })
                         }
                         if (loadingMore) {
                             Text("正在加载更多…", color = TvColors.textDim)
@@ -712,6 +720,10 @@ private fun SearchWords(title: String, words: List<String>, search: (String) -> 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HistoryPane(vm: AppViewModel) {
+    if (LocalCompactTouch.current) {
+        PhoneLibraryScreen(vm)
+        return
+    }
     val isTv = LocalIsTv.current
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -776,6 +788,19 @@ internal fun nextBiliAudioTier(tier: String) = cycle(biliAudioTiers.keys.toList(
 
 /** Settings.PreferredQuality's values (internal/core qualityRank), "" for 自动 (Douyin's 智能). */
 private val PREFERRED_QUALITIES = listOf("", "4K", "2K", "1080P", "720P", "540P")
+private val HONGGUO_RESOLUTIONS = listOf(0, 1080, 720, 540, 480, 360)
+
+/** Settings.YouTubeQuality's heights (internal/core youtubeQualities, the desktop's 固定画质), 0 for 自动. */
+internal val YOUTUBE_QUALITIES = listOf(0, 2160, 1440, 1080, 720, 480, 360, 240, 144)
+
+internal fun youtubeQualityLabel(height: Int): String = when (height) {
+    0 -> "自动"
+    2160 -> "4K（2160p）"
+    1440 -> "2K（1440p）"
+    else -> "${height}p"
+}
+
+internal fun nextYouTubeQuality(height: Int): Int = cycle(YOUTUBE_QUALITIES, height)
 
 internal enum class SettingsCategory(val title: String) {
     GENERAL("通用与播放"),
@@ -787,7 +812,7 @@ internal enum class SettingsCategory(val title: String) {
 internal data class PlatformSettingsVisibility(
     val showShortVideoQuality: Boolean,
     val showShortVideoSkipLive: Boolean,
-    val showDouyinPicks: Boolean,
+    val showDouyinOptions: Boolean,
     val showTikTokRegion: Boolean,
     val accountModes: List<Mode>,
 )
@@ -802,7 +827,7 @@ internal fun platformSettingsVisibility(
     return PlatformSettingsVisibility(
         showShortVideoQuality = shortVideoVisible,
         showShortVideoSkipLive = shortVideoVisible,
-        showDouyinPicks = douyinVisible,
+        showDouyinOptions = douyinVisible,
         showTikTokRegion = tiktokVisible,
         accountModes = accountSettingsModes(hiddenModes, modeInfos),
     )
@@ -834,6 +859,10 @@ internal fun nextDefaultMode(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SettingsPane(vm: AppViewModel) {
+    if (LocalCompactTouch.current) {
+        PhoneSettingsScreen(vm)
+        return
+    }
     val s = vm.settings
     val hidden = vm.hiddenModes
     val isTv = LocalIsTv.current
@@ -981,6 +1010,7 @@ private fun LazyListScope.danmakuSubtitleSettingsItems(
     item { SettingRow("字号", pct(s.danmakuFontScale)) { set { it.copy(danmakuFontScale = cycle(listOf(0.8f, 1f, 1.2f, 1.4f), it.danmakuFontScale)) } } }
     item { SettingRow("不透明度", pct(s.danmakuOpacity)) { set { it.copy(danmakuOpacity = cycle(listOf(0.5f, 0.7f, 0.85f, 1f), it.danmakuOpacity)) } } }
     item { SettingRow("显示区域", "顶部 ${pct(s.danmakuArea)}") { set { it.copy(danmakuArea = cycle(listOf(0.25f, 0.35f, 0.5f, 1f), it.danmakuArea)) } } }
+    item { SettingRow("最多行数", danmakuLinesLabel(s.danmakuLines)) { set { it.copy(danmakuLines = cycle(DANMAKU_LINES, it.danmakuLines)) } } }
     item { SettingsHeader("字幕") }
     item { SettingRow("字幕", onOff(s.subtitlesEnabled)) { set { it.copy(subtitlesEnabled = !it.subtitlesEnabled) } } }
     item { SettingRow("中英双语", onOff(s.subtitlesBilingual)) { set { it.copy(subtitlesBilingual = !it.subtitlesBilingual) } } }
@@ -1029,7 +1059,7 @@ private fun LazyListScope.platformAccountSettingsItems(
     set: ((TvSettings) -> TvSettings) -> Unit,
 ) {
     val vis = platformSettingsVisibility(hidden, vm.modes)
-    if (vis.showShortVideoQuality || vis.showShortVideoSkipLive || vis.showDouyinPicks || vis.showTikTokRegion) {
+    if (vis.showShortVideoQuality || vis.showShortVideoSkipLive || vis.showDouyinOptions || vis.showTikTokRegion) {
         item { SettingsHeader(shortVideoSettingsHeader(hidden)) }
         if (vis.showShortVideoQuality) {
             item {
@@ -1041,10 +1071,16 @@ private fun LazyListScope.platformAccountSettingsItems(
         if (vis.showShortVideoSkipLive) {
             item { SettingRow("刷视频时跳过直播", onOff(s.skipLive)) { set { it.copy(skipLive = !it.skipLive) } } }
         }
-        if (vis.showDouyinPicks) {
+        if (vis.showDouyinOptions) {
             item {
-                SettingRow("抖音「精选」栏目", onOff(!s.hideDouyinPicks)) {
-                    set { it.copy(hideDouyinPicks = !it.hideDouyinPicks) }
+                LaunchedEffect(Unit) { vm.loadDouyinChannelCatalog() }
+                SettingRow("抖音热搜榜", onOff(!s.hideDouyinHot)) {
+                    set { it.copy(hideDouyinHot = !it.hideDouyinHot) }
+                }
+            }
+            items(vm.douyinChannelCatalog, key = { "douyin-tab:${it.id}" }) { tab ->
+                SettingRow("抖音「${tab.title}」栏目", onOff(tab.id !in s.hiddenDouyinChannels)) {
+                    vm.toggleDouyinChannel(tab.id)
                 }
             }
         }
@@ -1056,6 +1092,15 @@ private fun LazyListScope.platformAccountSettingsItems(
             }
         }
     }
+    if (Mode.HONGGUO !in hidden) {
+        item { SettingsHeader("红果短剧") }
+        item {
+            val label = if (s.hongguoResolution == 0) "自动" else "${s.hongguoResolution}p"
+            SettingRow("红果偏好分辨率", label) {
+                set { it.copy(hongguoResolution = cycle(HONGGUO_RESOLUTIONS, it.hongguoResolution)) }
+            }
+        }
+    }
     if (Mode.BILI !in hidden) {
         item { SettingsHeader("哔哩哔哩") }
         item {
@@ -1063,6 +1108,15 @@ private fun LazyListScope.platformAccountSettingsItems(
                 set { it.copy(biliAudioQuality = nextBiliAudioTier(it.biliAudioQuality)) }
             }
         }
+    }
+    if (Mode.YOUTUBE !in hidden) {
+        item { SettingsHeader("YouTube") }
+        item {
+            SettingRow("YouTube 默认画质", youtubeQualityLabel(s.youtubeQuality)) {
+                set { it.copy(youtubeQuality = nextYouTubeQuality(it.youtubeQuality)) }
+            }
+        }
+        item { SettingRow("YouTube 浏览布局", if (vm.youtubeList) "单列列表" else "网格") { vm.toggleYouTubeLayout() } }
     }
     item { SettingsHeader("网络与代理") }
     item { SettingRow("海外代理（YouTube / TikTok）", s.proxyUrl.ifEmpty { "跟随系统" } + " · 用手机修改") { vm.openPhoneRemote() } }
@@ -1270,6 +1324,10 @@ internal fun SettingRow(
 
 @Composable
 fun CompanionPane(vm: AppViewModel) {
+    if (LocalCompactTouch.current) {
+        PhoneCompanionScreen(vm)
+        return
+    }
     val isTv = LocalIsTv.current
     val accent = LocalAccent.current
     val c = vm.companion

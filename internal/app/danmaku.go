@@ -22,7 +22,7 @@ const flight = 8 * time.Second
 // dmField layout rebuild instead of smoothing across existing lanes (#476).
 const dmSeekJump = 2 * time.Second
 
-const dmLanes, dmLanesMax, dmGap = 7, 24, 24 // default/max lanes over the video; px kept between two in a lane
+const dmLanes, dmGap = 7, 24 // default lanes over the video; px kept between two in a lane
 
 const (
 	dmTop, dmLaneH = 14, 30 // default first lane offset and lane height
@@ -241,13 +241,13 @@ func (a *app) dmLaneHeight() int {
 func (a *app) dmLaneCount(h float32) int {
 	st := a.danmakuStyle()
 	if h <= 0 {
-		return max(2, min(dmLanesMax, int(math.Round(float64(dmLanes*2)*float64(st.Area)))))
+		return max(2, int(math.Round(float64(dmLanes*2)*float64(st.Area))))
 	}
 	usable := h*st.Area - dmTop
 	if usable <= 0 {
 		return 2
 	}
-	return max(2, min(dmLanesMax, int(usable)/max(1, a.dmLaneHeight())))
+	return max(2, int(usable)/max(1, a.dmLaneHeight()))
 }
 
 func dmChoiceLabels[T comparable](choices []dmChoice[T]) []string {
@@ -356,9 +356,9 @@ type dmField struct {
 	start         map[any]time.Duration // effective launch time when rescaled across a flight-duration change
 	carried       []dmCarried           // in-flight bullets carried across seeks until they exit
 	lastActive    []dmCarried           // visible bullets from the previous layout pass, snapshotted for seek carry-over
-	tail          [dmLanesMax]laneTail
-	topPin        [dmLanesMax]pinTail
-	botPin        [dmLanesMax]pinTail
+	tail          []laneTail            // per lane, as many as the layer's height holds (sizeLanes)
+	topPin        []pinTail
+	botPin        []pinTail
 	own           dy.Danmaku // the user's last sent: shown even when the lanes are full
 	ownBullet     dmBullet
 	hasOwnBullet  bool
@@ -387,9 +387,9 @@ type dmField struct {
 func (f *dmField) resetLayout() {
 	f.lane, f.start, f.group, f.repeat, f.held = nil, nil, nil, nil, nil
 	f.carried, f.lastActive = nil, nil
-	f.tail = [dmLanesMax]laneTail{}
-	f.topPin = [dmLanesMax]pinTail{}
-	f.botPin = [dmLanesMax]pinTail{}
+	clear(f.tail)
+	clear(f.topPin)
+	clear(f.botPin)
 	f.linger = 0
 	f.hasAt, f.lastAt, f.highWater = false, 0, 0
 	f.hasSpawnFloor, f.spawnFloor = false, 0
@@ -397,18 +397,32 @@ func (f *dmField) resetLayout() {
 	f.wallAt, f.wallMove = time.Time{}, false
 }
 
+// sizeLanes makes room for n lanes in each lane stack, keeping those placed.
+func (f *dmField) sizeLanes(n int) {
+	if len(f.tail) < n {
+		f.tail = append(f.tail, make([]laneTail, n-len(f.tail))...)
+	}
+	if len(f.topPin) < n {
+		f.topPin = append(f.topPin, make([]pinTail, n-len(f.topPin))...)
+	}
+	if len(f.botPin) < n {
+		f.botPin = append(f.botPin, make([]pinTail, n-len(f.botPin))...)
+	}
+}
+
 func (f *dmField) rebuildCarriedTails() {
-	f.tail = [dmLanesMax]laneTail{}
-	f.topPin = [dmLanesMax]pinTail{}
-	f.botPin = [dmLanesMax]pinTail{}
+	clear(f.tail)
+	clear(f.topPin)
+	clear(f.botPin)
 	pinDur := dmPinMaxDwell
 	if f.flight > 0 && f.flight < pinDur {
 		pinDur = f.flight
 	}
 	for _, c := range f.carried {
-		if c.lane < 0 || c.lane >= dmLanesMax {
+		if c.lane < 0 {
 			continue
 		}
+		f.sizeLanes(c.lane + 1)
 		switch dmEffectiveMode(c.bullet.Mode) {
 		case dmModeTop:
 			until := c.startAt + pinDur
@@ -841,7 +855,7 @@ func (f *dmField) placeBulletIn(b dmBullet, tw, w float32, flightDur time.Durati
 	if maxLanes <= 0 {
 		maxLanes = dmLanes
 	}
-	maxLanes = min(maxLanes, dmLanesMax)
+	f.sizeLanes(maxLanes)
 	lane := -1
 	for i := range maxLanes {
 		if t := f.tail[i]; t.keepsClear(t.room(), b.At, b.At, tw, w, flightDur) {
@@ -878,10 +892,10 @@ func (f *dmField) placePin(b dmBullet, pinDur time.Duration, maxLanes int) int {
 	if maxLanes <= 0 {
 		maxLanes = dmLanes
 	}
-	maxLanes = min(maxLanes, dmLanesMax)
-	pins := &f.topPin
+	f.sizeLanes(maxLanes)
+	pins := f.topPin
 	if dmEffectiveMode(b.Mode) == dmModeBottom {
-		pins = &f.botPin
+		pins = f.botPin
 	}
 	lane := -1
 	for i := range maxLanes {
@@ -1166,6 +1180,7 @@ func flyDanmakuBulletsByRate[D any](a *app, f *dmField, list []D, key func(D) dm
 	lanes := a.dmLaneCount(h)
 	merge := !a.dmMergeOff
 	wallNow, wallMoving := a.dmSprites.layerNow, a.dmSprites.layerMoving
+	f.sizeLanes(lanes)
 	if f.flight == 0 || f.size != st.Size || f.lanes != lanes || f.merge != merge || f.mergeText != a.dmMergeText || !slices.Equal(f.block, a.dmBlock) {
 		f.resetLayout()
 		f.flight, f.size, f.lanes, f.merge, f.mergeText, f.block = flightDur, st.Size, lanes, merge, a.dmMergeText, a.dmBlock
@@ -1445,10 +1460,10 @@ func (f *dmField) holdUnder(a *app, out []dmFlying, carriedCount int, pt dmPoint
 		h.still = false
 		l := f.lane[mk]
 		if mode := dmEffectiveMode(b.Mode); mode != 0 {
-			if l >= 0 && l < dmLanesMax {
-				pins := &f.topPin
+			if l >= 0 {
+				pins := f.topPin
 				if mode == dmModeBottom {
-					pins = &f.botPin
+					pins = f.botPin
 				}
 				if until := baseStart + h.by + pinDur; !pins[l].used || pins[l].until < until {
 					pins[l] = pinTail{until: until, used: true}
@@ -1953,15 +1968,34 @@ func (a *app) danmakuTextSized(text string, size float32) *dmShaped {
 	return sh
 }
 
-func (a *app) danmakuLayer(c *ui.Context, key string, moving bool, fly func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration)) {
-	if a.dmOff {
-		a.clearDanmakuCanvases()
-		return
+// dmHidden reports whether m's bullet comments are off: its own 弹 once
+// toggled there, else the one 弹 all modes shared before (#771).
+func (a *app) dmHidden(m appMode) bool {
+	if off, ok := a.dmOffBy[m.String()]; ok {
+		return off
 	}
-	a.paintDanmakuLayer(c, key, moving, fly)
+	return a.dmOff
 }
 
-// paintDanmakuLayer paints over the video the bullet comments fly gives for the
+// setDanmakuHidden sets m's 弹 alone. Turning it off drops the cached
+// canvases, which a pane still showing its own re-bakes once.
+func (a *app) setDanmakuHidden(m appMode, off bool) {
+	if off && !a.dmHidden(m) {
+		a.clearDanmakuCanvases()
+	}
+	if a.dmOffBy == nil {
+		a.dmOffBy = map[string]bool{}
+	}
+	a.dmOffBy[m.String()] = off
+}
+
+func (a *app) toggleDanmaku(m appMode) { a.setDanmakuHidden(m, !a.dmHidden(m)) }
+
+// shortMode is the mode whose videos the short-video surface holds:
+// TikTok's while it shows, else Douyin's (swapVideoState).
+func (a *app) shortMode() appMode { return onOff(a.mode == modeTikTok, modeTikTok, modeDouyin) }
+
+// danmakuLayer paints over the video the bullet comments fly gives for the
 // layer's size and, while they move, where the pointer is over it, the one it
 // holds still on a dark pill. They move in repaint-only frames at the
 // display's native refresh rate: each comment is pre-composited into its own
@@ -1975,7 +2009,7 @@ func (a *app) danmakuLayer(c *ui.Context, key string, moving bool, fly func(w, h
 // frame's own time and they move evenly, not by how late their layer painted.
 // During a pending seek, fly skips layout because the player clock can still
 // report the old position and fill the lanes that the seek just reset.
-func (a *app) paintDanmakuLayer(c *ui.Context, key string, moving bool, fly func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration)) {
+func (a *app) danmakuLayer(c *ui.Context, key string, moving bool, fly func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration)) {
 	st := a.danmakuStyle()
 	var tint ui.Color
 	if st.Opacity < 0.999 {

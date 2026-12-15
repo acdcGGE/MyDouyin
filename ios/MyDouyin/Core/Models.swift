@@ -298,9 +298,50 @@ struct MediaCard: Hashable, Sendable {
         return String(format: "%02d:%02d", m, s)
     }
 
-    var opensDirectlyInPlayer: Bool {
-        source == .douyin || source == .tiktok || source == .live
+    /// Where a tap on the card goes. Anything playable plays at once; the detail page is reached
+    /// from its long-press menu, and episodes and seasons are picked inside the player.
+    var destination: CardDestination {
+        let kind = extra["kind"]?.stringValue
+        if kind == "user" || id.hasPrefix("user:") { return .creator }
+        // A Bilibili post has no stream; only the detail page shows it.
+        if kind == "dynamic" || id.hasPrefix("dyn:") { return .post }
+        if extra["reservationOnly"]?.boolValue == true { return .upcoming }
+        return .player(player)
     }
+
+    var player: PlayerKind {
+        switch source {
+        case .douyin, .tiktok: return .shortFeed
+        case .hongguo: return .dramaBinge
+        case .fanqie: return .reader
+        case .ximalaya: return .audio
+        case .bili, .youtube, .renren, .tvbox, .dongpian, .live: return .longPlayer
+        }
+    }
+
+    /// The creator a user card stands for.
+    var creatorId: String {
+        authorId.isEmpty && id.hasPrefix("user:") ? String(id.dropFirst(5)) : authorId
+    }
+
+    /// The episode to open at when nobody picked one: the card's own (history keeps it); nil for a
+    /// series the core's detail must name the resume episode of; 0 for a single video.
+    var startEpisodeIndex: Int? {
+        if episode > 0 { return episode - 1 }
+        return totalEpisodes > 1 ? nil : 0
+    }
+}
+
+enum CardDestination: Equatable {
+    case player(PlayerKind)
+    case creator
+    case post
+    /// A drama announced but not out: nothing to play yet.
+    case upcoming
+}
+
+enum PlayerKind: Equatable {
+    case shortFeed, dramaBinge, longPlayer, reader, audio
 }
 
 struct MediaShelf: Hashable, Sendable {
@@ -350,6 +391,11 @@ struct SeasonItem: Hashable, Sendable {
     let mood: ArtworkMood
     let monogram: String
     let episodes: [EpisodeItem]
+    /// Upstream series id when backed by the live Go core; empty for bundled sample data.
+    var seriesId: String = ""
+    var coverURL: URL? = nil
+    var isUpcoming: Bool = false
+    var statusText: String = ""
 }
 
 struct CastMember: Hashable, Sendable {
@@ -382,6 +428,37 @@ struct MediaDetailData: Hashable, Sendable {
     let followed: Bool
     let related: [MediaCard]
     let comments: [CommentItem]
+
+    /// The card that plays `season`: this detail's own when the season is the one it describes.
+    func card(for season: SeasonItem) -> MediaCard {
+        guard !season.seriesId.isEmpty, season.seriesId != card.id else { return card }
+        return MediaCard(
+            id: season.seriesId,
+            source: card.source,
+            title: season.title.isEmpty ? card.title : season.title,
+            subtitle: season.statusText,
+            author: card.author,
+            authorId: card.authorId,
+            aspect: card.aspect,
+            badge: season.label,
+            categoryTag: card.categoryTag,
+            score: season.score.isEmpty ? card.score : season.score,
+            durationSec: card.durationSec,
+            progressSec: 0,
+            episode: 1,
+            totalEpisodes: max(season.episodeCount, 1),
+            isLive: false,
+            isVertical: card.isVertical,
+            viewerCountText: "",
+            likeCountText: "",
+            commentCountText: "",
+            publishedText: "",
+            artworkMood: season.mood,
+            artworkMonogram: season.monogram,
+            coverURL: season.coverURL ?? card.coverURL,
+            rawSourceID: card.rawSourceID
+        )
+    }
 }
 
 struct CreatorProfile: Hashable, Sendable {
@@ -398,6 +475,7 @@ struct CreatorProfile: Hashable, Sendable {
     let liveRoomCard: MediaCard?
     let artworkMood: ArtworkMood
     let works: [MediaCard]
+    var followingText: String = ""
 }
 
 struct CommentReplyItem: Hashable, Sendable {
@@ -405,6 +483,41 @@ struct CommentReplyItem: Hashable, Sendable {
     let author: String
     let text: String
     let timeText: String
+    var avatarURL: URL? = nil
+    var avatarMood: ArtworkMood = .slateCobalt
+    var replyTo: String = ""
+    var location: String = ""
+    var likeCount: Int = 0
+    var liked: Bool = false
+    var imageURLs: [URL] = []
+    var segments: [CommentSegment] = []
+}
+
+/// A run of a comment's text as the site marks it up; a comment without any keeps `segments` empty
+/// and is drawn from its plain `text`.
+struct CommentSegment: Hashable, Sendable {
+    enum Kind: String, Sendable {
+        case text, emote, mention, url, search
+    }
+
+    let kind: Kind
+    let text: String
+    /// An emote's picture or a link's address.
+    var url: URL? = nil
+}
+
+/// A tab of the comment emote panel. In a `isText` tab (kaomoji) the emotes have no picture.
+struct EmotePackageItem: Hashable, Sendable {
+    let id: String
+    let title: String
+    var iconURL: URL? = nil
+    var isText: Bool = false
+    let emotes: [EmoteItem]
+}
+
+struct EmoteItem: Hashable, Sendable {
+    let text: String
+    var url: URL? = nil
 }
 
 struct CommentItem: Hashable, Sendable {
@@ -421,6 +534,12 @@ struct CommentItem: Hashable, Sendable {
     var avatarURL: URL? = nil
     var imageURLs: [URL] = []
     var replyCount: Int = 0
+    var level: Int = 0
+    var isVIP: Bool = false
+    var isAuthor: Bool = false
+    var replyTo: String = ""
+    var score: String = ""
+    var segments: [CommentSegment] = []
 }
 
 struct ReadChapterData: Hashable, Sendable {
@@ -518,6 +637,7 @@ struct PagedCommentResult: Hashable, Sendable {
     let nextCursor: String
     let hasMore: Bool
     var canPost: Bool = false
+    var totalCount: Int = 0
 }
 
 struct LiveChannelItem: Hashable, Sendable {
@@ -587,8 +707,50 @@ struct PlayActionState: Hashable, Sendable {
     var collected: Bool
     var canFollow: Bool
     var followed: Bool
+    var coined: Bool = false
     var likeCount: Int
+    var coinCount: Int = 0
+    var favoriteCount: Int = 0
+    var shareCount: Int = 0
     var commentCount: Int
+}
+
+/// What POST /api/v1/play/interact does to a card; the raw value is the core's `action`.
+enum PlayAction: String, Codable, Sendable, CaseIterable {
+    case like, collect, follow, coin, triple, dislike
+
+    /// The `on` sent to the core: toggles flip the current state, one-shot actions are always on.
+    func on(from state: PlayActionState) -> Bool {
+        switch self {
+        case .like: !state.liked
+        case .collect: !state.collected
+        case .follow: !state.followed
+        case .coin, .triple, .dislike: true
+        }
+    }
+
+    /// Whether the core's actions for a card from `source` offer this. B 站 coins and 三连 go
+    /// where its likes go: a video, not a season.
+    func isOffered(by state: PlayActionState, source: ModeID) -> Bool {
+        switch self {
+        case .like: state.canLike
+        case .collect: state.canCollect
+        case .follow: state.canFollow
+        case .coin, .triple: source == .bili && state.canLike
+        case .dislike: source == .douyin
+        }
+    }
+
+    func toast(on: Bool) -> String {
+        switch self {
+        case .like: on ? "已点赞" : "已取消点赞"
+        case .collect: on ? "已加入收藏" : "已移出收藏"
+        case .follow: on ? "已关注" : "已取消关注"
+        case .coin: "已投 1 枚硬币"
+        case .triple: "已一键三连"
+        case .dislike: "将减少此类推荐"
+        }
+    }
 }
 
 struct PlaySessionData: Hashable, Sendable {
@@ -649,6 +811,27 @@ enum AppAppearanceMode: String, CaseIterable, Sendable {
         case .dark: return .dark
         }
     }
+
+    /// Concrete Light/Dark style for modal sheets presented over always-dark player/detail
+    /// stages so `.system` follows the device appearance instead of inheriting `.dark`.
+    @MainActor
+    var resolvedInterfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .light: return .light
+        case .dark: return .dark
+        case .system:
+            if let windowScene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                if let winStyle = windowScene.keyWindow?.overrideUserInterfaceStyle, winStyle != .unspecified {
+                    return winStyle
+                }
+                let sceneStyle = windowScene.traitCollection.userInterfaceStyle
+                if sceneStyle != .unspecified {
+                    return sceneStyle
+                }
+            }
+            return UITraitCollection.current.userInterfaceStyle == .dark ? .dark : .light
+        }
+    }
 }
 
 enum VideoScaleOption: String, CaseIterable, Sendable {
@@ -694,6 +877,7 @@ struct AppSettings: Hashable, Sendable {
     var preferredQuality: String = "智能"
     var biliAudioTier: String = "无损（跳过杜比）"
     var skipLiveInShortFeed: Bool = false
+    var hideDouyinPicks: Bool = false
     var tiktokRegion: String = "US"
     var overseasProxyURL: String = "http://127.0.0.1:7890"
     var tvboxUseProxy: Bool = false
@@ -702,7 +886,6 @@ struct AppSettings: Hashable, Sendable {
 
     var readerPaperTheme: ReaderPaperTheme = .warmPaper
     var readerFontSize: CGFloat = 18
-    var readerPagedMode: Bool = false
     var readerAutoScrollWPM: Int = 0
 }
 
@@ -721,9 +904,71 @@ enum MediaFormat {
     }
 
     static func compactCount(_ value: Int) -> String {
-        if value >= 10000 {
-            return String(format: "%.1f万", Double(value) / 10000.0)
+        if value >= 100_000_000 {
+            let v = Double(value) / 100_000_000.0
+            return String(format: "%.1f亿", v).replacingOccurrences(of: ".0亿", with: "亿")
+        }
+        if value >= 10_000 {
+            let v = Double(value) / 10_000.0
+            return String(format: "%.1f万", v).replacingOccurrences(of: ".0万", with: "万")
         }
         return "\(value)"
+    }
+
+    /// Formats a Go core timestamp ("2026-12-09 12:41") into Bilibili's compact comment date ("12月9日" or "2025年12月9日").
+    static func shortCommentDate(_ raw: String, now: Date = Date()) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 10 else { return trimmed }
+        let parts = trimmed.prefix(10).split(separator: "-")
+        guard parts.count == 3,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              let day = Int(parts[2]) else {
+            return trimmed
+        }
+        let currentYear = Calendar.current.component(.year, from: now)
+        if year == currentYear {
+            return "\(month)月\(day)日"
+        }
+        return "\(year)年\(month)月\(day)日"
+    }
+
+    /// Formats a Go core timestamp ("2026-12-13 10:52") into Douyin's compact comment time
+    /// ("今天 10:52", "昨天 10:52", "12-09", or "2025-12-09"); passes through already-relative text.
+    static func douyinCommentTime(_ raw: String, now: Date = Date()) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 10 else { return trimmed }
+        let datePart = String(trimmed.prefix(10))
+        let parts = datePart.split(separator: "-")
+        guard parts.count == 3,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              let day = Int(parts[2]) else {
+            return trimmed
+        }
+        let timeSuffix: String
+        if trimmed.count >= 16 {
+            timeSuffix = String(trimmed.dropFirst(11).prefix(5))
+        } else {
+            timeSuffix = ""
+        }
+        let cal = Calendar.current
+        var comps = DateComponents()
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        if let date = cal.date(from: comps) {
+            if cal.isDate(date, inSameDayAs: now) {
+                return timeSuffix.isEmpty ? "今天" : "今天 \(timeSuffix)"
+            }
+            if let yesterday = cal.date(byAdding: .day, value: -1, to: now), cal.isDate(date, inSameDayAs: yesterday) {
+                return timeSuffix.isEmpty ? "昨天" : "昨天 \(timeSuffix)"
+            }
+        }
+        let currentYear = cal.component(.year, from: now)
+        if year == currentYear {
+            return String(format: "%02d-%02d", month, day)
+        }
+        return String(format: "%04d-%02d-%02d", year, month, day)
     }
 }

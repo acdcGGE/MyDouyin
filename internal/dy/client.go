@@ -47,6 +47,7 @@ type Client struct {
 	savedCookies []byte       // last JSON written to cookies.json, to skip unchanged writes
 	web          Web          // the app's Douyin page, which writes go through (write.go)
 	imSeq        atomic.Int32 // the IM requests' sequence
+	imRefreshFor string       // session whose next manual send needs fresh identity, under writeGate
 	refresh      atomic.Int32 // the feed's page, which two lists of it share
 	// replyPageUntil holds a UnixNano deadline while Replies routes through
 	// pageGet, and reads Douyin holds back for verification go to the page:
@@ -153,10 +154,19 @@ type Video struct {
 
 	Mentions []Mention // the @某人 in Desc that Douyin names, each with their sec_uid
 
+	CoCreators []CoCreator // the 共创 Douyin names beside the author, in its order; nil for most videos
+
 	Chapters []Chapter     // the 章节 Douyin marks on the progress bar, by time; nil for most videos
 	Thumbs   *media.Frames // the frames shown over the progress bar where the pointer is, if Douyin gave them (big_thumbs)
 
 	Loudness media.LoudnessMeta // the integrated loudness and peak the service measured, if it gave them
+}
+
+// CoCreator is a 共创 of a video: someone besides its author that Douyin
+// names as making it, with their part in it (出镜, 后期…).
+type CoCreator struct {
+	User
+	Role string
 }
 
 // Chapter is one 章节 of a video, as chapter_list gives it: where it starts
@@ -1307,6 +1317,35 @@ type aweme struct {
 		Desc      string `json:"desc"`
 		Timestamp int64  `json:"timestamp"` // ms from the start
 	} `json:"chapter_list"` // null on a video without chapters (2026-12-07)
+
+	Cooperation struct { // read 2026-12-15 from the feed: the author is not among them
+		CoCreators []struct {
+			UID          string `json:"uid"`
+			SecUID       string `json:"sec_uid"`
+			Nickname     string
+			Avatar       addr   `json:"avatar_thumb"`
+			Role         string `json:"role_title"`
+			FollowStatus int    `json:"follow_status"`
+		} `json:"co_creators"`
+	} `json:"cooperation_info"`
+}
+
+// coCreators are a's 共创 with an account to open, each once, the author
+// left out should Douyin name them too.
+func (a aweme) coCreators() []CoCreator {
+	var out []CoCreator
+	seen := map[string]bool{a.Author.SecUID: true}
+	for _, x := range a.Cooperation.CoCreators {
+		if x.SecUID == "" || seen[x.SecUID] {
+			continue
+		}
+		seen[x.SecUID] = true
+		out = append(out, CoCreator{
+			User: User{ID: x.SecUID, UID: x.UID, Name: x.Nickname, Avatar: x.Avatar.first(), FollowStatus: x.FollowStatus},
+			Role: strings.TrimSpace(x.Role),
+		})
+	}
+	return out
 }
 
 // chapters is a's chapter_list in order of time, the untitled left out.
@@ -1407,7 +1446,7 @@ func videos(list []aweme) []Video {
 			Cover: a.Video.Cover.first(), Poster: firstNonEmpty(a.Video.Origin.first(), a.Video.Cover.first()), WideCover: a.Video.Wide.first(),
 			Avatar: a.Author.Avatar.first(), Created: time.Unix(a.Created, 0),
 			Liked: a.Digged == 1, Saved: a.Saved == 1, Recommended: a.Recommended == 2, Pinned: a.Top == 1, CommentSearch: a.commentSearchPrompt(),
-			Mentions: a.mentions(), Chapters: a.chapters(), Thumbs: media.BigThumbFrames(a.Video.Thumbs)}
+			Mentions: a.mentions(), Chapters: a.chapters(), Thumbs: media.BigThumbFrames(a.Video.Thumbs), CoCreators: a.coCreators()}
 		if album := a.album(); album != nil {
 			first := album.Photos[0]
 			v.Album, v.W, v.H = album, first.W, first.H
@@ -2408,9 +2447,11 @@ func (c *Client) Followers(secUID string) Pager[User] {
 
 // CommentPic is a picture or sticker carried by a comment.
 type CommentPic struct {
-	Thumb   string // medium or thumbnail URL for the comment list
-	Origin  string // full-resolution (or animated) URL for viewing
-	Sticker bool
+	Thumb                 string // medium or thumbnail URL for the comment list
+	Origin                string // full-resolution (or animated) URL for viewing
+	Sticker               bool
+	StickerID, StickerURI string
+	StickerType           int
 }
 
 // Full returns Origin if present, otherwise Thumb.
@@ -2458,10 +2499,7 @@ type comment struct {
 		Thumb  addr `json:"thumb_url"`
 		Origin addr `json:"origin_url"`
 	} `json:"image_list"`
-	Sticker *struct {
-		Static  addr `json:"static_url"` // a GIF, animated or not
-		Animate addr `json:"animate_url"`
-	}
+	Sticker *DMSticker
 }
 
 func (x comment) comment() Comment {
@@ -2476,10 +2514,11 @@ func (x comment) comment() Comment {
 		}
 	}
 	if x.Sticker != nil {
-		thumb := firstNonEmpty(x.Sticker.Static.first(), x.Sticker.Animate.first())
-		origin := firstNonEmpty(x.Sticker.Animate.first(), thumb)
+		s := x.Sticker
+		static, animated := firstNonEmpty(s.Static.URLs...), firstNonEmpty(s.Animated.URLs...)
+		thumb, origin := firstNonEmpty(static, animated), firstNonEmpty(animated, static)
 		if thumb != "" {
-			cm.Pics = append(cm.Pics, CommentPic{Thumb: thumb, Origin: origin, Sticker: true})
+			cm.Pics = append(cm.Pics, CommentPic{Thumb: thumb, Origin: origin, Sticker: true, StickerID: s.stickerID(), StickerURI: s.Static.URI, StickerType: s.StickerType})
 		}
 	}
 	return cm
@@ -2718,12 +2757,23 @@ func (c *Client) Danmaku(videoID string, length, from, to time.Duration) ([]Danm
 // replied or followed. Text is what they wrote, or what they liked.
 type Notice struct {
 	ID      string
+	Kind    NoticeKind
 	User    User
+	Others  []User // a like's other likers, as Douyin folds them into one notice
 	Action  string // as Douyin words it: 赞了你的作品, 关注了你…
 	Text    string
 	VideoID string
 	Time    time.Time
 }
+
+// NoticeKind is what a notification is about, by Douyin's notice type.
+type NoticeKind uint8
+
+const (
+	NoticeComment NoticeKind = iota + 1 // a comment on a work or a reply to a comment (type 31)
+	NoticeLike                          // a like of a work or a comment (type 41)
+	NoticeFollow                        // a new follower (type 33)
+)
 
 type noticeUser struct {
 	SecUID   string `json:"sec_uid"`
@@ -2791,21 +2841,27 @@ func (c *Client) notices(markRead bool) Pager[Notice] {
 			n := Notice{ID: id, VideoID: x.VideoID, Time: time.Unix(x.Time, 0)}
 			switch x.Type {
 			case 41:
-				if len(x.Digg.From) > 0 {
-					n.User = x.Digg.From[0].user()
+				n.Kind = NoticeLike
+				for i, u := range x.Digg.From {
+					if i == 0 {
+						n.User = u.user()
+					} else {
+						n.Others = append(n.Others, u.user())
+					}
 				}
 				n.Action, n.Text = "赞了你的作品", x.Digg.Aweme.Desc
 				if x.Digg.Type == 3 {
 					n.Action, n.Text = "赞了你的评论", x.Digg.Comment.Text
 				}
 			case 31:
+				n.Kind = NoticeComment
 				n.User, n.Text = x.Comment.Comment.User.user(), x.Comment.Comment.Text
 				n.Action = "评论了你的作品"
 				if x.Comment.Type == 2 {
 					n.Action = "回复了你的评论"
 				}
 			case 33:
-				n.User, n.Action = x.Follow.From.user(), "关注了你"
+				n.Kind, n.User, n.Action = NoticeFollow, x.Follow.From.user(), "关注了你"
 			default: // others (mentions, system notices) wait until a client shows them
 				continue
 			}

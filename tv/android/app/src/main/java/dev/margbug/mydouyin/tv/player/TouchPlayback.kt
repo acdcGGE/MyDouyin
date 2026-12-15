@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
@@ -73,6 +74,7 @@ import androidx.media3.ui.PlayerView
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.Chapter
+import dev.margbug.mydouyin.tv.core.TapToPause
 import dev.margbug.mydouyin.tv.core.VideoScaleMode
 import dev.margbug.mydouyin.tv.ui.PillButton
 import dev.margbug.mydouyin.tv.ui.TouchScreenOrientation
@@ -517,23 +519,29 @@ internal fun stageSeekTarget(startMs: Long, durationMs: Long, width: Int, dx: Fl
 private data class SeekPreview(val startMs: Long, val targetMs: Long, val durationMs: Long)
 
 @Composable
-internal fun BoxScope.TouchStageGestures(
+internal fun TouchStageGestures(
     pb: PlaybackController,
     shortFeed: Boolean,
     live: Boolean,
-    onTap: () -> Unit,
+    /** With [onTap], which tap pauses; the other one runs [onTap]. */
+    tapToPause: TapToPause,
+    onTap: (() -> Unit)? = null,
     onStep: (Int) -> Unit,
     onSeek: (Long) -> Unit = pb::seekTo,
+    acceptsDown: (PointerType) -> Boolean = { true },
+    content: @Composable () -> Unit = {},
 ) {
     val sessionId = pb.session?.sessionId
     val tap by rememberUpdatedState(onTap)
+    val accepts by rememberUpdatedState(acceptsDown)
     val step by rememberUpdatedState(onStep)
     val seek by rememberUpdatedState(onSeek)
     var preview by remember(sessionId) { mutableStateOf<SeekPreview?>(null) }
-    val gestures = Modifier.matchParentSize().pointerInput(pb, sessionId, live, pb.switching) {
+    val gestures = Modifier.fillMaxSize().pointerInput(pb, sessionId, live, pb.switching) {
         awaitEachGesture {
             // The tap detector takes down. Claim movement only once, on the first axis past slop.
             val down = awaitFirstDown(requireUnconsumed = false)
+            if (!accepts(down.type)) return@awaitEachGesture
             val first = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
                 ?: return@awaitEachGesture
             val delta = first.position - down.position
@@ -563,11 +571,13 @@ internal fun BoxScope.TouchStageGestures(
                 preview = null
             }
         }
-    }.pointerInput(pb, sessionId) {
+    }
+    val taps = if (onTap == null) Modifier else Modifier.pointerInput(pb, sessionId, tapToPause) {
         var boosted = false
+        val singlePauses = tapToPause == TapToPause.SINGLE
         detectTapGestures(
-            onTap = { tap() },
-            onDoubleTap = if (shortFeed) null else ({ pb.togglePlayPause() }),
+            onTap = { if (singlePauses) pb.togglePlayPause() else tap?.invoke() },
+            onDoubleTap = { if (singlePauses) tap?.invoke() else pb.togglePlayPause() },
             onLongPress = if (shortFeed && sessionId != null) {
                 {
                     boosted = true
@@ -586,7 +596,8 @@ internal fun BoxScope.TouchStageGestures(
             },
         )
     }
-    Box(gestures, contentAlignment = Alignment.Center) {
+    Box(gestures.then(taps), contentAlignment = Alignment.Center) {
+        content()
         preview?.let {
             val seconds = ((it.targetMs - it.startMs) / 1000.0).roundToLong()
             val offset = if (seconds > 0) "+$seconds" else seconds.toString()

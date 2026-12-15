@@ -46,7 +46,8 @@ type rawDynamicItem struct {
 		} `json:"module_author"`
 		Dynamic struct {
 			Desc *struct {
-				Text string `json:"text"`
+				Text          string            `json:"text"`
+				RichTextNodes []rawRichTextNode `json:"rich_text_nodes"`
 			} `json:"desc"` // null for picture posts in the feed
 			Topic *struct {
 				Name string `json:"name"`
@@ -64,13 +65,14 @@ type rawDynamicItem struct {
 				Opus *struct {
 					Title   string `json:"title"`
 					Summary *struct {
-						Text string `json:"text"`
+						Text          string            `json:"text"`
+						RichTextNodes []rawRichTextNode `json:"rich_text_nodes"`
 					} `json:"summary"`
 					Pics []struct {
 						URL string `json:"url"`
 					} `json:"pics"`
 				} `json:"opus"`
-				// Most picture posts in the feed come as draw, not opus.
+				// Legacy draw cards can omit both the title and the description.
 				Draw *struct {
 					ID    flexInt64 `json:"id"`
 					RID   flexInt64 `json:"rid"`
@@ -89,6 +91,16 @@ type rawDynamicItem struct {
 		} `json:"module_dynamic"`
 	} `json:"modules"`
 	Orig *rawDynamicItem `json:"orig"`
+}
+
+type rawRichTextNode struct {
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+	OrigText string `json:"orig_text"`
+	JumpURL  string `json:"jump_url"`
+	Emoji    *struct {
+		IconURL string `json:"icon_url"`
+	} `json:"emoji"`
 }
 
 func flattenDynamicTitle(s string) string {
@@ -317,16 +329,32 @@ func (it *rawDynamicItem) card(includeText bool) (Video, bool) {
 	v.Title = cmp.Or(flattenDynamicTitle(summary), fallbackTitle)
 	v.Desc = body
 	v.Link = "https://t.bilibili.com/" + idStr
+	var textSegs []CommentSegment
+	var richNodes []rawRichTextNode
+	if major != nil && major.Opus != nil && major.Opus.Summary != nil && len(major.Opus.Summary.RichTextNodes) > 0 {
+		richNodes = major.Opus.Summary.RichTextNodes
+	} else if it.Modules.Dynamic.Desc != nil {
+		richNodes = it.Modules.Dynamic.Desc.RichTextNodes
+	}
+	for _, nd := range richNodes {
+		switch {
+		case nd.Emoji != nil && strings.TrimSpace(nd.Emoji.IconURL) != "":
+			textSegs = append(textSegs, CommentSegment{Kind: SegmentEmote, Text: nd.Text, URL: NormalizeImageURL(nd.Emoji.IconURL)})
+		case nd.Text != "":
+			textSegs = append(textSegs, CommentSegment{Kind: SegmentText, Text: nd.Text})
+		}
+	}
 	v.Dynamic = &DynamicPost{
-		ID:       idStr,
-		Kind:     kind,
-		Title:    opusTitle,
-		Text:     body,
-		Topic:    topic,
-		Pictures: pics,
+		ID:           idStr,
+		Kind:         kind,
+		Title:        opusTitle,
+		Text:         body,
+		Topic:        topic,
+		Pictures:     pics,
+		TextSegments: textSegs,
 	}
 	it.setCommentTarget(v.Dynamic)
-	if kind == "article" || (major != nil && major.Opus != nil) {
+	if kind == "article" || kind == "draw" || (major != nil && major.Opus != nil) {
 		v.Dynamic.BodyRef.OpusID = idStr
 		if major != nil && major.Article != nil {
 			if id := cmp.Or(major.Article.CVID, major.Article.ID, it.Basic.RID); id > 0 {
@@ -369,6 +397,10 @@ func (c *Client) dynamicPage(ctx context.Context, q DynamicQuery) (DynamicPage, 
 		"type":            "all",
 		"timezone_offset": "-480",
 	}
+	if q.All {
+		// Without itemOpusStyle, Bilibili sends some titled posts as images only.
+		params["features"] = "itemOpusStyle"
+	}
 	if !q.All && q.MID > 0 {
 		params["type"] = "video"
 	}
@@ -382,7 +414,10 @@ func (c *Client) dynamicPage(ctx context.Context, q DynamicQuery) (DynamicPage, 
 	if q.Space {
 		path, ref = "/x/polymer/web-dynamic/v1/feed/space", "https://space.bilibili.com/"+params["host_mid"]+"/dynamic"
 	}
-	data, _, err := c.getAPI(ctx, path, params, false, ref)
+	data, code, err := c.getAPI(ctx, path, params, false, ref)
+	if code == riskCodeBlocked {
+		data, _, err = c.getAPI(ctx, path, params, true, ref)
+	}
 	if err != nil {
 		return DynamicPage{}, err
 	}
