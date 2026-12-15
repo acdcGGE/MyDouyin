@@ -283,6 +283,10 @@ type acfunPlayer struct {
 	// the bullet composer has focus.
 	hud   hgStageHUD
 	dmBox ui.Handle
+	// controlsH is the measured height of the bottom HUD (stats/composer row,
+	// progress, intro and the transport row). The end card stays above it and
+	// centres in the remaining picture instead of covering the video info.
+	controlsH float32
 
 	// 剧场 playback goes through the bangumi play-info API.
 	bangumiID   string

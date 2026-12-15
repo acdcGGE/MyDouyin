@@ -3443,6 +3443,12 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 						}
 					})
 				})
+				// The HUD is drawn over the stage; remember how much of the
+				// picture its bottom bar takes so the end card's centring
+				// can subtract it.
+				if h := controls.Bounds().H; h > 0 && (stageBounds.H <= 0 || h < stageBounds.H) {
+					dp.controlsH = h
+				}
 				a.acfunStagePopovers(c, d, stageBounds, qualityRect, speedRect)
 				// Collapsed, the rail's button floats over the video's edge
 				// rather than taking a column of its own.
@@ -3475,8 +3481,16 @@ func (a *app) acfunEndScreen(c *ui.Context, d *acfunApp, dp *acfunPlayer, stage 
 	if len(d.related.items) == 0 && !d.related.loading && !d.related.loaded && d.related.err == "" {
 		a.acfunLoadRelated(d, dp.video.ID)
 	}
+	// The bottom HUD (stats/composer row, progress, intro and transport row)
+	// is drawn above the end card. Keep the header and the grid clear of it
+	// and centre them in the remaining picture, so a short window does not
+	// push the thumbnails down over the date/play/danmaku/comment line.
+	controlsH := dp.controlsH
+	if controlsH < 0 {
+		controlsH = 0
+	}
 	over := ui.Column(c.Key("acfun-end")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-		Background(ui.RGBA(0, 0, 0, 0.86)).Padding(16, 34, 16, 34).Gap(12)
+		Background(ui.RGBA(0, 0, 0, 0.86)).Padding(16, 34, 16+controlsH, 34).Gap(12)
 	items := d.related.items
 	if len(items) > 6 {
 		items = items[:6]
@@ -3487,17 +3501,18 @@ func (a *app) acfunEndScreen(c *ui.Context, d *acfunApp, dp *acfunPlayer, stage 
 	}
 	const gap = 14
 	cellW := (w - 2*gap) / 3
-	// The grid must also fit the picture's height: two rows of a 16:9 cover
-	// plus the two title lines under it, inside the card's padding and the
-	// header row.
-	if stage.H > 0 {
-		byHeight := ((stage.H-32-34-12-gap)/2 - 36) * 16 / 9
+	// The grid must also fit the picture's height left above the HUD: two rows
+	// of a 16:9 cover plus the two title lines under it, inside the card's
+	// padding and the header row.
+	availH := stage.H - controlsH
+	if stage.H > 0 && availH > 0 {
+		byHeight := ((availH-32-34-12-gap)/2 - 36) * 16 / 9
 		if byHeight < cellW {
 			cellW = byHeight
 		}
 	}
-	if cellW < 100 {
-		cellW = 100
+	if cellW < 84 {
+		cellW = 84
 	}
 	// The header and the grid are one block, centred in the picture: the action
 	// row spans exactly the grid's width instead of the whole stage.
