@@ -56,6 +56,7 @@ type fakeAcfunService struct {
 	allPage     int
 	allSub      string
 	allChannel  string
+	allSort     acfun.VideoSort
 	theaterKind string
 }
 
@@ -87,12 +88,21 @@ func (f *fakeAcfunService) Rank(_ context.Context, channel, sub string, period a
 	}}, nil
 }
 
-func (f *fakeAcfunService) ChannelVideos(_ context.Context, channelID, subChannelID string, page int) (acfun.Page, error) {
+func (f *fakeAcfunService) ChannelVideos(_ context.Context, channelID, subChannelID string, page int, sort acfun.VideoSort) (acfun.Page, error) {
 	f.mu.Lock()
-	f.allPage, f.allSub, f.allChannel = page, subChannelID, channelID
+	f.allPage, f.allSub, f.allChannel, f.allSort = page, subChannelID, channelID, sort
 	f.mu.Unlock()
+	title := "分区全部视频"
+	switch sort {
+	case acfun.VideoSortViews:
+		title = "最多播放视频"
+	case acfun.VideoSortComments:
+		title = "最多评论视频"
+	case acfun.VideoSortDanmaku:
+		title = "最多弹幕视频"
+	}
 	return acfun.Page{Items: []acfun.Video{
-		{ID: "6001", Title: "分区全部视频", Author: "阿婆主丁"},
+		{ID: "6001", Title: title, Author: "阿婆主丁"},
 	}, HasMore: page == 1, PageNum: page}, nil
 }
 
@@ -767,27 +777,49 @@ func TestAcfunModeViewFlow(t *testing.T) {
 	t.Cleanup(func() { a.acfunClose(d) })
 
 	if !drainDrama(a, tt, func() bool { return d.feed.loaded }) {
-		t.Fatalf("rank did not load: %q", d.feed.err)
-	}
-	if !tt.HasText("测试视频一") || !tt.HasText("日榜") {
-		t.Fatalf("rank view missing content: %q", tt.Texts())
-	}
-
-	if err := tt.Click("全部"); err != nil {
-		t.Fatalf("pick all tab: %v", err)
-	}
-	if !drainDrama(a, tt, func() bool { return d.feed.loaded && d.feed.page == 1 }) {
-		t.Fatal("site-wide all content did not load")
+		t.Fatalf("all feed did not load: %q", d.feed.err)
 	}
 	tt.Frame()
-	if !tt.HasText("全站综合全部内容") || !tt.HasText("分区全部视频") {
-		t.Fatalf("site-wide all tab missing content: %q", tt.Texts())
+	// 全部 leads the tabs and opens by default; only it has order controls.
+	if !tt.HasText("分区全部视频") || !tt.HasText("全站综合全部内容") || tt.HasText("排序") || !tt.HasText("最多播放") {
+		t.Fatalf("all view missing content: %q", tt.Texts())
 	}
 	svc.mu.Lock()
-	sitePage, siteChannel := svc.allPage, svc.allChannel
+	sitePage, siteChannel, siteSort := svc.allPage, svc.allChannel, svc.allSort
 	svc.mu.Unlock()
-	if sitePage != 1 || siteChannel != "0" {
-		t.Fatalf("site-wide all did not reach service: page=%d channel=%q", sitePage, siteChannel)
+	if sitePage != 1 || siteChannel != "0" || siteSort != acfun.VideoSortNewest {
+		t.Fatalf("all feed initial call: page=%d channel=%q sort=%q", sitePage, siteChannel, siteSort)
+	}
+
+	// Every order reloads 全部 from page 1 with its sortField.
+	for _, c := range []struct {
+		label string
+		sort  acfun.VideoSort
+		title string
+	}{
+		{"最多播放", acfun.VideoSortViews, "最多播放视频"},
+		{"最多评论", acfun.VideoSortComments, "最多评论视频"},
+		{"最多弹幕", acfun.VideoSortDanmaku, "最多弹幕视频"},
+		{"最新", acfun.VideoSortNewest, "分区全部视频"},
+	} {
+		if err := tt.Click(c.label); err != nil {
+			t.Fatalf("pick sort %s: %v", c.label, err)
+		}
+		if !drainDrama(a, tt, func() bool {
+			svc.mu.Lock()
+			got := svc.allSort
+			svc.mu.Unlock()
+			return d.feed.loaded && d.feed.page == 1 && got == c.sort
+		}) {
+			svc.mu.Lock()
+			got := svc.allSort
+			svc.mu.Unlock()
+			t.Fatalf("sort %s did not reach service: got=%q feed=%+v", c.label, got, d.feed)
+		}
+		tt.Frame()
+		if !tt.HasText(c.title) {
+			t.Fatalf("sort %s result missing: %q", c.label, tt.Texts())
+		}
 	}
 	if !tt.HasText("下一页") {
 		t.Fatalf("next page control missing: %q", tt.Texts())
@@ -809,18 +841,40 @@ func TestAcfunModeViewFlow(t *testing.T) {
 		t.Fatal("previous page did not load")
 	}
 
-	a.acfunSetTab(d, 1)
+	// The rank tabs follow 全部 and carry no sort control.
+	if err := tt.Click("日榜"); err != nil {
+		t.Fatalf("switch to 日榜: %v", err)
+	}
+	if !drainDrama(a, tt, func() bool { return d.feed.loaded && d.feed.page == 1 }) {
+		t.Fatal("day rank did not load")
+	}
+	tt.Frame()
+	svc.mu.Lock()
+	period := svc.period
+	svc.mu.Unlock()
+	if period != acfun.RankDay {
+		t.Fatalf("day tab did not reach service: %s", period)
+	}
+	if !tt.HasText("今日热门") || tt.HasText("最新") || tt.HasText("最多播放") {
+		t.Fatalf("day rank subtitle/sort wrong: %q", tt.Texts())
+	}
+
+	if err := tt.Click("周榜"); err != nil {
+		t.Fatalf("switch to 周榜: %v", err)
+	}
 	if !drainDrama(a, tt, func() bool { return d.feed.loaded && d.feed.page == 1 }) {
 		t.Fatal("week rank did not load")
 	}
 	svc.mu.Lock()
-	period := svc.period
+	period = svc.period
 	svc.mu.Unlock()
 	if period != acfun.RankWeek {
-		t.Fatalf("tab did not reach service: %s", period)
+		t.Fatalf("week tab did not reach service: %s", period)
 	}
 
-	a.acfunSetTab(d, 2)
+	if err := tt.Click("三日榜"); err != nil {
+		t.Fatalf("switch to 三日榜: %v", err)
+	}
 	if !drainDrama(a, tt, func() bool { return d.feed.loaded && d.feed.page == 1 }) {
 		t.Fatal("three-day rank did not load")
 	}
@@ -864,8 +918,17 @@ func TestAcfunModeViewFlow(t *testing.T) {
 		t.Fatal("all content did not load")
 	}
 	tt.Frame()
-	if !tt.HasText("分区全部内容 · 科技") || !tt.HasText("分区全部视频") {
+	if !tt.HasText("分区全部内容 · 科技") || !tt.HasText("分区全部视频") || tt.HasText("排序") {
 		t.Fatalf("all tab missing content: %q", tt.Texts())
+	}
+	// The sort chips sit inline right after the section summary, with no label.
+	subRect, okSub := tt.Find("分区全部内容 · 科技")
+	sortChip, okSort := tt.Find("最新")
+	if !okSub || !okSort {
+		t.Fatalf("period row labels missing: sub=%v sort=%v", okSub, okSort)
+	}
+	if sortChip.X < subRect.X+subRect.W || (sortChip.Y+sortChip.H/2)-(subRect.Y+subRect.H/2) < -2 || (sortChip.Y+sortChip.H/2)-(subRect.Y+subRect.H/2) > 2 {
+		t.Fatalf("sort chips not inline after summary: sub=%+v chip=%+v", subRect, sortChip)
 	}
 	svc.mu.Lock()
 	allPage, allSub := svc.allPage, svc.allSub
@@ -874,6 +937,12 @@ func TestAcfunModeViewFlow(t *testing.T) {
 		t.Fatalf("all tab did not reach service: page=%d sub=%q", allPage, allSub)
 	}
 
+	if err := tt.Click("日榜"); err != nil {
+		t.Fatalf("switch to day rank: %v", err)
+	}
+	if !drainDrama(a, tt, func() bool { return d.feed.loaded && d.feed.page == 1 }) {
+		t.Fatal("day rank did not reload")
+	}
 	if err := tt.Click("三日榜"); err != nil {
 		t.Fatalf("back to three-day rank: %v", err)
 	}

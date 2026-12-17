@@ -38,7 +38,7 @@ type Client struct {
 // Service is the catalog surface the app uses, so tests can stand in for it.
 type Service interface {
 	Rank(ctx context.Context, channelID, subChannelID string, period RankPeriod) (Page, error)
-	ChannelVideos(ctx context.Context, channelID, subChannelID string, page int) (Page, error)
+	ChannelVideos(ctx context.Context, channelID, subChannelID string, page int, sort VideoSort) (Page, error)
 	Channels(ctx context.Context) ([]Channel, error)
 	Search(ctx context.Context, keyword string, page int) (Page, error)
 	SearchArticles(ctx context.Context, keyword string, page int) ([]Article, bool, error)
@@ -426,6 +426,27 @@ type Page struct {
 	Items   []Video
 	HasMore bool
 	PageNum int
+}
+
+// VideoSort is the order of a partition's upload feed (the 全部 tab), matching
+// the sortField values AcFun's match endpoint accepts.
+type VideoSort string
+
+const (
+	VideoSortNewest   VideoSort = "createTime"
+	VideoSortViews    VideoSort = "viewCount"
+	VideoSortComments VideoSort = "commentCount"
+	VideoSortDanmaku  VideoSort = "danmakuCount"
+)
+
+// normalizeVideoSort maps anything unknown to newest uploads first.
+func normalizeVideoSort(sort VideoSort) VideoSort {
+	switch sort {
+	case VideoSortViews, VideoSortComments, VideoSortDanmaku:
+		return sort
+	default:
+		return VideoSortNewest
+	}
 }
 
 // UserDynamic is one entry of a UP's 动态 feed: a video, an article or a
@@ -895,9 +916,11 @@ func (c *Client) Rank(ctx context.Context, channelID, subChannelID string, perio
 	return Page{Items: items}, nil
 }
 
-// ChannelVideos lists a partition's uploads, newest first; page starts at 1.
-// It backs the 全部 tab, which shows everything rather than a rank window.
-func (c *Client) ChannelVideos(ctx context.Context, channelID, subChannelID string, page int) (Page, error) {
+// ChannelVideos lists a partition's uploads ordered by sort (newest first by
+// default); page starts at 1. It backs the 全部 tab, which shows everything
+// rather than a rank window.
+func (c *Client) ChannelVideos(ctx context.Context, channelID, subChannelID string, page int, sort VideoSort) (Page, error) {
+	sort = normalizeVideoSort(sort)
 	channelID = strings.TrimSpace(channelID)
 	if !videoIDRe.MatchString(channelID) {
 		channelID = "0"
@@ -910,7 +933,7 @@ func (c *Client) ChannelVideos(ctx context.Context, channelID, subChannelID stri
 		page = 1
 	}
 	if channelID == "0" {
-		return c.allVideos(ctx, page)
+		return c.allVideos(ctx, page, sort)
 	}
 	// Sub-sections are channels of their own: the feed filters by passing the
 	// sub-section id as channelId (a separate subChannelId is ignored).
@@ -918,7 +941,7 @@ func (c *Client) ChannelVideos(ctx context.Context, channelID, subChannelID stri
 	if subChannelID != "0" {
 		feedChannel = subChannelID
 	}
-	feed, more, err := c.channelFeed(ctx, feedChannel, page)
+	feed, more, err := c.channelFeed(ctx, feedChannel, page, sort)
 	if err != nil {
 		return Page{}, err
 	}
@@ -929,17 +952,21 @@ func (c *Client) ChannelVideos(ctx context.Context, channelID, subChannelID stri
 	return Page{Items: items, HasMore: more, PageNum: page}, nil
 }
 
-// channelVideo is one upload from a partition feed, with its publish time so
-// the all-site feed can merge partitions by recency.
+// channelVideo is one upload from a partition feed, with its publish time and
+// engagement counts so the all-site feed can merge partitions and order them.
 type channelVideo struct {
 	Video
-	created int64
+	created  int64
+	views    int64
+	comments int64
+	danmaku  int64
 }
 
-// channelFeed lists a partition's uploads, newest first; page starts at 1.
-func (c *Client) channelFeed(ctx context.Context, channelID string, page int) ([]channelVideo, bool, error) {
+// channelFeed lists a partition's uploads ordered by sort; page starts at 1.
+func (c *Client) channelFeed(ctx context.Context, channelID string, page int, sort VideoSort) ([]channelVideo, bool, error) {
+	sort = normalizeVideoSort(sort)
 	form := url.Values{
-		"sortField": {"createTime"},
+		"sortField": {string(sort)},
 		"channelId": {channelID},
 		"page":      {strconv.Itoa(page)},
 	}
@@ -958,6 +985,8 @@ func (c *Client) channelFeed(ctx context.Context, channelID string, page int) ([
 			CreateTime     int64      `json:"createTimeMillis"`
 			ViewCount      int64      `json:"viewCount"`
 			ViewCountShow  string     `json:"viewCountShow"`
+			CommentCount   int64      `json:"commentCount"`
+			DanmakuCount   int64      `json:"danmakuCount"`
 			User           struct {
 				ID   flexString `json:"id"`
 				Name string     `json:"name"`
@@ -995,15 +1024,48 @@ func (c *Client) channelFeed(ctx context.Context, channelID string, page int) ([
 				Duration: time.Duration(it.DurationMillis) * time.Millisecond,
 				Views:    views,
 			},
-			created: it.CreateTime,
+			created:  it.CreateTime,
+			views:    it.ViewCount,
+			comments: it.CommentCount,
+			danmaku:  it.DanmakuCount,
 		})
 	}
 	return items, env.Total > 0 && page*30 < env.Total, nil
 }
 
-// allVideos builds the site-wide 全部 feed. Page N is the newest N pages of
-// every partition merged by publish time, so pages stay globally ordered.
-func (c *Client) allVideos(ctx context.Context, page int) (Page, error) {
+// sortChannelVideos orders a merged feed by sort, falling back to newest
+// uploads and then the video id so pages are deterministic.
+func sortChannelVideos(all []channelVideo, order VideoSort) {
+	metric := func(v channelVideo) int64 {
+		switch order {
+		case VideoSortViews:
+			return v.views
+		case VideoSortComments:
+			return v.comments
+		case VideoSortDanmaku:
+			return v.danmaku
+		default:
+			return 0
+		}
+	}
+	sort.SliceStable(all, func(i, j int) bool {
+		if order != VideoSortNewest {
+			if mi, mj := metric(all[i]), metric(all[j]); mi != mj {
+				return mi > mj
+			}
+		}
+		if all[i].created != all[j].created {
+			return all[i].created > all[j].created
+		}
+		return all[i].ID < all[j].ID
+	})
+}
+
+// allVideos builds the site-wide 全部 feed. Page N is the first N pages of
+// every partition merged by sort (newest by default), so pages stay globally
+// ordered.
+func (c *Client) allVideos(ctx context.Context, page int, sort VideoSort) (Page, error) {
+	sort = normalizeVideoSort(sort)
 	chans, err := c.Channels(ctx)
 	if err != nil {
 		return Page{}, err
@@ -1035,7 +1097,7 @@ func (c *Client) allVideos(ctx context.Context, page int) (Page, error) {
 			go func(id string, p int) {
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				feed, _, err := c.channelFeed(ctx, id, p)
+				feed, _, err := c.channelFeed(ctx, id, p, sort)
 				if err != nil {
 					failures <- struct{}{}
 					results <- nil
@@ -1059,7 +1121,7 @@ func (c *Client) allVideos(ctx context.Context, page int) (Page, error) {
 	if len(failures) == jobs {
 		return Page{}, errors.New("acfun: all videos failed")
 	}
-	sort.SliceStable(all, func(i, j int) bool { return all[i].created > all[j].created })
+	sortChannelVideos(all, sort)
 	start := (page - 1) * 30
 	if start > len(all) {
 		start = len(all)

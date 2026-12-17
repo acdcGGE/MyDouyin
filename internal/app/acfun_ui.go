@@ -39,9 +39,10 @@ func (a *app) acfunView(c *ui.Context, d *acfunApp) {
 	_, winH := c.Size()
 	ui.Box(c.Key("acfun-root")).Fill().Children(func() {
 		a.mainVideo.background(c, pal.bg)
+		allTab := acfunTabPeriod(d) == acfun.RankAll
 		a.modeDock(c, "acfun-dock", winH, []modeDockItem{
-			{key: "home", icon: iconCompass, label: "首页", active: !d.searching && !d.historyOpen && !d.feedOpen && d.section == 0 && d.tab == len(acfunTabs)-1},
-			{key: "hot", icon: iconDrama, label: "热门", active: !d.searching && !d.historyOpen && !d.feedOpen && d.section == 0 && d.tab != len(acfunTabs)-1},
+			{key: "home", icon: iconCompass, label: "首页", active: !d.searching && !d.historyOpen && !d.feedOpen && d.section == 0 && allTab},
+			{key: "hot", icon: iconDrama, label: "热门", active: !d.searching && !d.historyOpen && !d.feedOpen && d.section == 0 && !allTab},
 			{key: "feed", icon: iconFriends, label: "动态", active: !d.searching && d.feedOpen},
 			{key: "live", icon: iconLive, label: "直播", active: !d.searching && !d.historyOpen && !d.feedOpen && d.section == 1},
 			{key: "theater", icon: iconGrid, label: "剧场", active: !d.searching && !d.historyOpen && !d.feedOpen && d.section == 3},
@@ -52,7 +53,7 @@ func (a *app) acfunView(c *ui.Context, d *acfunApp) {
 			switch key {
 			case "home":
 				a.acfunSetSection(d, 0)
-				a.acfunSetTab(d, len(acfunTabs)-1)
+				a.acfunSetTab(d, acfunTabIndex(acfun.RankAll))
 			case "hot":
 				a.acfunOpenHot(d)
 			case "feed":
@@ -206,6 +207,7 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 				a.acfunArticleFeedView(c, d)
 				return
 			}
+			allTab := acfunTabPeriod(d) == acfun.RankAll
 			ui.Row(c.Key("acfun-period-row")).Height(46).Padding(0, 24, 10, 24).AlignItems(ui.Center).Gap(8).Children(func() {
 				for i, tab := range acfunTabs {
 					on := d.tab == i
@@ -226,14 +228,21 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 					}
 				}
 				var sub string
-				if d.tab == len(acfunTabs)-1 {
+				if allTab {
 					if name := acfunChannelName(d); name == "全站综合" {
 						sub = "全站综合全部内容"
 					} else {
 						sub = "分区全部内容 · " + name
 					}
 				} else {
-					sub = []string{"今日热门", "本周热门", "近三日热门"}[d.tab]
+					switch acfunTabPeriod(d) {
+					case acfun.RankDay:
+						sub = "今日热门"
+					case acfun.RankWeek:
+						sub = "本周热门"
+					default:
+						sub = "近三日热门"
+					}
 					if name := acfunChannelName(d); name != "全站综合" {
 						sub += " · " + name
 					}
@@ -242,8 +251,11 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 					sub += " · " + name
 				}
 				ui.Text(c, tl(sub)).FontSize(12).TextColor(pal.faint).SingleLine()
+				if allTab {
+					a.acfunFeedSortBar(c, d)
+				}
 				ui.Box(c).Grow(1)
-				if d.tab == len(acfunTabs)-1 {
+				if allTab {
 					page := max(1, d.feed.page)
 					if page > 1 {
 						if ui.Button(c.Key("acfun-top-prev"), tl("上一页")).Clicked() && !d.feed.loading {
@@ -307,12 +319,37 @@ func (a *app) acfunListView(c *ui.Context, d *acfunApp) {
 			more = func() { a.acfunLoadSearch(d, l.page+1) }
 			first = func() { a.acfunLoadSearch(d, 1) }
 		} else {
-			if d.tab == len(acfunTabs)-1 {
+			if acfunTabPeriod(d) == acfun.RankAll {
 				pageNav = func(page int) { a.acfunLoadFeed(d, page) }
 			}
 		}
 		a.acfunGrid(c, d, l, more, first, pageNav)
 	})
+}
+
+// acfunFeedSortBar appends the 全部 tab's order control to the period row,
+// right after the section summary; the rank tabs list a fixed period and have
+// no sort selector.
+func (a *app) acfunFeedSortBar(c *ui.Context, d *acfunApp) {
+	cur := acfunFeedSort(d)
+	for _, opt := range acfunFeedSorts {
+		on := cur == opt.sort
+		b := ui.ButtonBase(c.Key("acfun-sort:" + string(opt.sort))).Height(26).PaddingX(10).Radius(13).
+			FocusRing(false).Label(tl(opt.label))
+		switch {
+		case on:
+			b.Background(pal.accent.Alpha(0.12)).Border(1, pal.accent.Alpha(0.5))
+		case b.Hovered():
+			b.Background(pal.hover)
+		}
+		b.Children(func() {
+			ui.Text(c, tl(opt.label)).FontSize(12).FontWeight(onOff(on, 600, 500)).
+				TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
+		})
+		if b.Clicked() && !on {
+			a.acfunSetSort(d, opt.sort)
+		}
+	}
 }
 
 // acfunArticleFeedView is the 文章 channel: its newest entries, cursored.

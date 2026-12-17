@@ -35,14 +35,16 @@ type acfunApp struct {
 	focusSearch bool
 	section     int
 	tab         int
-	channel     string
-	subChannel  string
-	channels    []acfun.Channel
-	chLoad      bool
-	chLoading   bool
-	feed        acfunList
-	search      acfunList
-	monkey      acfunList
+	// feedSort orders the 全部 feed; the rank tabs ignore it.
+	feedSort   acfun.VideoSort
+	channel    string
+	subChannel string
+	channels   []acfun.Channel
+	chLoad     bool
+	chLoading  bool
+	feed       acfunList
+	search     acfunList
+	monkey     acfunList
 	// monkeyTab is 0 for 每日推荐 and 1 for 香蕉榜.
 	monkeyTab int
 	// banana holds the 香蕉榜 of each kind: [0] 视频, [1] 文章.
@@ -690,10 +692,52 @@ var acfunTabs = []struct {
 	label  string
 	period acfun.RankPeriod
 }{
+	{"全部", acfun.RankAll},
 	{"日榜", acfun.RankDay},
 	{"周榜", acfun.RankWeek},
 	{"三日榜", acfun.RankThreeDays},
-	{"全部", acfun.RankAll},
+}
+
+// acfunTabIndex is the tab that selects period.
+func acfunTabIndex(period acfun.RankPeriod) int {
+	for i, tab := range acfunTabs {
+		if tab.period == period {
+			return i
+		}
+	}
+	return 0
+}
+
+// acfunTabPeriod is the selected tab's period.
+func acfunTabPeriod(d *acfunApp) acfun.RankPeriod {
+	if d == nil || d.tab < 0 || d.tab >= len(acfunTabs) {
+		return acfun.RankAll
+	}
+	return acfunTabs[d.tab].period
+}
+
+// acfunFeedSorts are the orders of the 全部 feed; AcFun's match endpoint
+// accepts each one as its sortField, so the rank tabs have no sort control.
+var acfunFeedSorts = []struct {
+	sort  acfun.VideoSort
+	label string
+}{
+	{acfun.VideoSortNewest, "最新"},
+	{acfun.VideoSortViews, "最多播放"},
+	{acfun.VideoSortComments, "最多评论"},
+	{acfun.VideoSortDanmaku, "最多弹幕"},
+}
+
+// acfunFeedSort is the 全部 feed's active order, newest when unset.
+func acfunFeedSort(d *acfunApp) acfun.VideoSort {
+	if d != nil {
+		for _, opt := range acfunFeedSorts {
+			if d.feedSort == opt.sort {
+				return opt.sort
+			}
+		}
+	}
+	return acfun.VideoSortNewest
 }
 
 // acfunChannels are the partitions AcFun's own ranking rail filters by.
@@ -779,7 +823,7 @@ func acfunSubChannelName(d *acfunApp) string {
 }
 
 func newAcfunApp(a *app) *acfunApp {
-	d := &acfunApp{svc: acfun.New()}
+	d := &acfunApp{svc: acfun.New(), feedSort: acfun.VideoSortNewest}
 	d.initImages(a)
 	d.activate()
 	return d
@@ -936,17 +980,18 @@ func (a *app) acfunLoadFeed(d *acfunApp, page int) {
 	if page <= 1 {
 		d.feed.err = ""
 	}
-	period := acfunTabs[d.tab].period
+	period := acfunTabPeriod(d)
 	channel := acfunChannelID(d)
 	sub := d.subChannel
 	gen := d.feed.gen
 	all := period == acfun.RankAll
+	sort := acfunFeedSort(d)
 	go func() {
 		ctx, cancel := d.sessionCtx(20 * time.Second)
 		var p acfun.Page
 		var err error
 		if all {
-			p, err = d.svc.ChannelVideos(ctx, channel, sub, page)
+			p, err = d.svc.ChannelVideos(ctx, channel, sub, page, sort)
 		} else {
 			p, err = d.svc.Rank(ctx, channel, sub, period)
 		}
@@ -974,6 +1019,33 @@ func (a *app) acfunSetTab(d *acfunApp, tab int) {
 	}
 	d.tab = tab
 	d.searching = false
+	d.feed.gen++
+	d.feed.items, d.feed.page, d.feed.hasMore = nil, 0, false
+	d.feed.loaded, d.feed.loading, d.feed.err = false, false, ""
+	a.acfunLoadFeed(d, 1)
+}
+
+// acfunSetSort changes the 全部 feed's order and reloads it from page 1; the
+// rank tabs ignore it.
+func (a *app) acfunSetSort(d *acfunApp, sort acfun.VideoSort) {
+	if d == nil {
+		return
+	}
+	valid := false
+	for _, opt := range acfunFeedSorts {
+		if opt.sort == sort {
+			valid = true
+			break
+		}
+	}
+	if !valid || acfunFeedSort(d) == sort {
+		return
+	}
+	d.feedSort = sort
+	if acfunTabPeriod(d) != acfun.RankAll {
+		return
+	}
+	a.acfunStopPlayer(d)
 	d.feed.gen++
 	d.feed.items, d.feed.page, d.feed.hasMore = nil, 0, false
 	d.feed.loaded, d.feed.loading, d.feed.err = false, false, ""
@@ -1867,7 +1939,7 @@ func (a *app) acfunOpenHot(d *acfunApp) {
 	a.acfunStopPlayer(d)
 	d.user, d.article, d.series = nil, nil, nil
 	d.searching, d.historyOpen, d.feedOpen = false, false, false
-	d.section, d.tab = 0, 0
+	d.section, d.tab = 0, acfunTabIndex(acfun.RankDay)
 	d.feed.gen++
 	d.feed.items, d.feed.page, d.feed.hasMore = nil, 0, false
 	d.feed.loaded, d.feed.loading, d.feed.err = false, false, ""

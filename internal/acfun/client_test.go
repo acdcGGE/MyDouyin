@@ -2,6 +2,7 @@ package acfun
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -63,6 +64,59 @@ func TestValidMediaURL(t *testing.T) {
 	for _, bad := range []string{"", "http://cdn.example.com/a.m3u8", "file:///etc/passwd", "https:///nohost", "javascript:alert(1)"} {
 		if _, valid := validMediaURL(bad); valid {
 			t.Errorf("validMediaURL(%q) accepted", bad)
+		}
+	}
+}
+
+func TestNormalizeVideoSort(t *testing.T) {
+	for in, want := range map[VideoSort]VideoSort{
+		"":                VideoSortNewest,
+		"bogus":           VideoSortNewest,
+		VideoSortNewest:   VideoSortNewest,
+		VideoSortViews:    VideoSortViews,
+		VideoSortComments: VideoSortComments,
+		VideoSortDanmaku:  VideoSortDanmaku,
+	} {
+		if got := normalizeVideoSort(in); got != want {
+			t.Errorf("normalizeVideoSort(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSortChannelVideos(t *testing.T) {
+	mk := func(id string, created, views, comments, danmaku int64) channelVideo {
+		return channelVideo{
+			Video:    Video{ID: id},
+			created:  created,
+			views:    views,
+			comments: comments,
+			danmaku:  danmaku,
+		}
+	}
+	base := []channelVideo{
+		mk("a", 30, 10, 5, 1),
+		mk("b", 10, 50, 1, 9),
+		mk("c", 20, 50, 9, 3),
+		mk("d", 20, 50, 2, 8),
+	}
+	cases := []struct {
+		sort VideoSort
+		want []string
+	}{
+		{VideoSortNewest, []string{"a", "c", "d", "b"}}, // created desc, id asc ties
+		{VideoSortViews, []string{"c", "d", "b", "a"}},  // views desc, then newest, then id
+		{VideoSortComments, []string{"c", "a", "d", "b"}},
+		{VideoSortDanmaku, []string{"b", "d", "c", "a"}},
+	}
+	for _, c := range cases {
+		items := append([]channelVideo(nil), base...)
+		sortChannelVideos(items, c.sort)
+		got := make([]string, len(items))
+		for i, it := range items {
+			got[i] = it.ID
+		}
+		if strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("sortChannelVideos(%q) = %v, want %v", c.sort, got, c.want)
 		}
 	}
 }
