@@ -108,6 +108,11 @@ type acfunApp struct {
 	webLoginStatus string
 	webLoginErr    string
 	webLoginSaving bool
+	// qr is the native QR sign-in panel (acfun_auth.go); qrGen invalidates
+	// its poll loop when the code is refreshed or the dialog closes.
+	qr       acfunQR
+	qrCancel context.CancelFunc
+	qrGen    int
 	// webPage is the in-app browser used by 举报 / 私信, which AcFun only serves
 	// as signed-in web pages; webTitle names it and webGen invalidates a stale
 	// one when another target is opened.
@@ -115,6 +120,19 @@ type acfunApp struct {
 	webTitle string
 	webPage  *mygo.WebView
 	webGen   int
+}
+
+// acfunQR is the state of MyAcFun's native QR sign-in panel, modelled on the
+// Douyin mode's login panel: the code image, the line under it, and what the
+// phone has done so far. It is only touched on the UI goroutine.
+type acfunQR struct {
+	active  bool // the dialog shows the QR panel (not the in-app web page)
+	image   *ui.Bitmap
+	status  string
+	scanned bool
+	expired bool
+	failed  bool // status is an error
+	loading bool
 }
 
 // acfunFail records a load failure in app.log and returns the text the list

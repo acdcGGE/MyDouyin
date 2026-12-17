@@ -207,7 +207,207 @@ func (a *app) acfunOpenLogin(d *acfunApp) {
 	d.loginOpen = true
 	d.webLoginStatus = "请在下方页面完成登录，成功后自动保存"
 	d.webLoginErr = ""
+	if _, ok := d.svc.(acfun.QRLoginService); ok {
+		a.acfunStartQR(d)
+		return
+	}
+	// Without the QR surface (a test stand-in, or an old client) fall back
+	// to the in-app login page.
 	a.acfunStartWebLogin(d)
+}
+
+// acfunOpenWebLogin switches the login dialog from the native QR panel to
+// AcFun's own login page, the way the Douyin mode's login panel offers its
+// web page (loginPanel): for an account that needs a password or captcha.
+func (a *app) acfunOpenWebLogin(d *acfunApp) {
+	if d == nil {
+		return
+	}
+	d.qrGen++
+	if d.qrCancel != nil {
+		d.qrCancel()
+		d.qrCancel = nil
+	}
+	d.qr = acfunQR{}
+	d.loginOpen = true
+	d.webLoginStatus = "请在下方页面完成登录，成功后自动保存"
+	d.webLoginErr = ""
+	if d.webLogin != nil {
+		d.webLogin.Page().Reload()
+		return
+	}
+	a.acfunStartWebLogin(d)
+}
+
+// acfunStartQR runs the native QR sign-in, modelled on the Douyin mode's
+// login panel (web.go loginPanel/pollLogin): it asks AcFun for a code, draws
+// it in the dialog, and waits in the background for the phone to scan and
+// confirm. Every reply only lands while qrGen and the dialog are still the
+// ones that started it.
+func (a *app) acfunStartQR(d *acfunApp) {
+	if d == nil {
+		return
+	}
+	qrSvc, ok := d.svc.(acfun.QRLoginService)
+	auth, aok := d.svc.(acfun.AuthService)
+	if !ok || !aok {
+		d.qr = acfunQR{active: true, failed: true, status: "当前版本不支持扫码登录，请使用网页登录"}
+		return
+	}
+	// Drop a leftover in-app login page (the user switched back from 网页登录).
+	if d.webLogin != nil {
+		d.webLogin.Destroy()
+		d.webLogin = nil
+	}
+	if d.webLoginCancel != nil {
+		d.webLoginCancel()
+		d.webLoginCancel = nil
+	}
+	d.webLoginGen++
+	d.webLoginStatus = ""
+	d.webLoginErr = ""
+	d.webLoginSaving = false
+
+	d.loginOpen = true
+	if d.qrCancel != nil {
+		d.qrCancel()
+		d.qrCancel = nil
+	}
+	d.qrGen++
+	gen := d.qrGen
+	d.qr = acfunQR{active: true, loading: true, status: "正在获取二维码…"}
+	ctx, cancel := context.WithCancel(context.Background())
+	d.qrCancel = cancel
+	authGen := d.authSeq.Add(1)
+	var previous map[string]string
+	if r, ok := d.svc.(interface{ Cookies() map[string]string }); ok {
+		previous = r.Cookies()
+	}
+	// failed shows msg in the panel and drops the code: a code whose wait
+	// broke, or whose session AcFun did not accept, must not look scannable.
+	failed := func(msg string) {
+		a.post(func() {
+			if a.ac != d || d.qrGen != gen || !d.loginOpen {
+				return
+			}
+			d.qr.loading = false
+			d.qr.image = nil
+			d.qr.scanned = false
+			d.qr.expired = false
+			d.qr.failed = true
+			d.qr.status = msg
+		})
+	}
+	expired := func() {
+		a.post(func() {
+			if a.ac != d || d.qrGen != gen || !d.loginOpen {
+				return
+			}
+			d.qr.loading = false
+			d.qr.expired = true
+			d.qr.status = "二维码已过期，请刷新"
+		})
+	}
+	go func() {
+		code, err := qrSvc.QRStart(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				failed("获取二维码失败：" + err.Error())
+			}
+			return
+		}
+		bmp, err := ui.DecodeBitmap(code.Image)
+		if err != nil {
+			failed("获取二维码失败：" + err.Error())
+			return
+		}
+		a.post(func() {
+			if a.ac != d || d.qrGen != gen || !d.loginOpen {
+				return
+			}
+			d.qr = acfunQR{active: true, image: bmp, status: "打开 AcFun App，扫一扫登录"}
+		})
+		sig, err := qrSvc.QRWait(ctx, code.Token, code.Signature)
+		if err != nil {
+			switch {
+			case errors.Is(err, acfun.ErrQRExpired):
+				expired()
+			case errors.Is(err, acfun.ErrQRCanceled):
+				failed("已在手机上取消登录，请刷新二维码")
+			default:
+				if ctx.Err() == nil {
+					failed("等待扫码失败：" + err.Error())
+				}
+			}
+			return
+		}
+		a.post(func() {
+			if a.ac != d || d.qrGen != gen || !d.loginOpen {
+				return
+			}
+			d.qr.scanned = true
+			d.qr.status = "已扫码，请在手机上确认登录"
+		})
+		cookies, err := qrSvc.QRAccept(ctx, code.Token, sig)
+		if err != nil {
+			switch {
+			case errors.Is(err, acfun.ErrQRExpired):
+				expired()
+			case errors.Is(err, acfun.ErrQRCanceled):
+				failed("已在手机上取消登录，请刷新二维码")
+			default:
+				if ctx.Err() == nil {
+					failed("等待确认失败：" + err.Error())
+				}
+			}
+			return
+		}
+		if ctx.Err() != nil {
+			if d.authSeq.Load() == authGen {
+				auth.SetCookies(previous)
+			}
+			return
+		}
+		auth.SetCookies(cookies)
+		sctx, scancel := context.WithTimeout(ctx, acfunRequestTimeout)
+		acc, perr := auth.Profile(sctx)
+		scancel()
+		if ctx.Err() != nil {
+			if d.authSeq.Load() == authGen {
+				auth.SetCookies(previous)
+			}
+			return
+		}
+		if perr != nil || strings.TrimSpace(acc.UserID) == "" {
+			// Like the web login: AcFun did not accept the session the
+			// confirmation handed out, so keep nothing unverified.
+			if d.authSeq.Load() == authGen {
+				auth.SetCookies(previous)
+			}
+			msg := "登录校验失败："
+			switch {
+			case perr == nil:
+				msg += "账号信息为空"
+			case errors.Is(perr, acfun.ErrNotSignedIn):
+				msg += "AcFun 未接受这次登录，请重新扫码"
+			default:
+				msg += perr.Error()
+			}
+			failed(msg)
+			return
+		}
+		a.post(func() {
+			if a.ac != d || d.qrGen != gen || !d.loginOpen {
+				// The dialog was closed while the profile was in flight: do
+				// not keep a session the UI never acknowledged.
+				if d.authSeq.Load() == authGen {
+					auth.SetCookies(previous)
+				}
+				return
+			}
+			a.acfunOnLogin(d, cookies, acc)
+		})
+	}()
 }
 
 // acfunRestartWebLogin reopens the login page and its poll loop: the dialog's
@@ -365,6 +565,12 @@ func (a *app) acfunCloseLogin(d *acfunApp) {
 	if d == nil {
 		return
 	}
+	d.qrGen++
+	if d.qrCancel != nil {
+		d.qrCancel()
+		d.qrCancel = nil
+	}
+	d.qr = acfunQR{}
 	d.webLoginGen++
 	if d.webLoginCancel != nil {
 		d.webLoginCancel()
@@ -523,6 +729,12 @@ func (a *app) acfunLoginDialog(c *ui.Context) {
 	open := d.loginOpen
 	ui.DialogBase(c.Key("acfun-login-dialog"), &open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.56))
+		if d.qr.active {
+			panel.Width(340).Height(430).Radius(16).Clip().Background(pal.popover).
+				Border(1, pal.popoverBd).Shadow(0, 20, 48, -12, pal.cardShadow).Label(tl("登录 AcFun"))
+			a.acfunQrLoginBody(c, d, &open)
+			return
+		}
 		w, h := c.Size()
 		panel.Width(min(880, w-48)).Height(min(640, h-48)).Radius(16).Clip().
 			Background(pal.popover).Border(1, pal.popoverBd).
@@ -574,6 +786,60 @@ func (a *app) acfunLoginDialog(c *ui.Context) {
 	if !open {
 		a.acfunCloseLogin(d)
 	}
+}
+
+// acfunQrLoginBody is the native QR sign-in panel, modelled on the Douyin
+// mode's loginPanel: the code, the line under it, and the way out.
+func (a *app) acfunQrLoginBody(c *ui.Context, d *acfunApp, open *bool) {
+	qr := &d.qr
+	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(pal.popover).
+		Padding(22, 24, 20, 24).Gap(14).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, tl("登录 AcFun")).FontSize(17).FontWeight(700).TextColor(pal.strong)
+		ui.Box(c).Size(220, 220).Radius(12).Background(white).Border(1, pal.hairline).Center().Children(func() {
+			switch {
+			case qr.image != nil:
+				ui.Image(c, qr.image).Size(196, 196).Fit(ui.Contain).
+					Opacity(onOff(qr.scanned || qr.expired, float32(0.25), 1))
+				if qr.expired {
+					ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+						Background(ui.RGBA(0, 0, 0, 0.6)).Center().Gap(8).Padding(12).Children(func() {
+						if ui.Button(c.Key("acfun-qr-overlay-refresh"), tl("刷新二维码")).Clicked() {
+							a.acfunStartQR(d)
+						}
+					})
+				}
+			case qr.failed:
+				ui.Column(c).Gap(8).AlignItems(ui.Center).Padding(12).Children(func() {
+					ui.Text(c, tl("二维码加载失败")).FontSize(12.5).TextColor(ui.Hex("#555a66"))
+					if ui.Button(c.Key("acfun-qr-retry"), tl("重试")).Clicked() {
+						a.acfunStartQR(d)
+					}
+				})
+			default:
+				ui.Spinner(c).TextColor(ui.Hex("#6b7280"))
+			}
+		})
+		status := qr.status
+		if status == "" {
+			status = "正在获取二维码…"
+		}
+		ui.Text(c, tl(status)).FontSize(13.5).TextColor(onOff(qr.failed, pal.accent, pal.text)).
+			TextAlign(ui.Center).MaxLines(2)
+		ui.Text(c, tl("打开 AcFun App，进入「我的」扫码登录")).FontSize(11.5).TextColor(pal.faint).TextAlign(ui.Center)
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if qr.image != nil && !qr.expired && !qr.scanned {
+				if ui.Button(c.Key("acfun-qr-refresh"), tl("刷新二维码")).Disabled(qr.loading).Clicked() {
+					a.acfunStartQR(d)
+				}
+			}
+			if ui.Button(c.Key("acfun-qr-weblogin"), tl("网页登录")).Clicked() {
+				a.acfunOpenWebLogin(d)
+			}
+			if ui.Button(c.Key("acfun-qr-later"), tl("以后再说")).Clicked() {
+				*open = false
+			}
+		})
+	})
 }
 
 // acfunWebPageDialog is the in-app page behind 举报 and 私信: AcFun only
