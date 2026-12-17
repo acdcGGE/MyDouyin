@@ -7,6 +7,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import dev.margbug.mydouyin.tv.core.InteractAction
@@ -19,6 +20,7 @@ import dev.margbug.mydouyin.tv.core.VideoScaleMode
 import dev.margbug.mydouyin.tv.ui.SleepTimerPreset
 import dev.margbug.mydouyin.tv.ui.SleepTimerState
 import dev.margbug.mydouyin.tv.ui.TouchScreenOrientation
+import dev.margbug.mydouyin.tv.ui.phone.phoneLongExitRotation
 import dev.margbug.mydouyin.tv.ui.TvPlayerClockMode
 import java.time.Instant
 import java.time.ZoneId
@@ -59,6 +61,17 @@ class TouchPlaybackTest {
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, orientation(false))
         assertEquals(original, orientation(null, aspect = null))
         assertEquals(original, orientation(null, aspect = 9f / 16f))
+    }
+
+    @Test
+    fun longPlayerExitRespectsLocksWhileAutoLeavesLandscape() {
+        fun afterExit(pref: TouchScreenOrientation) = touchPlayerOrientation(
+            412, 1.77f, phoneLongExitRotation(pref), ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            autoLandscape = false, orientationPref = pref,
+        )
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, afterExit(TouchScreenOrientation.LANDSCAPE))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, afterExit(TouchScreenOrientation.PORTRAIT))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, afterExit(TouchScreenOrientation.AUTO))
     }
 
     @Test
@@ -128,7 +141,12 @@ class TouchPlaybackTest {
     fun videoScaleModesMapToExpectedResizeModeAndCoverScale() {
         assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FIT, VideoScaleMode.FIT_CENTER.playerResizeMode())
         assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FIT, VideoScaleMode.FIT_TOP.playerResizeMode())
-        assertEquals(AspectRatioFrameLayout.RESIZE_MODE_ZOOM, VideoScaleMode.CROP_ZOOM.playerResizeMode())
+        // 铺满裁切 keeps the view inside the stage and crops in the decoder (#866).
+        assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FILL, VideoScaleMode.CROP_ZOOM.playerResizeMode())
+        assertEquals(C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING, VideoScaleMode.CROP_ZOOM.videoScalingMode())
+        assertEquals(C.VIDEO_SCALING_MODE_SCALE_TO_FIT, VideoScaleMode.FIT_CENTER.videoScalingMode())
+        assertEquals(C.VIDEO_SCALING_MODE_SCALE_TO_FIT, VideoScaleMode.FIT_TOP.videoScalingMode())
+        assertEquals(C.VIDEO_SCALING_MODE_SCALE_TO_FIT, VideoScaleMode.STRETCH_FILL.videoScalingMode())
         assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FILL, VideoScaleMode.STRETCH_FILL.playerResizeMode())
 
         assertEquals(ContentScale.Fit, VideoScaleMode.FIT_CENTER.coverContentScale())
@@ -160,7 +178,7 @@ class TouchPlaybackTest {
         assertFalse(pFitTop.fillsParent)
 
         val pCrop = resolveTouchStageLayout(VideoScaleMode.CROP_ZOOM, 412.dp, 915.dp, vertical, topSafeInset = 36.dp)
-        assertEquals(AspectRatioFrameLayout.RESIZE_MODE_ZOOM, pCrop.resizeMode)
+        assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FILL, pCrop.resizeMode)
         assertEquals(ContentScale.Crop, pCrop.coverScale)
         assertEquals(Alignment.Center, pCrop.alignment)
         assertEquals(0.dp, pCrop.topPadding)

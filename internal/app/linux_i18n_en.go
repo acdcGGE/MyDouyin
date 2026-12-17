@@ -46,6 +46,8 @@ func init() {
 	enText["Piper 离线"] = "Piper offline"
 	enText["Piper 本地离线音色，或 OpenAI 兼容在线 / 本地接口"] = "Piper local offline voices, or OpenAI-compatible online/local endpoints"
 	enText["Linux 默认使用 Piper 本地离线音色；也可切换为自建/第三方 OpenAI 兼容接口"] = "Linux defaults to Piper offline voices; switch to a self-hosted or third-party OpenAI-compatible API"
+	enText["番茄官方多角色 AI 朗读、Piper 本地离线音色或 OpenAI 兼容接口"] = "Fanqie official multi-voice AI reading, Piper local offline voices, or OpenAI-compatible endpoints"
+	enText["可选番茄官方多角色 AI 智能朗读；Linux 默认使用 Piper 本地离线音色，也可切换为自建/第三方 OpenAI 兼容接口"] = "Choose Fanqie official multi-voice AI reading; Linux defaults to Piper offline voices, or switch to a self-hosted/third-party OpenAI-compatible API"
 	enText["请先在设置中填写 Piper 模型名或 .onnx 路径"] = "Set the Piper model name or .onnx path in Settings first"
 	enText["Piper 在本机离线合成，章节正文不会离开这台设备"] = "Piper synthesizes locally: chapter text never leaves this device"
 	enText["Piper 模型"] = "Piper model"

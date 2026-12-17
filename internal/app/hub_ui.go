@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"douyin/internal/hg"
 	"douyin/internal/hub"
 	livepkg "douyin/internal/live"
+	"douyin/internal/media"
 	"douyin/internal/rr"
 	"douyin/internal/yt"
 
@@ -77,6 +79,8 @@ func modeHubSource(m appMode) hub.Source {
 		return hub.Ximalaya
 	case modeAcfun:
 		return hub.Acfun
+	case modeWeread:
+		return hub.Weread
 	}
 	return hub.Douyin
 }
@@ -100,6 +104,7 @@ var builtinHubSources = []hub.Source{
 	hub.Live,
 	hub.Ximalaya,
 	hub.Acfun,
+	hub.Weread,
 }
 
 func (a *app) allHubSources() []hub.Source {
@@ -621,6 +626,17 @@ func (a *app) hubImages(src hub.Source) *images {
 		if a.ac != nil {
 			return a.ac.img
 		}
+	case hub.Weread:
+		// The preinstalled weread plugin shares this source key with the
+		// built-in mode; the active surface owns the cache.
+		if a.plugins != nil {
+			if pa := a.plugins["weread"]; pa != nil && pa.img != nil {
+				return pa.img
+			}
+		}
+		if a.wr != nil {
+			return a.wr.img
+		}
 	default:
 		if a.plugins != nil {
 			if pa := a.plugins[string(src)]; pa != nil && pa.img != nil {
@@ -663,47 +679,88 @@ func (a *app) hubCover(src hub.Source, url string, edge int) *ui.Bitmap {
 // it stopped. A Douyin or TikTok video is read again by id first: the timeline
 // keeps no play address, and one would have expired.
 func (a *app) hubOpenItem(it hub.Item) {
-	if it.ID == "" {
+	if it.ID == "" && !(it.Source == hub.Douyin && it.Live) {
 		return
 	}
 	a.hubUI.open = false
 	switch it.Source {
 	case hub.TikTok:
-		a.switchMode(modeTikTok)
+		a.switchMainMode(modeTikTok)
 		if tt := a.ensureTikTokClient(); tt != nil {
 			a.hubOpenShort(it, tt.Video)
 		}
 	case hub.Hongguo:
-		a.switchMode(modeHongguo)
+		a.switchMainMode(modeHongguo)
 	case hub.Bili:
-		a.switchMode(modeBili)
+		a.switchMainMode(modeBili)
 	case hub.YouTube:
-		a.switchMode(modeYouTube)
+		a.switchMainMode(modeYouTube)
 	case hub.Renren:
-		a.switchMode(modeRenren)
+		a.switchMainMode(modeRenren)
 	case hub.TVBox:
-		a.switchMode(modeTVBox)
+		a.switchMainMode(modeTVBox)
 	case hub.Fanqie:
-		a.switchMode(modeFanqie)
+		a.switchMainMode(modeFanqie)
 	case hub.Live:
-		a.switchMode(modeLive)
+		a.switchMainMode(modeLive)
 	case hub.Ximalaya:
-		a.switchMode(modeXimalaya)
+		a.switchMainMode(modeXimalaya)
 	case hub.Acfun:
-		a.switchMode(modeAcfun)
+		a.switchMainMode(modeAcfun)
+	case hub.Weread:
+		a.switchMainMode(modeWeread)
 	default:
 		if m, ok := a.lookupPluginManifest(string(it.Source)); ok {
-			a.activePluginID = m.ID
-			a.switchMode(pluginMode(m.ID))
+			a.switchMainMode(pluginMode(m.ID))
 			break
 		}
-		a.switchMode(modeDouyin)
-		if it.Live || a.c == nil {
+		a.switchMainMode(modeDouyin)
+		if it.Live {
+			a.hubOpenDouyinLive(it)
+			return
+		}
+		if a.c == nil {
 			return
 		}
 		a.hubOpenShort(it, a.c.Video)
 	}
 	a.hubResume(it)
+}
+
+func (a *app) hubOpenDouyinLive(it hub.Item) {
+	rid := strings.TrimPrefix(strings.TrimSpace(it.ID), "live:")
+	if !liveRoomCode.MatchString(rid) {
+		a.toast = "缺少有效的直播间编号"
+		return
+	}
+	fetch := a.fetchLiveRoom
+	if fetch == nil && a.c != nil {
+		fetch = a.c.LiveRoom
+	}
+	if fetch == nil {
+		a.toast = "抖音尚未连接，请稍后重试"
+		return
+	}
+	from := a.cur()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		v, err := fetch(ctx, rid)
+		a.post(func() {
+			if a.mode != modeDouyin || a.cur() != from || a.hubUI.open {
+				return
+			}
+			switch {
+			case errors.Is(err, dy.ErrLiveEnded) || v.Live != nil && v.Live.Ended:
+				a.toast = "主播已下播"
+			case err != nil || len(liveCandidates(v, a.liveQuality, media.PreferH264)) == 0:
+				a.toast = "无法解析直播间，请稍后重试"
+			default:
+				s := &slot{v: normalizeLiveCardVideo(v), liveFreshAt: time.Now()}
+				a.open(&page{title: it.Title, done: true, list: []*slot{s}})
+			}
+		})
+	}()
 }
 
 func (a *app) hubOpenShort(it hub.Item, fetch func(string) (dy.Video, error)) {
@@ -717,7 +774,7 @@ func (a *app) hubOpenShort(it hub.Item, fetch func(string) (dy.Video, error)) {
 				p.idx = len(p.list)
 			}
 			v := dy.Video{ID: row.ID, Desc: row.Title, Author: row.Author, Cover: row.Cover, Duration: row.Duration}
-			p.list = append(p.list, &slot{v: v, resolve: fetch})
+			p.list = append(p.list, &slot{v: v, resolve: fetch, resume: row.ResumeAt()})
 		}
 		if p.idx >= 0 {
 			a.open(p)
@@ -798,41 +855,40 @@ func (a *app) hubOpenNative(src hub.Source, q string) {
 	a.hubUI.open = false
 	switch src {
 	case hub.TikTok:
-		a.switchMode(modeTikTok)
+		a.switchMainMode(modeTikTok)
 		a.query = q
 		a.search(q)
 	case hub.Hongguo:
-		a.switchMode(modeHongguo)
+		a.switchMainMode(modeHongguo)
 		a.hgSearch(q)
 	case hub.Bili:
-		a.switchMode(modeBili)
+		a.switchMainMode(modeBili)
 		a.biliSearch(q)
 	case hub.YouTube:
-		a.switchMode(modeYouTube)
+		a.switchMainMode(modeYouTube)
 		a.ytSearch(q)
 	case hub.Renren:
-		a.switchMode(modeRenren)
+		a.switchMainMode(modeRenren)
 		a.rrSearch(q)
 	case hub.TVBox:
-		a.switchMode(modeTVBox)
+		a.switchMainMode(modeTVBox)
 		a.tvSearch(q)
 	case hub.Fanqie:
-		a.switchMode(modeFanqie)
+		a.switchMainMode(modeFanqie)
 		a.fqSearch(q)
 	case hub.Live:
-		a.switchMode(modeLive)
+		a.switchMainMode(modeLive)
 		a.liveHubSearchNative(q)
 	case hub.Ximalaya:
-		a.switchMode(modeXimalaya)
+		a.switchMainMode(modeXimalaya)
 		a.xmSearch(q)
 	default:
 		if m, ok := a.lookupPluginManifest(string(src)); ok {
-			a.activePluginID = m.ID
-			a.switchMode(pluginMode(m.ID))
+			a.switchMainMode(pluginMode(m.ID))
 			a.pluginSearch(m.ID, q)
 			return
 		}
-		a.switchMode(modeDouyin)
+		a.switchMainMode(modeDouyin)
 		a.query = q
 		a.search(q)
 	}

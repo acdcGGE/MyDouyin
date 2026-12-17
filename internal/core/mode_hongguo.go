@@ -80,7 +80,7 @@ type hongguoMode struct {
 	closed        bool
 	cloudSyncedAt time.Time
 	cloudSyncDone chan struct{}
-	cloudFavs     map[string]bool
+	cloudFavs     map[string]hg.Series
 }
 
 func newHongguoMode(e *env) (adapter, error) {
@@ -103,7 +103,7 @@ func newHongguoMode(e *env) (adapter, error) {
 		seasons:       newAdaptCache[[]hg.Season](32),
 		lastUpload:    map[string]time.Time{},
 		pendingUpload: map[string]hgPendingProgress{},
-		cloudFavs:     map[string]bool{},
+		cloudFavs:     map[string]hg.Series{},
 	}, nil
 }
 
@@ -113,12 +113,46 @@ func (h *hongguoMode) isFavorited(seriesID string) bool {
 	if h.hist.IsFavorited(seriesID) {
 		return true
 	}
-	if !h.signedIn() {
+	h.mu.Lock()
+	_, cloud := h.cloudFavs[seriesID]
+	h.mu.Unlock()
+	if cloud && h.signedIn() {
+		return true
+	}
+	if e, ok := h.hist.Get(seriesID); !ok || e.EpisodeIndex == 0 {
 		return false
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.cloudFavs[seriesID]
+	return len(h.favoriteIDs(seriesID)) > 0
+}
+
+func (h *hongguoMode) cachedSeasons(id string) []hg.Season {
+	seasons, _ := h.seasons.get(id)
+	return seasons
+}
+
+// A collapsed card can represent several local and account favorites.
+func (h *hongguoMode) favoriteIDs(seriesID string) []string {
+	favorites := h.hist.Favorites()
+	if h.signedIn() {
+		h.mu.Lock()
+		for _, s := range h.cloudFavs {
+			favorites = append(favorites, hgTrackMetadata(hg.WatchEntry{}, s))
+		}
+		h.mu.Unlock()
+	}
+	if len(favorites) == 0 {
+		return nil
+	}
+	resumes := hg.FavoriteResumes(favorites, h.hist.Recent(), h.cachedSeasons)
+	var ids []string
+	for _, f := range favorites {
+		if f.SeriesID == seriesID || resumes[f.SeriesID].SeriesID == seriesID {
+			if !slices.Contains(ids, f.SeriesID) {
+				ids = append(ids, f.SeriesID)
+			}
+		}
+	}
+	return ids
 }
 
 // syncCloudHistory pulls the signed-in account's watch history at most once
@@ -174,9 +208,9 @@ func (h *hongguoMode) syncCloudFavorites(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	favSet := make(map[string]bool, len(cloud))
+	favSet := make(map[string]hg.Series, len(cloud))
 	for _, f := range cloud {
-		favSet[f.Series.ID] = true
+		favSet[f.Series.ID] = f.Series
 	}
 	h.mu.Lock()
 	h.cloudFavs = favSet
@@ -276,6 +310,7 @@ func (h *hongguoMode) rank(ctx context.Context, q FeedQuery) (FeedPage, error) {
 
 type hgMergedFav struct {
 	entry       hg.WatchEntry
+	shelfIndex  int
 	contentType int
 	inHG        bool
 	inFQ        bool
@@ -392,8 +427,8 @@ func (h *hongguoMode) track(ctx context.Context, filter url.Values) (FeedPage, e
 func (h *hongguoMode) trackFavorites(ctx context.Context, signedIn bool, sourceFilter string) ([]MediaCard, []FilterGroup, error) {
 	local := h.hist.Favorites()
 	records := make(map[string]hgMergedFav, len(local))
-	for _, e := range local {
-		records[e.SeriesID] = hgMergedFav{entry: e, inHG: true}
+	for i, e := range local {
+		records[e.SeriesID] = hgMergedFav{entry: e, inHG: true, shelfIndex: i}
 	}
 	var cloudErr error
 	if signedIn {
@@ -401,21 +436,22 @@ func (h *hongguoMode) trackFavorites(ctx context.Context, signedIn bool, sourceF
 		if err != nil {
 			cloudErr = err
 		} else {
-			favSet := make(map[string]bool, len(cloud))
+			favSet := make(map[string]hg.Series, len(cloud))
 			for _, f := range cloud {
 				if f.Series.ID == "" {
 					continue
 				}
-				favSet[f.Series.ID] = true
+				favSet[f.Series.ID] = f.Series
 			}
 			h.mu.Lock()
 			h.cloudFavs = favSet
 			h.mu.Unlock()
-			for _, f := range cloud {
+			for i, f := range cloud {
 				if f.Series.ID == "" {
 					continue
 				}
 				rec := records[f.Series.ID]
+				rec.shelfIndex = i - len(cloud) // Phone shelf precedes device-only favorites.
 				if !rec.inHG {
 					rec.entry, _ = h.hist.Get(f.Series.ID)
 				}
@@ -429,6 +465,28 @@ func (h *hongguoMode) trackFavorites(ctx context.Context, signedIn bool, sourceF
 			}
 		}
 	}
+	// Keep existing shelf progress for standalone favorites. Use the latest
+	// account history to find watched seasons beyond the shelf.
+	if signedIn && len(records) > 0 {
+		_ = h.syncCloudHistory(ctx, false)
+	}
+	favorites := make([]hg.WatchEntry, 0, len(records))
+	for _, rec := range records {
+		favorites = append(favorites, rec.entry)
+	}
+	for id, latest := range hg.FavoriteResumes(favorites, h.hist.Recent(), h.cachedSeasons) {
+		if id == latest.SeriesID {
+			continue
+		}
+		rec := records[id]
+		delete(records, id)
+		if existing, ok := records[latest.SeriesID]; ok {
+			rec.shelfIndex = min(existing.shelfIndex, rec.shelfIndex)
+			rec.contentType = cmp.Or(existing.contentType, rec.contentType)
+		}
+		rec.entry = latest
+		records[latest.SeriesID] = rec
+	}
 	fqFavs := h.loadFanqieVideoFavorites(ctx)
 	if cloudErr != nil && len(local) == 0 && len(fqFavs) == 0 {
 		return nil, nil, cloudErr
@@ -439,6 +497,7 @@ func (h *hongguoMode) trackFavorites(ctx context.Context, signedIn bool, sourceF
 		}
 		rec, exists := records[vf.SeriesID]
 		if !exists {
+			rec.shelfIndex = len(local)
 			rec.entry, _ = h.hist.Get(vf.SeriesID)
 		}
 		vfTime := vf.UpdatedAt
@@ -461,6 +520,9 @@ func (h *hongguoMode) trackFavorites(ctx context.Context, signedIn bool, sourceF
 
 	ordered := slices.Collect(maps.Values(records))
 	slices.SortFunc(ordered, func(a, b hgMergedFav) int {
+		if sourceFilter != "fanqie" && a.shelfIndex != b.shelfIndex {
+			return cmp.Compare(a.shelfIndex, b.shelfIndex)
+		}
 		return cmp.Or(b.entry.UpdatedAt.Compare(a.entry.UpdatedAt), strings.Compare(a.entry.SeriesID, b.entry.SeriesID))
 	})
 	hasFQ := slices.ContainsFunc(ordered, func(r hgMergedFav) bool { return r.inFQ })
@@ -532,6 +594,7 @@ func (h *hongguoMode) trackRecent(ctx context.Context, signedIn bool) ([]MediaCa
 
 func hgTrackMetadata(e hg.WatchEntry, s hg.Series) hg.WatchEntry {
 	e.SeriesID = s.ID
+	e.AlbumID = cmp.Or(e.AlbumID, s.AlbumID)
 	e.Title = cmp.Or(e.Title, s.Title)
 	e.CoverURL = cmp.Or(e.CoverURL, s.CoverURL)
 	e.EpisodeCount = cmp.Or(e.EpisodeCount, s.EpisodeCount)
@@ -872,13 +935,14 @@ func (h *hongguoMode) Detail(ctx context.Context, q DetailQuery) (Detail, error)
 	if !s.PublishAt.IsZero() {
 		d.Year = strconv.Itoa(s.PublishAt.Year())
 	}
-	if e, ok := h.hist.Get(s.ID); ok {
-		if i := slices.IndexFunc(eps, func(ep hg.Episode) bool { return ep.ID == e.EpisodeID }); i >= 0 {
-			d.ResumeEpisodeIndex = i
-		} else if e.EpisodeIndex > 0 && e.EpisodeIndex <= len(eps) {
-			d.ResumeEpisodeIndex = e.EpisodeIndex - 1
-		}
-		d.ResumePositionSec = int(e.Position.Seconds())
+	idx := slices.IndexFunc(eps, func(ep hg.Episode) bool { return ep.ID == hist.EpisodeID })
+	if idx < 0 {
+		idx = hist.EpisodeIndex - 1
+	}
+	if idx >= 0 && idx < len(eps) {
+		d.ResumeEpisodeIndex = idx
+		d.ResumePositionSec = int(hist.ResumePosition(eps[idx]).Seconds())
+		d.Card.Episode, d.Card.ProgressSec = idx+1, d.ResumePositionSec
 	}
 	var seasons []hg.Season
 	d.Related, seasons = h.relatedWorks(ctx, s)
@@ -1155,14 +1219,8 @@ func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayReques
 		seen[def] = true
 		out.Qualities = append(out.Qualities, Quality{ID: def, Label: def, Active: def == adaptFirst(chosen.Definition, chosen.Quality)})
 	}
-	if e, ok := h.hist.Get(s.ID); ok {
-		epNum := max(ep.Index, idx+1)
-		if pos, ok := e.Positions[ep.ID]; ok {
-			out.ResumePositionSec = int(pos.Seconds())
-		} else if e.EpisodeID == ep.ID || (e.EpisodeID == "" && e.EpisodeIndex == epNum) {
-			out.ResumePositionSec = int(e.Position.Seconds())
-		}
-	}
+	ep.Duration = adaptFirstDur(pb.Duration, ep.Duration)
+	out.ResumePositionSec = int(hist.ResumePosition(ep).Seconds())
 	if idx+1 < len(eps) {
 		next := h.card(s)
 		next.Episode, next.Subtitle = idx+2, out.Episodes[idx+1].Title
@@ -1415,20 +1473,32 @@ func (h *hongguoMode) Interact(ctx context.Context, in Interaction) (PlayActions
 	if err != nil {
 		return PlayActions{}, err
 	}
-	if h.hist.IsFavorited(s.ID) != in.On {
-		if _, err := h.hist.ToggleFavorite(s); err != nil {
-			return PlayActions{}, err
+	ids := []string{s.ID}
+	if !in.On {
+		if originals := h.favoriteIDs(s.ID); len(originals) > 0 {
+			ids = originals
 		}
 	}
-	if h.signedIn() {
-		_, _ = h.acct.SetCloudFavorite(ctx, s.ID, in.On)
-		h.mu.Lock()
-		if in.On {
-			h.cloudFavs[s.ID] = true
-		} else {
-			delete(h.cloudFavs, s.ID)
+	for _, id := range ids {
+		target := s
+		if id != s.ID {
+			target = hg.Series{ID: id}
 		}
-		h.mu.Unlock()
+		if h.hist.IsFavorited(id) != in.On {
+			if _, err := h.hist.ToggleFavorite(target); err != nil {
+				return PlayActions{}, err
+			}
+		}
+		if h.signedIn() {
+			_, _ = h.acct.SetCloudFavorite(ctx, id, in.On)
+			h.mu.Lock()
+			if in.On {
+				h.cloudFavs[id] = s
+			} else {
+				delete(h.cloudFavs, id)
+			}
+			h.mu.Unlock()
+		}
 	}
 	return PlayActions{CanCollect: true, Collected: h.isFavorited(s.ID), FavoriteCount: s.FollowCount}, nil
 }
@@ -1545,12 +1615,36 @@ func (h *hongguoMode) drainPendingUploads() {
 // uploads it to the account when signed in, retaining and retrying any
 // progress skipped by throttle or cooldown (#505).
 func (h *hongguoMode) Report(ctx context.Context, r ProgressReport) error {
-	s, eps, err := h.seriesAndEpisodes(ctx, r.ID)
-	if err != nil {
-		return err
+	return h.report(ctx, r, false)
+}
+
+func (h *hongguoMode) report(ctx context.Context, r ProgressReport, asyncUpload bool) error {
+	// Android identifies the playing episode even after the catalog cache was evicted.
+	s, _ := h.series.get(r.ID)
+	s.ID = r.ID
+	eps, cached := h.episodes.get(r.ID)
+	if !cached && r.EpisodeID == "" {
+		var err error
+		s, eps, err = h.seriesAndEpisodes(ctx, r.ID)
+		if err != nil {
+			return err
+		}
 	}
-	if r.EpisodeIndex < 0 || r.EpisodeIndex >= len(eps) {
-		return nil
+	count := r.Card.TotalEpisodes
+	ep := hg.Episode{ID: r.EpisodeID}
+	if len(eps) > 0 {
+		count = len(eps)
+	}
+	if r.EpisodeIndex < 0 || (count > 0 && r.EpisodeIndex >= count) {
+		return errBadRequest("无效的分集序号")
+	}
+	if len(eps) > 0 {
+		ep = eps[r.EpisodeIndex]
+		if r.EpisodeID != "" && r.EpisodeID != ep.ID {
+			return errBadRequest("分集 ID 与序号不匹配")
+		}
+	} else if ep.ID == "" {
+		return errBadRequest("缺少分集 ID")
 	}
 	if s.Title == "" {
 		s.Title = r.Card.Title
@@ -1558,17 +1652,14 @@ func (h *hongguoMode) Report(ctx context.Context, r ProgressReport) error {
 	if s.CoverURL == "" {
 		s.CoverURL = rawCover(r.Card.Cover)
 	}
-	if s.EpisodeCount <= 0 && len(eps) > 0 {
-		s.EpisodeCount = len(eps)
+	if s.EpisodeCount <= 0 {
+		s.EpisodeCount = count
 	}
-	ep := eps[r.EpisodeIndex]
 	if ep.Index <= 0 {
 		ep.Index = r.EpisodeIndex + 1
 	}
 	dur := adaptFirstDur(time.Duration(r.DurationSec)*time.Second, ep.Duration)
-	if ep.Duration <= 0 && dur > 0 {
-		ep.Duration = dur
-	}
+	ep.Duration = dur
 	pos := time.Duration(r.PositionSec) * time.Second
 	uploadPos := pos
 	if r.Finished && uploadPos <= 0 && dur > 0 {
@@ -1578,12 +1669,14 @@ func (h *hongguoMode) Report(ctx context.Context, r ProgressReport) error {
 		return err
 	}
 	if r.Finished {
-		if r.EpisodeIndex == len(eps)-1 {
+		if r.EpisodeIndex == count-1 {
 			h.hist.FinishSeriesAsync(s.ID, ep)
 		} else {
 			h.hist.FinishEpisodeAsync(s.ID, ep)
 		}
-		_ = h.hist.Flush()
+		if err := h.hist.Flush(); err != nil {
+			return err
+		}
 	}
 	if !h.signedIn() || (uploadPos <= 0 && !r.Finished) {
 		return nil
@@ -1608,12 +1701,12 @@ func (h *hongguoMode) Report(ctx context.Context, r ProgressReport) error {
 	}
 	last := h.lastUpload[key]
 	throttled := !urgent && !last.IsZero() && now.Sub(last) < hgUploadEvery
-	if throttled || h.uploadBusy {
+	if asyncUpload || throttled || h.uploadBusy {
 		h.pendingUpload[s.ID] = hgPendingProgress{progress: p, urgent: urgent}
 		wait := hgUploadRetryDelay
 		if throttled {
 			wait = hgUploadEvery - now.Sub(last)
-		} else if urgent {
+		} else if urgent || asyncUpload {
 			wait = 10 * time.Millisecond
 		}
 		h.schedulePendingUploadLocked(wait)
@@ -1625,7 +1718,7 @@ func (h *hongguoMode) Report(ctx context.Context, r ProgressReport) error {
 	h.uploadBusy = true
 	h.mu.Unlock()
 
-	err = h.acct.UploadCloudProgress(ctx, p)
+	err := h.acct.UploadCloudProgress(ctx, p)
 
 	h.mu.Lock()
 	h.uploadBusy = false
@@ -1768,7 +1861,7 @@ func (h *hongguoMode) Recent(ctx context.Context) ([]hub.Item, error) {
 	out := make([]hub.Item, 0, len(entries))
 	for _, e := range entries {
 		out = append(out, hub.Item{
-			Source: hub.Hongguo, ID: e.SeriesID, Episode: e.EpisodeIndex, Title: e.Title,
+			Source: hub.Hongguo, ID: e.SeriesID, Episode: e.EpisodeIndex, TotalEpisodes: e.EpisodeCount, Title: e.Title,
 			Cover: e.CoverURL, Duration: e.Duration, Progress: e.Position, WatchedAt: e.UpdatedAt,
 		})
 	}

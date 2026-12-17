@@ -409,6 +409,8 @@ type pluginPageKind uint8
 const (
 	pluginPageSearch pluginPageKind = iota
 	pluginPagePlayer
+	pluginPageGallery
+	pluginPageReader
 )
 
 var defaultPluginKindOptions = []plugin.FilterOption{
@@ -476,6 +478,7 @@ type pluginCardList struct {
 	loading bool
 	err     string
 	scroll  ui.ScrollState
+	auto    autoPager
 	gen     int
 }
 
@@ -529,11 +532,13 @@ type pluginAISearchState struct {
 }
 
 type pluginPage struct {
-	kind   pluginPageKind
-	title  string
-	query  string
-	search *pluginCardList
-	player *pluginPlayer
+	kind    pluginPageKind
+	title   string
+	query   string
+	search  *pluginCardList
+	player  *pluginPlayer
+	gallery *pluginGallery
+	reader  *pluginReader
 }
 
 type pluginApp struct {
@@ -556,6 +561,7 @@ type pluginApp struct {
 	homeErr      string
 	homeGen      int
 	homeScroll   ui.ScrollState
+	homeAuto     autoPager
 
 	catFilters map[string]string
 	catalog    *pluginCardList
@@ -570,6 +576,7 @@ type pluginApp struct {
 	shortErr     string
 	shortGen     int
 	shortScroll  ui.ScrollState
+	shortAuto    autoPager
 
 	calKind    string
 	calDay     string
@@ -594,6 +601,8 @@ type pluginApp struct {
 	authChecked bool
 	authLoading bool
 	authInfo    plugin.AuthInfo
+	webSession  *mygo.Session
+	webLogin    *pluginWebLogin
 	authOpen    bool
 	cookieDraft string
 	cookieBox   ui.Handle
@@ -867,6 +876,12 @@ func (a *app) ensurePlugin(id string) *pluginApp {
 	if existing := a.plugins[id]; existing != nil {
 		existing.manifest = m
 		if inst != nil && existing.inst != inst {
+			if existing.webSession != nil {
+				existing.closeWebLogin()
+				existing.webSession = nil
+				existing.authInfo = plugin.AuthInfo{}
+				existing.authChecked, existing.authLoading, existing.logoutBusy = false, false, false
+			}
 			existing.inst = inst
 			existing.hist = hist
 		}
@@ -907,6 +922,7 @@ func (a *app) pluginSuspend(id string) {
 		return
 	}
 	if p := a.plugins[id]; p != nil {
+		p.closeWebLogin()
 		p.authOpen = false
 		if p.ai.cancel != nil {
 			p.ai.cancel()
@@ -914,6 +930,11 @@ func (a *app) pluginSuspend(id string) {
 			p.ai.loading = false
 		}
 		a.pluginCheckpointFor(p, true)
+		for _, pg := range p.stack {
+			if pg != nil && pg.kind == pluginPageReader {
+				a.pluginCheckpointReader(p, pg)
+			}
+		}
 		if pl := p.player; pl != nil {
 			if pl.pl.vp != nil && !pl.finished {
 				pl.resume = pl.currentPos()
@@ -966,7 +987,7 @@ func (p *pluginApp) inputFocused(c *ui.Context) bool {
 
 func (a *app) pluginModalOpen() bool {
 	p := a.activePlugin()
-	return p != nil && p.authOpen && p.hasCap(plugin.CapCookieAuth)
+	return p != nil && (p.webLogin != nil || p.authOpen && p.hasCap(plugin.CapCookieAuth))
 }
 
 func (a *app) pluginPopFor(p *pluginApp) bool {
@@ -974,9 +995,16 @@ func (a *app) pluginPopFor(p *pluginApp) bool {
 		return false
 	}
 	top := p.stack[len(p.stack)-1]
+	p.stack[len(p.stack)-1] = nil
 	p.stack = p.stack[:len(p.stack)-1]
+	if top.gallery != nil && top.gallery.cancel != nil {
+		top.gallery.cancel()
+	}
 	if top.kind == pluginPagePlayer {
 		a.pluginStopPlayerFor(p)
+	}
+	if top.kind == pluginPageReader {
+		a.pluginCheckpointReader(p, top)
 	}
 	return true
 }
@@ -987,6 +1015,10 @@ func (a *app) pluginPop() bool {
 
 func (a *app) pluginEscape() {
 	p := a.activePlugin()
+	if p != nil && p.webLogin != nil {
+		a.pluginDismissLogin(p)
+		return
+	}
 	if p != nil && p.authOpen {
 		p.authOpen = false
 		return
@@ -994,6 +1026,12 @@ func (a *app) pluginEscape() {
 	if a.theater || a.fullScreen() {
 		a.setFullScreen(false)
 		return
+	}
+	if p != nil {
+		if top := p.top(); top != nil && top.kind == pluginPageReader && top.reader != nil && top.reader.rd != nil && top.reader.rd.tocOpen {
+			top.reader.rd.tocOpen = false
+			return
+		}
 	}
 	if a.pluginPlayerEscape(p) {
 		return
@@ -1033,7 +1071,21 @@ func (a *app) pluginEnsureLoadedFor(p *pluginApp) {
 	if !slices.Contains(p.availableRoots(), p.root) {
 		p.root = p.defaultRoot()
 	}
-	if p.hasCap(plugin.CapCookieAuth) && !p.authChecked && !p.authLoading {
+	if p.hasCap(plugin.CapWebLogin) {
+		if !p.authChecked && !p.authLoading {
+			p.authChecked = true
+			if session := a.pluginLoginSession(p); session != nil && a.pluginLogoutBlocked(p, session) {
+				p.webSession = session
+				p.authInfo = plugin.AuthInfo{IsGuest: true}
+			} else if session != nil && plugin.UseWebSession(p.inst, pluginWebsite{session}) {
+				p.webSession = session
+				a.pluginCheckWebLogin(p, nil, 0)
+			}
+		}
+		if p.authLoading || p.logoutBusy {
+			return
+		}
+	} else if p.hasCap(plugin.CapCookieAuth) && !p.authChecked && !p.authLoading {
 		a.pluginRefreshAuthFor(p)
 	}
 	if top := p.top(); top != nil {
@@ -1310,7 +1362,7 @@ func (a *app) pluginSearchFor(p *pluginApp, raw string) {
 	if a.hub != nil {
 		a.hub.RecordSearch(q, p.hubSource())
 	}
-	if top := p.top(); top != nil && top.kind == pluginPagePlayer {
+	if top := p.top(); top != nil && (top.kind == pluginPagePlayer || top.kind == pluginPageGallery || top.kind == pluginPageReader) {
 		a.pluginPopFor(p)
 	}
 	if top := p.top(); top != nil && top.kind == pluginPageSearch {
@@ -1659,6 +1711,8 @@ func pluginKindLabel(kind string) string {
 		return "短剧"
 	case "radio":
 		return "电台"
+	case plugin.ContentKindGallery:
+		return "图文"
 	default:
 		return ""
 	}

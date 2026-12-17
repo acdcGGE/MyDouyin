@@ -54,6 +54,12 @@ type Client struct {
 	// contentTypes maps episode and series ids to their content type, as
 	// listings saw it, so playback can ask for a PUGC video under 1001.
 	contentTypes map[string]int
+	nextEpisode  map[string]string
+
+	// Waiting prefetches can consume the preceding request's batch or cancel.
+	playbackGate chan struct{}
+	batch        playbackBatch
+	recovery     playbackRecovery
 	// fallbackBase is the playback fallback's API origin; tests point it
 	// at a local server.
 	fallbackBase string
@@ -83,7 +89,7 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{cfg: cfg, clientRuntime: rt, commentOrigin: defaultCommentOrigin}, nil
+	return &Client{cfg: cfg, clientRuntime: rt, commentOrigin: defaultCommentOrigin, playbackGate: make(chan struct{}, 1)}, nil
 }
 
 func (c *Client) noteContentType(id string, contentType int) {
@@ -635,15 +641,12 @@ func (c *Client) ListEpisodes(ctx context.Context, seriesID string) ([]Episode, 
 	)
 	for pageNum := 0; pageNum < maxEpisodePages; pageNum++ {
 		page, err := sc.ListEpisodes(ctx, seriesID, sdk.EpisodeOptions{Cursor: cursor})
-		if err != nil {
-			// openhongguo treats an empty episode list as ErrAnonymousLimited;
-			// confirm via GetSeries whether the series legitimately has 0 episodes
-			// (e.g. an announced/unreleased season) instead of surfacing a bogus error.
-			if pageNum == 0 && len(out) == 0 && errors.Is(err, sdk.ErrAnonymousLimited) {
-				if series, serr := sc.GetSeries(ctx, seriesID); serr == nil && series != nil && series.EpisodeCount == 0 {
-					return nil, nil
-				}
+		if err != nil && pageNum == 0 && errors.Is(err, sdk.ErrAnonymousLimited) {
+			if page, err = episodesElsewhere(ctx, sc, seriesID, err); page == nil && err == nil {
+				return nil, nil // an announced season with none yet
 			}
+		}
+		if err != nil {
 			return nil, err
 		}
 		if page == nil {
@@ -683,7 +686,30 @@ func (c *Client) ListEpisodes(ctx context.Context, seriesID string) ([]Episode, 
 	sort.SliceStable(out, func(i, j int) bool {
 		return out[i].Index < out[j].Index
 	})
+	c.rememberEpisodes(out)
 	return out, nil
+}
+
+// episodesElsewhere answers for a series whose video_detail listed no
+// episodes, which openhongguo calls ErrAnonymousLimited: the player's batch
+// detail, a separate endpoint, lists them or says there are none. Only when
+// it cannot answer does video_detail's own count decide, though that count
+// comes from the same kind of answer that listed none (#924). nil, nil is a
+// series with no episodes.
+func episodesElsewhere(ctx context.Context, sc *sdk.Client, seriesID string, limited error) (*sdk.Page[model.Episode], error) {
+	if details, err := sc.GetSeriesBatch(ctx, []string{seriesID}); err == nil && len(details) == 1 && details[0].Series != nil {
+		switch {
+		case len(details[0].Episodes) > 0:
+			return &sdk.Page[model.Episode]{Items: details[0].Episodes}, nil
+		case details[0].Series.EpisodeCount == 0:
+			return nil, nil
+		}
+		return nil, limited
+	}
+	if series, err := sc.GetSeries(ctx, seriesID); err == nil && series != nil && series.EpisodeCount == 0 {
+		return nil, nil
+	}
+	return nil, limited
 }
 
 func (c *Client) Seasons(ctx context.Context, seriesID string) ([]Season, error) {
@@ -814,8 +840,8 @@ const maxLocalBudgetWithRemote = 10 * time.Second
 
 // ResolvePlayback resolves episodeID through the unified local playback route
 // table (hgsign + signed PlaybackConfig), refreshes the signed remote config
-// once on gateway empty-200 failure, and falls back to the optional remote
-// signer SDK when configured.
+// once on gateway failure, and renews the guest once if every route returned
+// an empty 200. The optional remote signer remains the last fallback.
 func (c *Client) ResolvePlayback(ctx context.Context, episodeID string) (Playback, error) {
 	if strings.TrimSpace(episodeID) == "" {
 		return Playback{}, errors.New("hg: empty episode ID")
@@ -824,8 +850,13 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string) (Playbac
 		return Playback{}, err
 	}
 
+	select {
+	case c.playbackGate <- struct{}{}:
+	case <-ctx.Done():
+		return Playback{}, ctx.Err()
+	}
 	c.mu.RLock()
-	remoteSC := c.remoteSDK
+	localSC, remoteSC := c.sdk, c.remoteSDK
 	cfgStore := c.playbackCfg
 	fallbackBase := c.fallbackBase
 	cfgURL := strings.TrimSpace(c.cfg.PlaybackConfigURL)
@@ -850,15 +881,20 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string) (Playbac
 
 	cfg := cfgStore.Current()
 	pb, err := c.resolveLocalPlayback(localCtx, episodeID, ct, cfg)
-	if err != nil && localCtx.Err() == nil {
-		var gwErr *PlaybackGatewayError
-		if errors.As(err, &gwErr) && (fallbackBase == "" || cfgURL != "") && cfgStore != nil {
-			if newCfg, changed := cfgStore.RefreshOnFailure(localCtx); changed {
-				c.routeHealth.reset()
-				pb, err = c.resolveLocalPlayback(localCtx, episodeID, ct, newCfg)
-			}
+	var gateway *PlaybackGatewayError
+	if errors.As(err, &gateway) && localCtx.Err() == nil && (fallbackBase == "" || cfgURL != "") && cfgStore != nil {
+		if newCfg, changed := cfgStore.RefreshOnFailure(localCtx); changed {
+			c.routeHealth.reset()
+			cfg = newCfg
+			pb, err = c.resolveLocalPlayback(localCtx, episodeID, ct, cfg)
 		}
 	}
+	if errors.As(err, &gateway) && localCtx.Err() == nil && c.recoverPlaybackDevice(localCtx, localSC, gateway) {
+		c.batch = playbackBatch{}
+		c.routeHealth.reset()
+		pb, err = c.resolveLocalPlayback(localCtx, episodeID, ct, cfg)
+	}
+	<-c.playbackGate
 	if localCancel != nil {
 		localCancel()
 	}
@@ -931,6 +967,13 @@ func (c *Client) ListDanmaku(ctx context.Context, seriesID, episodeID string, st
 }
 
 func (c *Client) ResetDevice(ctx context.Context) error {
+	select {
+	case c.playbackGate <- struct{}{}:
+		defer func() { <-c.playbackGate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	c.batch = playbackBatch{}
 	c.routeHealth.reset()
 	localSC, remoteSC := c.playbackClients()
 	err := localSC.ResetDevice(ctx)

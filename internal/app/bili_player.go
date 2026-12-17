@@ -97,6 +97,7 @@ type biliReplyThread struct {
 	loading bool
 	err     string
 	gen     int
+	auto    autoPager
 }
 
 func (th *biliReplyThread) appendUnique(items []bili.Comment) {
@@ -204,6 +205,7 @@ func (f *biliCommentFeed) find(rpid int64) *bili.Comment {
 type biliPlayer struct {
 	owner     *biliWindow // non-nil when hosted in an independent multi-window video window (#541)
 	video     bili.Video
+	localPath string
 	frames    *media.Frames // the seek preview's frames of part framesCID (videoshot), nil until they came
 	framesCID int64         // the part frames are for, or are being asked for
 	detail    bili.VideoDetail
@@ -298,6 +300,8 @@ type biliPlayer struct {
 	subLoading        bool
 	subGen            int
 	chapters          []bili.Chapter
+
+	online biliOnline // 正在看 (#784)
 
 	// Authenticated video & author relations + fav folder modal
 	rel         bili.VideoRelation
@@ -437,6 +441,9 @@ func (bp *biliPlayer) currentCID() int64 {
 	if ep, ok := bp.currentPGCEpisode(); ok && ep.CID > 0 {
 		return ep.CID
 	}
+	if bp.pgcWantEPID > 0 {
+		return 0 // A retry must resolve the episode before using any archive CID.
+	}
 	if pg, ok := bp.currentPart(); ok && pg.CID > 0 {
 		return pg.CID
 	}
@@ -464,6 +471,7 @@ func (bp *biliPlayer) releasePlayer() {
 	bp.pl.close()
 	bp.pl = players{}
 	bp.accel.stop()
+	bp.online.stop()
 	bp.seeking = false
 }
 
@@ -649,6 +657,9 @@ func (a *app) biliApplyVolume(gain float64, muted bool) {
 	if a.bili.player != nil {
 		a.bili.player.applyVolume(gain, muted)
 	}
+	if pv := a.bili.preview; pv != nil {
+		pv.player.applyVolume(gain, muted || !pv.sound)
+	}
 	for _, w := range a.bili.windows {
 		if w != nil && w.player != nil {
 			w.player.applyVolume(w.sound())
@@ -730,18 +741,14 @@ func (a *app) biliNewVideoPlayer(b *biliApp, owner *biliWindow, v bili.Video, re
 		}
 	}
 
-	drawerTab := biliDrawerTabComments
-	if pl != nil {
-		drawerTab = biliDrawerTabPlaylist
-	}
 	bp := &biliPlayer{
 		owner:        owner,
 		video:        v,
 		detail:       bili.VideoDetail{Video: v},
 		playlist:     pl,
 		wantQN:       biliPreferredQN(b),
-		drawerTab:    drawerTab,
-		autoTab:      pl == nil && keepDrawerFrom == nil,
+		drawerTab:    biliDrawerTabComments,
+		autoTab:      keepDrawerFrom == nil,
 		activeSubIdx: -1,
 		resume:       max(0, resume),
 		resumeHint:   hint,
@@ -850,6 +857,14 @@ func (a *app) biliLoadDetail(bp *biliPlayer) {
 			bp.detailLoading = false
 			if err != nil {
 				bp.detailErr = err.Error()
+				return
+			}
+			if detail.EPID > 0 {
+				// A card with a CID may already have started a regular stream.
+				bp.releasePlayer()
+				bp.errMsg = ""
+				bp.pgcWantEPID = detail.EPID
+				a.biliLoadPGCDetail(bp)
 				return
 			}
 			bp.detailLoaded = true
@@ -1341,6 +1356,9 @@ func (a *app) biliLoadStreamMode(bp *biliPlayer, cid int64, resume time.Duration
 				return
 			}
 			bp.pb = pb
+			if pb.DASH != nil {
+				a.biliCDN.remember(pb.DASH.Video.URLs)
+			}
 			bp.pl = pl
 			bp.errMsg = ""
 			bp.finished = false
@@ -1405,7 +1423,9 @@ func (a *app) biliEnsurePlayerResumed() {
 	if bp.pl.vp != nil || bp.loading || bp.detailLoading || bp.errMsg != "" || bp.finished || (bp.pgc != nil && !bp.pgcStarted) {
 		return
 	}
-	if cid := bp.currentCID(); cid > 0 {
+	if bp.localPath != "" {
+		a.biliOpenLocalStream(b, bp)
+	} else if cid := bp.currentCID(); cid > 0 {
 		a.biliLoadStream(bp, cid, bp.resume)
 	}
 }
@@ -1702,6 +1722,11 @@ func (a *app) biliTick(bp *biliPlayer, at, dur time.Duration) {
 	b := a.bili
 	if b == nil || bp == nil || bp.pl.vp == nil {
 		return
+	}
+	// Share measurements with other windows during long playbacks.
+	if x := &bp.accel; x.handle != nil && x.record != nil && time.Now().After(x.nextRecord) {
+		x.record(x.handle.Stats().Nodes)
+		x.nextRecord = time.Now().Add(time.Minute)
 	}
 	// Automatic mid-stream fallback if AVPlayer/Media Foundation rejects the
 	// active DASH track (e.g. CoreMedia -12927 after WaitReady) while a safer
@@ -2095,6 +2120,7 @@ func (a *app) biliWatchHeader(c *ui.Context, bp *biliPlayer) {
 				if bp.pgc.Areas != "" {
 					ui.Text(c, tl(bp.pgc.Areas)).FontSize(12).TextColor(pal.faint).SingleLine()
 				}
+				biliOnlineText(c, bp, 12)
 				if len(bp.danmaku) > 0 {
 					ui.Text(c, tl(fmt.Sprintf("弹幕 %d", len(bp.danmaku)))).FontSize(12).TextColor(pal.faint).SingleLine()
 				}
@@ -2105,6 +2131,7 @@ func (a *app) biliWatchHeader(c *ui.Context, bp *biliPlayer) {
 						ui.Text(c, tl(biliCount(bp.video.Stat.View))).FontSize(12).TextColor(pal.faint).SingleLine()
 					})
 				}
+				biliOnlineText(c, bp, 12)
 				if bp.video.Stat.Danmaku > 0 || len(bp.danmaku) > 0 {
 					dmN := bp.video.Stat.Danmaku
 					if dmN == 0 {
@@ -2123,6 +2150,24 @@ func (a *app) biliWatchHeader(c *ui.Context, bp *biliPlayer) {
 			}
 		})
 	})
+}
+
+// biliOnlineText is 「N 人正在看」 in a meta row, where B站 shows it (#784).
+func biliOnlineText(c *ui.Context, bp *biliPlayer, size float32) {
+	if o := bp.online; o.total != "" && o.cid == bp.currentCID() {
+		ui.Text(c, tl(biliCountWords(o.total)+" 人正在看")).FontSize(size).TextColor(pal.faint).SingleLine()
+	}
+}
+
+// biliCountWords is a count as B站 words it, "38" or "1.2万+", in the
+// interface's language: English has "12K+".
+func biliCountWords(s string) string {
+	num, plus := strings.CutSuffix(s, "+")
+	n := bili.ParseCount(num)
+	if !uiEnglish.Load() || n == 0 {
+		return s
+	}
+	return countEnglish(n) + onOff(plus, "+", "")
 }
 
 // biliDanmakuSendBar renders bilibili.com's iconic player footer bar glued
@@ -2329,6 +2374,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		at := bp.at()
 		dur := bp.duration()
 		a.biliTick(bp, at, dur)
+		a.biliPollOnline(bp)
 		if bp.paused && bp.seeking {
 			at = bp.seekTo
 			c.AnimationFrame()
@@ -2338,7 +2384,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 			top, height := a.danmakuBand(bp.pl.vp, bounds)
 			ui.Box(c.Key("bili-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, a.biliDanmakuLayerKey(bw), !bp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-					if overBar || bp.hud.overlayHovered {
+					if overBar || bp.hud.overlayHovered || !wantControls { // a hidden cursor holds none (#889)
 						pt = dmPointer{}
 					}
 					return a.biliFly(bp, w, h, late, pt)
@@ -3221,6 +3267,7 @@ func (a *app) biliDetailDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer, ow
 					if bp.pgc.IndexShow != "" {
 						ui.Text(c, tl(bp.pgc.IndexShow)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 					}
+					biliOnlineText(c, bp, 11.5)
 					if len(bp.danmaku) > 0 {
 						ui.Text(c, tl(fmt.Sprintf("弹幕 %d", len(bp.danmaku)))).FontSize(11.5).TextColor(pal.faint).SingleLine()
 					}
@@ -3231,6 +3278,7 @@ func (a *app) biliDetailDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer, ow
 							ui.Text(c, tl(biliCount(bp.video.Stat.View))).FontSize(11.5).TextColor(pal.faint).SingleLine()
 						})
 					}
+					biliOnlineText(c, bp, 11.5)
 					if bp.video.Stat.Danmaku > 0 || len(bp.danmaku) > 0 {
 						dmN := bp.video.Stat.Danmaku
 						if dmN == 0 {
@@ -3378,8 +3426,13 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 				bp.drawerTab = biliDrawerTabParts
 			}
 			tabs = append(tabs, tabSpec{idx: biliDrawerTabDanmaku, key: "danmaku", label: "弹幕"})
+			if a.subPanel.sidebar {
+				tabs = append(tabs, tabSpec{idx: subPanelTab, key: "subs", label: "字幕"})
+			} else if bp.drawerTab == subPanelTab {
+				bp.drawerTab = biliDrawerTabComments
+			}
 
-			ui.Row(c.Key("bili-drawer-tabs")).Height(42).PaddingX(onOff[float32](immersive, 12, 14)).Gap(onOff[float32](immersive, 12, 18)).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key("bili-drawer-tabs")).Height(42).PaddingX(onOff[float32](immersive, 12, 14)).Gap(onOff[float32](immersive || a.subPanel.sidebar, 12, 18)).AlignItems(ui.Center).Children(func() {
 				for _, tb := range tabs {
 					on := bp.drawerTab == tb.idx
 					if a.biliUnderlineTab(c, "bili-dtab:"+tb.key, tb.label, on) {
@@ -3421,6 +3474,8 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 				a.biliRelatedDrawerBody(c, b, bp)
 			case biliDrawerTabDanmaku:
 				a.biliDanmakuDrawerBody(c, bp)
+			case subPanelTab:
+				a.subtitlePanel(c, "bili-subs")
 			default:
 				a.biliCommentsDrawerBody(c, b, bp.commentPanel())
 			}

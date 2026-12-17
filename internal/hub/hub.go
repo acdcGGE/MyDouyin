@@ -28,9 +28,10 @@ const (
 	Ximalaya Source = "ximalaya"
 	Acfun    Source = "acfun"
 	Dongpian Source = "dongpian"
+	Weread   Source = "weread"
 )
 
-var builtinSources = []Source{Douyin, Hongguo, TikTok, Bili, YouTube, Renren, TVBox, Fanqie, Live, Ximalaya, Acfun, Dongpian}
+var builtinSources = []Source{Douyin, Hongguo, TikTok, Bili, YouTube, Renren, TVBox, Fanqie, Live, Ximalaya, Acfun, Dongpian, Weread}
 
 var (
 	sourceMu       sync.RWMutex
@@ -114,6 +115,8 @@ func (s Source) Label() string {
 		return "A站"
 	case Dongpian:
 		return "懂片帝"
+	case Weread:
+		return "微信读书"
 	default:
 		return string(s)
 	}
@@ -125,18 +128,20 @@ func (s Source) Label() string {
 // WatchedAt means the time is unknown: never watched, or a site's history
 // that keeps only the order.
 type Item struct {
-	Source    Source        `json:"src"`
-	ID        string        `json:"id"`
-	Episode   int           `json:"ep,omitempty"`  // episode number within a series
-	Ref       int64         `json:"ref,omitempty"` // the site's own id for that episode, as Bilibili's ep id
-	Title     string        `json:"title,omitempty"`
-	Author    string        `json:"author,omitempty"`
-	UID       string        `json:"uid,omitempty"` // Douyin's numeric author id, which its watched report takes
-	Cover     string        `json:"cover,omitempty"`
-	Live      bool          `json:"live,omitempty"`
-	Duration  time.Duration `json:"dur,omitempty"`
-	Progress  time.Duration `json:"pos,omitempty"` // where playback stopped; 0 unknown
-	WatchedAt time.Time     `json:"at,omitempty"`
+	Source        Source        `json:"src"`
+	ID            string        `json:"id"`
+	Episode       int           `json:"ep,omitempty"` // episode number within a series
+	TotalEpisodes int           `json:"totalEpisodes,omitempty"`
+	Ref           int64         `json:"ref,omitempty"` // the site's own id for that episode, as Bilibili's ep id
+	Title         string        `json:"title,omitempty"`
+	Author        string        `json:"author,omitempty"`
+	UID           string        `json:"uid,omitempty"` // Douyin's numeric author id, which its watched report takes
+	Cover         string        `json:"cover,omitempty"`
+	ContentKind   string        `json:"contentKind,omitempty"`
+	Live          bool          `json:"live,omitempty"`
+	Duration      time.Duration `json:"dur,omitempty"`
+	Progress      time.Duration `json:"pos,omitempty"` // where playback stopped; 0 unknown
+	WatchedAt     time.Time     `json:"at,omitempty"`
 }
 
 // Key identifies the item across local and server lists.
@@ -155,6 +160,19 @@ func (i Item) Finished() bool {
 // resumed: not a live stream, played past the start, and not yet finished.
 func (i Item) Unfinished() bool {
 	return !i.Live && i.Progress > 0 && !i.Finished()
+}
+
+// minResume is how far a video must have played for opening it again to go
+// on from there rather than from the start.
+const minResume = 3 * time.Second
+
+// ResumeAt is where opening the item again goes on from: where it stopped,
+// or 0 when it was barely started or watched through.
+func (i Item) ResumeAt() time.Duration {
+	if !i.Unfinished() || i.Progress < minResume {
+		return 0
+	}
+	return i.Progress
 }
 
 // Provider is one mode's way in: its search and, when signed in, its history.
@@ -293,6 +311,9 @@ func mergeItemWith(a, b Item, keepMaxProgress bool) Item {
 	if m.Cover == "" {
 		m.Cover = a.Cover
 	}
+	if m.TotalEpisodes == 0 {
+		m.TotalEpisodes = a.TotalEpisodes
+	}
 	m.Live = a.Live || b.Live
 	sameEpisode := (b.Episode == 0 || a.Episode == 0 || b.Episode == a.Episode) &&
 		(b.Ref == 0 || a.Ref == 0 || b.Ref == a.Ref)
@@ -307,6 +328,10 @@ func mergeItemWith(a, b Item, keepMaxProgress bool) Item {
 	}
 	if m.Duration == 0 {
 		m.Duration = a.Duration
+	}
+	// Hongguo has already reconciled cloud history. A newer seek, including zero, wins.
+	if m.Source == Hongguo {
+		return m
 	}
 	if keepMaxProgress {
 		m.Progress = max(a.Progress, b.Progress)

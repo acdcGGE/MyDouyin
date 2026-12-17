@@ -129,6 +129,8 @@ type pluginPlayer struct {
 	card     plugin.CatalogCard
 	detail   plugin.WorkDetail
 
+	comments *pluginComments
+
 	episodes       []plugin.EpisodeItem
 	epIdx          int
 	epGroup        int
@@ -1112,10 +1114,11 @@ func (a *app) pluginHubOpen(id string, it hub.Item) {
 		return
 	}
 	card := plugin.CatalogCard{
-		ID:        it.ID,
-		Title:     it.Title,
-		PosterURL: it.Cover,
-		Remarks:   it.Author,
+		ID:          it.ID,
+		Title:       it.Title,
+		PosterURL:   it.Cover,
+		ContentKind: it.ContentKind,
+		Remarks:     it.Author,
 	}
 	epID := ""
 	epTok := ""
@@ -1152,6 +1155,26 @@ func (a *app) pluginOpenWorkWithEpisodeID(p *pluginApp, card plugin.CatalogCard,
 	}
 	card.ID = strings.TrimSpace(card.ID)
 	if card.ID == "" && strings.TrimSpace(epToken) == "" {
+		return
+	}
+	if pluginReaderOf(p) != nil {
+		ep := epID
+		if ep == "" {
+			ep = epToken
+		}
+		a.pluginOpenReaderWork(p, card, ep)
+		return
+	}
+	if top := p.top(); top != nil && top.kind == pluginPageGallery {
+		a.pluginPopFor(p)
+	}
+	if card.ContentKind == plugin.ContentKindGallery {
+		if a.pluginPlayingFor(p) {
+			a.pluginPopFor(p)
+		}
+		pg := &pluginPage{kind: pluginPageGallery, gallery: &pluginGallery{card: card}}
+		p.push(pg)
+		a.pluginLoadGallery(p, pg)
 		return
 	}
 
@@ -2575,6 +2598,14 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 					}
 				})
 			}
+
+			if _, ok := p.commentsCapable(); ok {
+				if pl.comments == nil {
+					pl.comments = newPluginComments(pl.card.ID)
+				}
+				ui.Box(c).Height(1).Background(pal.hairline).Margin(8, 0, 0, 0)
+				a.pluginCommentsSection(c, p, pl.comments)
+			}
 		})
 	})
 }
@@ -2649,7 +2680,7 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 			top, height := a.danmakuBand(pl.pl.vp, bounds)
 			ui.Box(c.Key(prefix + "-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, prefix+"-danmaku-layer", !pl.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-					if overBar || pl.hud.overlayHovered {
+					if overBar || pl.hud.overlayHovered || !wantControls { // a hidden cursor holds none (#889)
 						pt = dmPointer{}
 					}
 					return a.pluginFly(p, pl, w, h, late, pt)

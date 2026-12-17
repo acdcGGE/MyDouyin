@@ -283,6 +283,8 @@ func livePlatformLabel(p live.Platform) string {
 		return "B站"
 	case live.PlatformDouyin:
 		return "抖音"
+	case live.PlatformTwitch:
+		return "Twitch"
 	default:
 		return string(p)
 	}
@@ -1104,6 +1106,9 @@ func (m *liveMode) LiveDanmaku(ctx context.Context, roomID string, connected fun
 	}
 	connected()
 	err = m.hub.ConnectDanmaku(ctx, p, rid, func(msg live.DanmakuMsg) {
+		if msg.SuperChatBackfill || msg.SuperChatDelete {
+			return
+		}
 		text := strings.TrimSpace(msg.Text)
 		if text == "" {
 			return

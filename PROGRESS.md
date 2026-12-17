@@ -1,5 +1,62 @@
 # PROGRESS
 
+## MyWXRead 微信读书插件化：reader 契约 + 加密链 TS 移植（2026-12-17）
+
+- **插件契约扩展**：`internal/plugin` 新增 `CapReader`/`ChapterContent`/`ChapterProgress`/`ChapterReader` 可选接口（与 QRAuthenticator 同模式），`readChapter`/`saveChapterProgress` 两个沙箱 hook；core 新增泛化端点 `GET /api/v1/modes/{mode}/chapter` 与 `POST /api/v1/modes/{mode}/progress`（任何实现 chapterServer 的 adapter——fanqie/weread/reader 插件），legacy `/api/v1/weread/chapter` 保留转发兼容旧 TV 客户端。
+- **weread 彻底插件化**：builtin Go mode 移除（modeMeta/builtinModes/adapter），`internal/plugin/builtin/weread` 作为预装插件独占 `weread` id（与 dongpian 同机制），插件市场种子表登记 MyWXRead。
+- **加密链 TS 移植**（逆向结论见 testdata/weread/ANALYSIS.md）：`crypto.ts`（encodeE/sortedQS/chapterSign/chkStrip/dtPositions/decryptDT）+ `chapter.ts`（chapterContentParams/decryptFragments/xhtmlParagraphs/splitLines）。golden 验证 20/20：encodeE 三向量、chapterSign a6287e40、decryptDT 对真实捕获 7706 字节级一致、xhtmlParagraphs 11 段逐条一致；Go 沙箱 wire 测试用逆置换加密 fixture 端到端解密通过。
+- **api.ts/plugin.ts**：书架同步（homeFeed）、web 搜索免登录（browseCatalog/suggest）、detail/episodes 目录映射（chapterUid token 化 + kv 缓存）、readChapter（epub e0..e3 / txt t0/t1 碎片并行解密、{} 空响应→locked）、saveChapterProgress（/web/book/read）、cookie 导入登录。
+- **TV 端泛化**：`readChapter/saveReadProgress` 统一走 `modes/{id}/chapter` 泛化路由；reader 入口判定 `isReadableSource` 支持任何带 reader 能力的插件模式。
+- 桌面壳泛化阅读器另见下条（进行中）。
+- internal/weread Go 包保留为算法参考实现与 golden 测试载体（core 不再接线）。
+
+## 小红书插件评论区 + 图文无水印修复（2026-12-17）
+
+- 插件契约新增 `comments`/`comment_post` 能力与 `Commenter`/`CommentPoster` 可选接口：`comments(workID, cursor, rootCommentID, replyCursor)` 一级分页与楼中楼展开合一（rootCommentID 非空走 `comment/sub/page`）、`postComment` 发表一级或回复；桌面端 `plugin_comments.go` 通用评论区挂在图文画廊侧栏与视频播放页抽屉（头像/作者/时间/IP 属地/点赞数/带图评论/展开回复/分页/回复输入框）。
+- 图文图片修复：`notes_pre_post`/`spectrum`/`.jpg` 三种已知形状重建为 `ci.xiaohongshu.com` 无水印永久链（token 必须保留 `notes_pre_post/` 目录段，上游 Spider_XHS 同款规则），其余形状直接用接口返回的原始签名 `url_default`（裸 token 重建是死链）。线上实测 13/13 张全部 200。
+- 验证：wire 测试覆盖 comment/page+sub/page+post 的字段映射与游标；`TestXHSLiveSmoke` 线上实测一级评论真实数据（作者/内容/点赞/楼中楼数/分页游标）。已知局限：游客态 `comment/sub/page` 触发人机验证（服务端风控），登录态解锁；发表评论需登录态（`/comment/post` 需 x-rap-param，已实现但未在真实账号上实测）。
+
+## 小红书（MyXHS）插件：Web 端签名栈还原 + 扫码登录契约（2026-12-16）
+
+- 新增内置插件 `internal/plugin/builtin/xhs`（市场按需安装，不在首启预装列表）：`crypto.ts`（CRC32/gens9、xxHash32、murmur3_32、SHA-1、RC4、XXTEA、AES-128-ECB 可换 S 盒、AES-256-GCM 解密、X25519 BigInt、gzip 存储块、自定义 Base64/58 字母表）、`sign.ts`（144 字节明文帧、dsf、MNS 0101/0201/0301 三档签名、`XYS_` 信封、x-s-common、xy-direction、`x-rap-param` 指纹模板、XYW_ 回退；signVersion 4.4.3 / webBuild 6.57.6 常量内嵌）、`api.ts`（a1/webId 本地生成、`_dsl`/b1 会话自举、webSsk X25519+AES-256-GCM 激活、riskHeaders、签名请求与错误映射）、`plugin.ts`（契约 hooks）。完整算法与常量基线见 `docs/xhs-web-signing-spec.md`。
+- 内容侧：推荐首页 cursor 翻页；视频频道走 `short_feed` 沉浸式播单；搜索走 `so.xiaohongshu.com` 的 `search/notes`（综合/最新/最热/评论最多/收藏最多排序 + 全部/视频/图文类型筛选 + `search/hint_list` 联想）；详情区分视频笔记（`video.media.stream.h264/h265/av1` 多码率流 + `origin_video_key` 兜底）与图文笔记（`content_kind="gallery"` 图集，优先 `ci.xiaohongshu.com` 无水印原图）。note_id 编码为 `xhs:<id>:<xsecToken>`，搜索框可直开 `xiaohongshu.com` 链接。
+- 契约扩展：`plugin/types.go` 新增 `CapQRLogin` + 可选接口 `QRAuthenticator`（`QRSessionStart/QRSessionPoll`），`scriptInstance` 实现两个新 hook（`qrStart`/`qrPoll`），`pluginMode.Auth/QRStart/QRPoll` 据此暴露扫码登录——小红书 App 扫一扫 `qrcode/create`+`status` 轮询，确认后 `web_session` 落盘；Cookie 导入仍是兜底通道（461/471/`-1` 风控时建议走扫码助手/桌面伴侣导入）。
+- 验证：`TestXHSSignGoldenVector` 用固定输入（version/ts/loadts/seq/envConst/a1）复现抓包 golden vector 的 x-s 与 x3（逐字节一致）；`TestXHSCryptoPrimitives` 校验 CRC32/gens9/xxHash32/murmur3 参考值；`TestXHSWireSearchAndDetail` 用 httptest 假服务端验证签名头（x-s/x-s-common/x-rap-param/xy-direction）+ 搜索/信息流/详情/联想的 wire 行为；`TestXHSBundleInstallAndOpen` 走市场安装链路。全仓 `go test -short . ./internal/...` 通过。
+- 线上实测（2026-12-17）：推荐信息流（24 卡片）、笔记详情、图文图集、视频播放 URL 解析、搜索联想全部通过真实服务器签名验证；`webprofile`/`login/activate`/QR create 全链 200。根因修复：`MNS0101_KEYSTREAM` 内嵌少 3 个 b64 字符导致 keystream 全错（406），已用上游权威常量替换并加 `TestXHSCmpUpstream` 逐字节回归；信封补 `x5`/`x6`/`x7`（webSsk 激活后）；视频流 codec 键适配 EF4–EF7；suggest 改 `search/recommend`（成功码 1000）。
+- 已知局限：`search/notes`（so 域）签名正确但服务端返回 -104 要求登录态（游客会话权限策略，导入 Cookie 或扫码登录后可用）；JSVMP websectiga 已移植为 `websectiga.ts`（moejs 内 eval 服务端 VM 程序）但未在完整风控链路压测；B1 指纹模板是抓包基准值；Go `net/http` 无法精确控制请求头顺序（风控的一个维度）；未在真实登录账号上实测扫码登录闭环。
+
+## 央视官方直播只有声音没画面（2026-12-16）
+
+- 央视 VDN 的 `cdrm` 线路是 H5E 加密 H.264：片数据被加扰，系统播放器解出来是整片灰屏，只有声音。桌面端用隐藏 WebView 加载 tv.cctv.com，跑官方 `CNTVModule`（WASM）解每个片，本地代理把解好的 NAL 塞回 TS（`internal/media/h5e_live.go`、`internal/app/cctv_h5e.go`）。
+- 后处理照官方 `liveplayer_controls.js`：只解大于 128 字节的 1/5 型片（更小的片本来就是明文）；SPS 只喂给模块，保留原字节、清掉保留位；解出的片中点（输出长度 >> 1）的 16 字节还要和 xorshift 密钥流异或（种子是媒体标签 `h5player_player` 的 FNV-1a）；模块输出自带 `00 00 03`，只转义 `00 00 00/01/02`。整页只建一个模块（每个 16 MB），和官方一致，切频道不再泄漏。
+- 插件宿主在装了解密器时给 `host.config().cctvH5E = true`。CCTV 插件 0.1.6 只在有这个标志时把官方线路排在前面，否则明文公共源优先（旧版 app、Android TV、iOS、网页版都没有解密器，插件 0.1.5 在它们上面默认只有声音）。
+- 已知局限：官方对 liveVersion 3（SPS 第 3 字节低 2 位为 3）还会对片头字节做一次查表替换，2026-12-16 所有频道都是 2，没有流可以验证，所以没做；以后出现 3 时画面会花。
+- 验证：抓 CCTV-1/2/5/6/13/14/5+ 的真实切片，用无头 Chrome 跑官方模块、用这里的 Go 代码重建 TS，ffmpeg 解码 14 个切片全是 0 错误（原始切片每个 15–107 条错误）。装好的测试版（11707646）在 macOS 上点开 CCTV-1，默认「腾讯云 · 自适应」加密线路出画、画面在动，诊断日志 36 个切片全部解密、0 失败（首个 2.6 秒含 WebView 冷启动，之后 50–250 ms）。Windows、Linux 没有实测。
+
+## 手机端同步并切换抖音多账号（2026-12-15，#787）
+
+- 桌面端每个抖音账号的 Cookie 存在各自的 WebView 会话里，以前同步只带走当前账号的 `cookies.json`。现在桌面导出（客厅伴侣与 WebDAV 共用 `companionExportWithPlugins`）额外写 `Douyin/douyin-accounts-cookies.json`（`dy.LoginsFile`）：每个已保存账号的 sec_uid、昵称、头像和它会话里的 Cookie；登录已失效的账号不导出。文件名以 `-cookies.json` 结尾，WebDAV 现有规则直接把它当登录文件。
+- 手机或电视导入时与本机已有的账号合并（同一账号用新来的 Cookie，只在本机的账号保留），被同步覆盖的本机当前登录也先存进列表。「正在用哪个账号」不单独存：就是 `cookies.json` 里 sessionid 对上的那个，两个文件不会互相矛盾。
+- core 给抖音实现了已有的 `accountSwitcher`（列表、切换、移除）并标 `multiAccount`，Android 沿用 YouTube 那套账号弹窗：点账号切换，「移除」忘掉，「添加账号」在手机上开网页登录、电视上开扫码。添加前先清掉 WebView 里的抖音 Cookie，不然登录页会直接显示当前账号；新登录导入时，原来的账号自动留在列表里。退出当前账号后，列表里剩下的第一个接替，和桌面一致。切换后清掉推荐、评论、私信等缓存，下一次 WebView 调用会按新账号重新注入 Cookie。
+- 已知局限：手机切到「不是电脑当前账号」的同步账号后，点赞、评论这类写操作仍走电脑的页面，core 会因为电脑登录对不上而提示重新登录；要在手机上写，需要在手机上用网页登录这个账号。手机上加的账号不会回传给桌面的多账号列表（桌面只认它自己的 WebView 会话）。B 站等其他平台的多账号同步没有做。
+- 用 Go 测试（模拟桌面账号文件导出、导入合并、切换、移除、退出接替）和 Robolectric（账号列表一键切换、添加账号打开网页登录、只清抖音 Cookie）验证。未在真机和真实抖音账号上切换过。
+
+## Android 抖音二级评论的验证（2026-12-15，#761）
+
+- 实测（2026-12-15）：游客 Go 客户端请求 `/aweme/v1/web/comment/list/reply/`，3 个视频 3/3 都带 `X-Vc-Bdturing-Parameters` 被扣下，一级评论正常；在真实 Chromium 的抖音页里 fetch 同一个回复接口，页面直接弹出「依次点击文字」验证码。所以触发验证不是缺签名参数，是抖音对回复列表本身的风控。桌面端能用，是因为它有可见的验证面板；Android 只把错误映射成「去配对的电脑上刷一下」，用户在手机上没有任何地方能过验证，去官方 App 也不算（不同设备）。
+- dy 层把被扣下的读请求包成 `*dy.VerifyError{URL}`（仍是 `ErrVerify`），记下页面该怎么请求它。core 在本机 WebView 负责读页面时（本机网页登录，或根本没配对电脑）把评论、回复的这类错误改成 `need_verify`，`Error.verify` 带 `pageUrl`（`dy.LoginURL`）和 `probeUrl`。action 仍是 companion，iOS 等旧客户端照旧。新增 `POST /api/v1/auth/{mode}/verified`：保存页面 Cookie，并让回复在 10 分钟内走页面（Douyin 刚验证完仍会扣 Go 客户端的请求，与桌面一致）。
+- Android 手机端：评论或回复失败带 `verify` 时显示「去验证」，弹出可见的抖音页（与隐藏签名页共用 Cookie），在页面里反复 fetch 被扣的那个请求，抖音脚本会在这个可见页面弹出验证码；判定规则照搬桌面 `verifyProbePassed`。通过后通知 core 并自动重试。电视遥控器点不了验证码，TV 端仍只给「连接桌面伴侣」。
+- 登录保存在已配对电脑上的账号，页面读请求走电脑，本机验证没用，所以不提供。
+- 用 Go 测试（模拟 Douyin 扣请求、模拟桥）和 Robolectric（点「去验证」、通过后重试拿到回复）验证。未在 Android 16 真机、真实账号上过一遍真验证码；验证通过后 Douyin 会放行多久、隐藏页与可见页是否总能共享通过状态，都还没实测。
+
+## 电脑关机后电视 T3 卡住（2026-12-15，#812）
+
+- 电视每 15 秒在伴侣事件流上 ping 一次电脑，10 秒没回就断开、算离线。以前电脑断电不会发 FIN，事件流要等 TCP 超时几分钟才断，期间 `Online()` 一直是真，T3 请求全发给已关机的电脑。离线后，打开了本机解析的电视直接走本机 DEX，不再先去连电脑。
+- tvbox 连桌面引擎的 HTTP 连接加了 5 秒建连超时。离线判定前发出的那次请求不再等系统几分钟的 connect 超时，失败后马上交给本机引擎。
+- 已配对但电脑离线、本机解析关闭时，片库报错改说「已配对的电脑现在不在线」，错误码仍是 `need_local_t3`，Android 报错页照旧给「本机解析 T3」一键开启。
+- 本机解析仍默认关闭：它会下载并以应用权限运行订阅里的代码（#690 的安全边界），由用户在报错页或设置里明确开启。
+- 用 synctest 模拟断电（连接静默、无 FIN）和 Go 测试（模拟订阅、模拟桥、离线伴侣）验证。未在真机电视和真实电脑断电下实测。
+
 ## Windows 开系统代理后 B 站无法播放（2026-12-15，#772）
 
 - Media Foundation 报 `0xc00d0035`（NS_E_SERVER_NOT_FOUND，网络源连不上本地回环代理）时，AVC 的 DASH 点播和 MP4 改走已有的 Source Reader 兜底：Go 下载整段写成本地文件，MF 只读文件、不再联网。红果的重试判定 `hgSourceReaderError` 同样收下这个错误码。

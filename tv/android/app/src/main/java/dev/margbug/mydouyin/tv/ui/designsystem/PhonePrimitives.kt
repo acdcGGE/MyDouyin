@@ -2,19 +2,63 @@ package dev.margbug.mydouyin.tv.ui.designsystem
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Velocity
+import kotlin.math.abs
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -144,7 +188,27 @@ fun PhoneIconButton(
     }
 }
 
-/** Pill chip with mode-accent 13% tint and 36% border when active. */
+/** Text in the phone type scale, so phone screens do not inherit the 10-foot TV typography. */
+@Composable
+fun PhoneText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = PhoneTypography.body,
+    color: Color = MyDouyinColors.current.textPrimary,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Ellipsis,
+    textAlign: TextAlign? = null,
+) {
+    BasicText(
+        text = text,
+        modifier = modifier,
+        style = style.copy(color = color, textAlign = textAlign ?: style.textAlign),
+        maxLines = maxLines,
+        overflow = overflow,
+    )
+}
+
+/** Filter chip matching iOS `FilterChipCell`: selected chips are a solid accent fill with contrast-safe ink. */
 @Composable
 fun PhoneChip(
     label: String,
@@ -152,13 +216,14 @@ fun PhoneChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     accent: Color = LocalAccent.current,
+    onAccent: Color = MyDouyinColors.onAccent,
     leadingIcon: ImageVector? = null,
     trailingIcon: ImageVector? = null,
 ) {
     val tokens = MyDouyinColors.current
-    val bg = if (selected) accent.copy(alpha = if (tokens.isDark) 0.20f else 0.13f) else tokens.surface
-    val border = if (selected) accent.copy(alpha = 0.42f) else tokens.hairline
-    val fg = if (selected) accent else tokens.textSecondary
+    val bg by animateColorAsState(if (selected) accent else tokens.surface, tween(160), label = "chipBg")
+    val border = if (selected) accent else tokens.hairline
+    val fg = if (selected) onAccent else tokens.textSecondary
     Row(
         modifier = modifier
             .height(32.dp)
@@ -174,15 +239,14 @@ fun PhoneChip(
         if (leadingIcon != null) {
             PhoneIcon(leadingIcon, null, Modifier.size(14.dp), tint = fg)
         }
-        Text(
+        PhoneText(
             text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
+            style = PhoneTypography.label.copy(
                 fontSize = 12.5.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             ),
             color = fg,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
         if (trailingIcon != null) {
             PhoneIcon(trailingIcon, null, Modifier.size(13.dp), tint = fg)
@@ -546,34 +610,142 @@ fun PhoneHairlineDivider(modifier: Modifier = Modifier.padding(start = 16.dp)) {
     )
 }
 
-/** Modal bottom sheet with scrim, 24dp top corners, drag handle, and BackHandler dismiss. */
+/** Receiver of [PhoneBottomSheet] content: [dismiss] slides the sheet out, then runs [then]. */
+class PhoneSheetScope internal constructor(
+    column: ColumnScope,
+    private val onDismissRequest: (then: () -> Unit) -> Unit,
+) : ColumnScope by column {
+    fun dismiss(then: () -> Unit = {}) = onDismissRequest(then)
+}
+
+private val SheetSpring = spring<Float>(dampingRatio = 0.86f, stiffness = 520f)
+
+/** Pull distance (fraction of the sheet's height) or fling speed that dismisses a dragged sheet. */
+private const val SHEET_DISMISS_FRACTION = 0.28f
+
+/** A player's sheet lets the picture show faintly through; 85% of the popover keeps its text at full contrast (#882). */
+@Composable
+internal fun overVideoSheetColor(): Color = MyDouyinColors.current.surfacePopover.copy(alpha = 0.85f)
+private val SheetDismissVelocity = 1100.dp
+
+/**
+ * Modal bottom sheet: springs in, follows a downward drag (from the grabber, the header or an
+ * inner list scrolled to its top) with the scrim fading in step, and dismisses past
+ * [SHEET_DISMISS_FRACTION] of its height or on a fast fling. [detent] fixes the height as a
+ * fraction of the window, at most [maxDetentHeight] (iOS custom detents: one fixed height, never
+ * expanding to full screen); null wraps the content up to 92%. Back and a scrim tap also dismiss.
+ * While open it holds off the swipe back of the page it covers.
+ */
 @Composable
 fun PhoneBottomSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    detent: Float? = null,
+    maxDetentHeight: Dp = Dp.Unspecified,
+    maxWidth: Dp = 640.dp,
     containerColor: Color = MyDouyinColors.current.surfacePopover,
-    content: @Composable ColumnScope.() -> Unit,
+    content: @Composable PhoneSheetScope.() -> Unit,
 ) {
     val tokens = MyDouyinColors.current
-    BackHandler(onBack = onDismiss)
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(tokens.scrim),
-    ) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val haptics = rememberPhoneHaptics()
+    val dismissVelocityPx = with(density) { SheetDismissVelocity.toPx() }
+    var sheetHeight by remember { mutableFloatStateOf(0f) }
+    // 0 = resting at its detent, 1 = fully off screen.
+    val hidden = remember { Animatable(1f) }
+    var dragPx by remember { mutableFloatStateOf(0f) }
+    var leaving by remember { mutableStateOf(false) }
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+
+    fun offsetPx(): Float = hidden.value * sheetHeight + dragPx
+
+    fun leave(then: () -> Unit = {}) {
+        if (leaving) return
+        leaving = true
+        scope.launch {
+            val start = if (sheetHeight > 0f) (offsetPx() / sheetHeight).coerceIn(0f, 1f) else 1f
+            dragPx = 0f
+            hidden.snapTo(start)
+            hidden.animateTo(1f, tween(220))
+            currentOnDismiss()
+            then()
+        }
+    }
+
+    fun settle(velocityY: Float) {
+        if (dragPx > sheetHeight * SHEET_DISMISS_FRACTION || velocityY > dismissVelocityPx) {
+            haptics.tap()
+            leave()
+            return
+        }
+        scope.launch {
+            animate(dragPx, 0f, initialVelocity = velocityY, animationSpec = SheetSpring) { v, _ -> dragPx = v }
+        }
+    }
+
+    LaunchedEffect(Unit) { hidden.animateTo(0f, SheetSpring) }
+    BackHandler { leave() }
+    val swipeBack = LocalPhoneSwipeBack.current
+    DisposableEffect(swipeBack) {
+        swipeBack?.let { it.sheets++ }
+        onDispose { swipeBack?.let { it.sheets-- } }
+    }
+
+    val dragState = rememberDraggableState { delta -> dragPx = (dragPx + delta).coerceAtLeast(0f) }
+    val nested = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y >= 0f || dragPx <= 0f) return Offset.Zero
+                val used = maxOf(available.y, -dragPx)
+                dragPx += used
+                return Offset(0f, used)
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (available.y <= 0f || source != NestedScrollSource.UserInput) return Offset.Zero
+                dragPx += available.y
+                return Offset(0f, available.y)
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragPx <= 0f) return Velocity.Zero
+                settle(available.y)
+                return available
+            }
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val visible = if (sheetHeight > 0f) 1f - (offsetPx() / sheetHeight).coerceIn(0f, 1f) else 0f
         Box(
             Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .pointerInput(onDismiss) { detectTapGestures { onDismiss() } },
+                .matchParentSize()
+                .graphicsLayer { alpha = visible }
+                .background(tokens.scrim)
+                .pointerInput(Unit) { detectTapGestures { leave() } },
         )
         val sheetShape = RoundedCornerShape(topStart = MyDouyinRadius.sheet, topEnd = MyDouyinRadius.sheet)
+        val heightMod = if (detent != null) Modifier.height(sheetDetentHeight(maxHeight, detent, maxDetentHeight)) else Modifier.heightIn(max = maxHeight * 0.92f)
         Column(
-            modifier = modifier
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .widthIn(max = maxWidth)
                 .fillMaxWidth()
+                .then(heightMod)
+                .onSizeChanged { sheetHeight = it.height.toFloat() }
+                .graphicsLayer { translationY = if (sheetHeight > 0f) offsetPx() else size.height.toFloat() }
                 .background(containerColor, sheetShape)
                 .border(1.dp, tokens.hairlineStrong, sheetShape)
-                .navigationBarsPadding(),
+                .pointerInput(Unit) { detectTapGestures {} }
+                .draggable(
+                    state = dragState,
+                    orientation = Orientation.Vertical,
+                    onDragStopped = { velocity -> settle(velocity) },
+                )
+                .nestedScroll(nested)
+                .navigationBarsPadding()
+                .then(modifier),
         ) {
             Box(
                 modifier = Modifier
@@ -583,7 +755,311 @@ fun PhoneBottomSheet(
                     .background(tokens.textTertiary)
                     .align(Alignment.CenterHorizontally),
             )
-            content()
+            PhoneSheetScope(this) { then -> leave(then) }.content()
+        }
+    }
+}
+
+private val RefreshTrigger = 72.dp
+private val RefreshRest = 52.dp
+
+/**
+ * Pull-to-refresh for phone lists built on nested scroll: pulling past the top of the inner
+ * list drags a spinner down; releasing beyond [RefreshTrigger] calls [onRefresh]. The spinner
+ * stays parked while [refreshing] is true.
+ */
+@Composable
+fun PhonePullToRefreshBox(
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    accent: Color = LocalAccent.current,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val density = LocalDensity.current
+    val triggerPx = with(density) { RefreshTrigger.toPx() }
+    val restPx = with(density) { RefreshRest.toPx() }
+    val scope = rememberCoroutineScope()
+    val haptics = rememberPhoneHaptics()
+    var pullPx by remember { mutableFloatStateOf(0f) }
+    val currentOnRefresh by rememberUpdatedState(onRefresh)
+    val currentRefreshing by rememberUpdatedState(refreshing)
+    var armed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(refreshing) {
+        animate(pullPx, if (refreshing) restPx else 0f, animationSpec = SheetSpring) { v, _ -> pullPx = v }
+    }
+
+    val nested = remember(enabled) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!enabled || available.y >= 0f || pullPx <= 0f || currentRefreshing) return Offset.Zero
+                val used = maxOf(available.y, -pullPx)
+                pullPx += used
+                return Offset(0f, used)
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (!enabled || available.y <= 0f || source != NestedScrollSource.UserInput || currentRefreshing) return Offset.Zero
+                pullPx = (pullPx + available.y * 0.5f).coerceAtMost(triggerPx * 1.6f)
+                if (!armed && pullPx >= triggerPx) {
+                    armed = true
+                    haptics.tick()
+                } else if (armed && pullPx < triggerPx) {
+                    armed = false
+                }
+                return Offset(0f, available.y)
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pullPx <= 0f || currentRefreshing) return Velocity.Zero
+                val fire = pullPx >= triggerPx
+                armed = false
+                if (fire) currentOnRefresh()
+                scope.launch {
+                    animate(pullPx, if (fire) restPx else 0f, animationSpec = SheetSpring) { v, _ -> pullPx = v }
+                }
+                return available
+            }
+        }
+    }
+
+    Box(modifier.nestedScroll(nested)) {
+        content()
+        if (pullPx > 0.5f) {
+            val progress = (pullPx / triggerPx).coerceIn(0f, 1f)
+            val spin = rememberInfiniteTransition(label = "refreshSpin")
+            val angle by spin.animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "refreshAngle")
+            val tokens = MyDouyinColors.current
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer {
+                        translationY = pullPx - size.height
+                        alpha = progress
+                    }
+                    .size(36.dp)
+                    .shadow(4.dp, CircleShape)
+                    .background(tokens.surfacePopover, CircleShape)
+                    .semantics {
+                        contentDescription = when {
+                            refreshing -> "正在刷新"
+                            armed -> "松开刷新"
+                            else -> "下拉刷新"
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(Modifier.size(20.dp).graphicsLayer { rotationZ = if (refreshing) angle else progress * 270f }) {
+                    drawArc(
+                        color = accent,
+                        startAngle = -90f,
+                        sweepAngle = if (refreshing) 280f else 300f * progress,
+                        useCenter = false,
+                        style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** A sheet's fixed height: [detent] of the window, at most [cap] when one is given (iOS `min(78%, 620pt)`). */
+internal fun sheetDetentHeight(window: Dp, detent: Float, cap: Dp): Dp {
+    val height = window * detent
+    return if (cap.isSpecified) minOf(height, cap) else height
+}
+
+/** iOS `attachPan(edgeWidth:)` default: a swipe back starts within this of the left edge. */
+val SwipeBackEdgeDefault = 32.dp
+
+/**
+ * iOS `InteractiveSwipeBack.handlePan`: finish past 30% of the width unless flung back faster
+ * than 300pt/s, or on a rightward fling over 650pt/s, whatever the distance.
+ */
+internal fun swipeBackCommits(progress: Float, velocityDpPerSec: Float): Boolean =
+    (progress > 0.30f && velocityDpPerSec >= -300f) || velocityDpPerSec > 650f
+
+/** A drag turns into a swipe back once it passes the slop rightward and mostly sideways (iOS: x > 1.15·|y|). */
+internal fun swipeBackClaims(dx: Float, dy: Float, slop: Float): Boolean = dx > slop && dx > abs(dy) * 1.15f
+
+/**
+ * What a page inside [PhoneSwipeBackContainer] says about its own swipe back (iOS
+ * `attachPan(allowFullWidth:shouldBegin:)`), set with [PhoneSwipeBackRulesEffect]. Positions are
+ * in root coordinates. An open [PhoneBottomSheet] counts itself in [sheets] and holds the swipe off.
+ */
+@Stable
+class PhoneSwipeBackRules {
+    var blocked by mutableStateOf(false)
+    var shouldBegin: (Offset) -> Boolean = { true }
+    var allowFullWidth: (Offset) -> Boolean = { false }
+    internal var sheets by mutableIntStateOf(0)
+    val active: Boolean get() = !blocked && sheets == 0
+}
+
+/** The swipe back of the page being composed; null outside a [PhoneSwipeBackContainer]. */
+val LocalPhoneSwipeBack = staticCompositionLocalOf<PhoneSwipeBackRules?> { null }
+
+/** Sets the enclosing page's swipe-back rules while this is composed; a no-op outside a container. */
+@Composable
+fun PhoneSwipeBackRulesEffect(
+    blocked: Boolean,
+    shouldBegin: (Offset) -> Boolean = { true },
+    allowFullWidth: (Offset) -> Boolean = { false },
+) {
+    val rules = LocalPhoneSwipeBack.current ?: return
+    val begin by rememberUpdatedState(shouldBegin)
+    val full by rememberUpdatedState(allowFullWidth)
+    SideEffect { rules.blocked = blocked }
+    DisposableEffect(rules) {
+        rules.shouldBegin = { begin(it) }
+        rules.allowFullWidth = { full(it) }
+        onDispose {
+            rules.blocked = false
+            rules.shouldBegin = { true }
+            rules.allowFullWidth = { false }
+        }
+    }
+}
+
+/**
+ * Interactive swipe back matching iOS `InteractiveSwipeBack.swift`: the page follows the finger,
+ * [underlay] slides in from −24% of the width under a fading dim, and the gesture commits
+ * ([onBack]) by [swipeBackCommits], else springs back.
+ *
+ * A swipe starts within [edgeWidth] of the left edge, ahead of the page's own gestures. Where the
+ * host's [allowFullWidth] or the page's [PhoneSwipeBackRules.allowFullWidth] allow it, it may start
+ * anywhere, but after the page's gestures: a control that takes the drag keeps it, and a scroller
+ * that runs out of room to the left hands its leftover over (nested scroll), as iOS leaves
+ * horizontally scrollable views alone. [shouldBegin] and the page's rules can refuse a start.
+ */
+@Composable
+fun PhoneSwipeBackContainer(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    edgeWidth: Dp = SwipeBackEdgeDefault,
+    allowFullWidth: (Offset) -> Boolean = { false },
+    shouldBegin: (Offset) -> Boolean = { true },
+    underlay: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val haptics = rememberPhoneHaptics()
+    val density = LocalDensity.current
+    val rules = remember { PhoneSwipeBackRules() }
+    var offsetPx by remember { mutableFloatStateOf(0f) }
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    var settling by remember { mutableStateOf(false) }
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    // Set at each down: whether a scroller's leftover rightward drag may move the page.
+    var nestedArmed by remember { mutableStateOf(false) }
+    val currentOnBack by rememberUpdatedState(onBack)
+    val currentFull by rememberUpdatedState(allowFullWidth)
+    val currentBegin by rememberUpdatedState(shouldBegin)
+
+    fun settle(velocityPx: Float) {
+        if (settling) return
+        settling = true
+        val commit = swipeBackCommits(offsetPx / widthPx, velocityPx / density.density)
+        scope.launch {
+            animate(offsetPx, if (commit) widthPx else 0f, initialVelocity = velocityPx, animationSpec = SheetSpring) { v, _ -> offsetPx = v }
+            if (commit) {
+                haptics.tap()
+                currentOnBack()
+            }
+            offsetPx = 0f
+            settling = false
+        }
+    }
+
+    val nested = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (offsetPx <= 0f || settling) return Offset.Zero
+                val dx = maxOf(available.x, -offsetPx)
+                offsetPx += dx
+                // The page holds still while it is being swiped away.
+                return Offset(dx, available.y)
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (!nestedArmed || settling || source != NestedScrollSource.UserInput) return Offset.Zero
+                if (offsetPx <= 0f && !swipeBackClaims(available.x, available.y, 0f)) return Offset.Zero
+                offsetPx = (offsetPx + available.x).coerceIn(0f, widthPx)
+                return Offset(available.x, 0f)
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (offsetPx <= 0f || settling) return Velocity.Zero
+                settle(available.x)
+                return available
+            }
+        }
+    }
+
+    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot() }) {
+        widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val progress = (offsetPx / widthPx).coerceIn(0f, 1f)
+
+        if (underlay != null && offsetPx > 0f) {
+            Box(Modifier.fillMaxSize().graphicsLayer { translationX = -0.24f * widthPx * (1f - progress) }) { underlay() }
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - progress }.background(Color(0x38000000)))
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationX = offsetPx
+                    shadowElevation = if (offsetPx > 0f) 16.dp.toPx() else 0f
+                }
+                .pointerInput(enabled, edgeWidth) {
+                    if (!enabled) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        nestedArmed = false
+                        if (settling || offsetPx > 0f) return@awaitEachGesture
+                        val start = origin + down.position
+                        if (!rules.active || !currentBegin(start) || !rules.shouldBegin(start)) return@awaitEachGesture
+                        val edge = down.position.x <= edgeWidth.toPx()
+                        val full = !edge && (currentFull(start) || rules.allowFullWidth(start))
+                        if (!edge && !full) return@awaitEachGesture
+                        nestedArmed = full
+                        // From the edge the swipe goes first; elsewhere the page's own gestures do.
+                        val pass = if (edge) PointerEventPass.Initial else PointerEventPass.Final
+                        val slop = viewConfiguration.touchSlop
+                        val tracker = VelocityTracker()
+                        tracker.addPosition(down.uptimeMillis, down.position)
+                        var dragging = false
+                        var yielded = false
+                        var total = Offset.Zero
+                        while (true) {
+                            val event = awaitPointerEvent(pass)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                            if (!change.pressed) break
+                            if (yielded) continue
+                            val delta = change.positionChangeIgnoreConsumed()
+                            total += delta
+                            if (!dragging) {
+                                when {
+                                    !edge && change.isConsumed -> yielded = true
+                                    swipeBackClaims(total.x, total.y, slop) -> dragging = true
+                                    abs(total.x) > slop || abs(total.y) > slop -> if (edge) return@awaitEachGesture else yielded = true
+                                }
+                                if (!dragging) continue
+                            }
+                            offsetPx = (offsetPx + delta.x).coerceIn(0f, widthPx)
+                            change.consume()
+                        }
+                        // A scroller's leftover may have moved the page without a fling to settle it.
+                        if (dragging || offsetPx > 0f) settle(tracker.calculateVelocity().x)
+                    }
+                }
+                .nestedScroll(nested),
+        ) {
+            CompositionLocalProvider(LocalPhoneSwipeBack provides rules) { content() }
         }
     }
 }

@@ -62,6 +62,7 @@ func (a *app) keepInTray() bool {
 // pauseForTray pauses what plays as the window goes to the tray, unless
 // 缩到托盘时继续播放 keeps it playing, as for music (#362).
 func (a *app) pauseForTray() {
+	a.blurAutoPause, a.blurResume = false, nil
 	if !a.trayKeepsPlaying {
 		a.pausePlayback()
 	}
@@ -69,14 +70,30 @@ func (a *app) pauseForTray() {
 }
 
 // minimizedToTray runs as the main window is minimized: with 最小化窗口时缩
-// 到托盘 on (#362) the window goes on to the tray, as a close does with 关闭
-// 窗口时缩到托盘. 小窗 minimizes the window itself, and 老板键 and a quit
-// hide it their own way. Without a tray the window stays minimized.
+// 到托盘 on (#362) the window goes on to the tray. Minimizing is leaving the
+// app, so 切走窗口时 still decides what plays (#785): 自动暂停 pauses it to
+// play on as the window comes back, 自动小窗播放 opens 小窗 instead of the
+// tray, the window left minimized for 小窗 to return to. 缩到托盘时继续播放
+// overrides both and plays on in the tray; with 不处理, or nothing for 小窗
+// to play, the tray pauses as a close does. 小窗 minimizes the window
+// itself, and 老板键 and a quit hide it their own way. Without a tray the
+// window stays minimized, and the blur that follows does 切走窗口时.
 func (a *app) minimizedToTray() {
 	if !a.minimizeToTray || a.pipOn || a.bossHidden || a.quitting || a.inTray {
 		return
 	}
-	if a.hideToTray() {
+	follow := !a.trayKeepsPlaying
+	if follow && a.blurAction == blurPip {
+		if a.leaveAs(blurPip); a.pipOn {
+			return
+		}
+	}
+	if !a.hideToTray() {
+		return
+	}
+	if follow && a.blurAction == blurPause {
+		a.leaveAs(blurPause)
+	} else {
 		a.pauseForTray()
 	}
 }
@@ -249,13 +266,19 @@ func (b *blurResumeClick) consumeClick(now time.Time) bool {
 // pauses what plays, with 自动小窗播放 it plays it on in 小窗, where
 // there is one. 小窗 open already, 老板键 and a quit are left alone.
 func (a *app) leftApp() {
-	// The tray has its own say on what plays (缩到托盘时继续播放).
+	// The tray decided what plays there as the window went (minimizedToTray).
 	if a.pipOn || a.stealth.hidMain || a.bossHidden || a.inTray || a.quitting {
 		return
 	}
+	a.leaveAs(a.blurAction)
+}
+
+// leaveAs does one of 切走窗口时's choices to what plays as the app is left.
+func (a *app) leaveAs(action string) {
 	a.blurClick.reset()
-	switch a.blurAction {
+	switch action {
 	case blurPause:
+		a.blurAutoPause = true
 		if a.blurResume == nil && (!a.isShortVideo() || a.shortPlays()) {
 			a.blurResume = a.pausePlayback()
 		}
@@ -280,6 +303,8 @@ func (a *app) shortPlays() bool {
 // it paused plays on, unless it plays already, and the 小窗 it opened
 // closes, the video back in the main window. What the user paused stays.
 func (a *app) cameBack() {
+	a.restoreExternalTray()
+	a.blurAutoPause = false
 	if resume := a.blurResume; resume != nil {
 		a.blurResume = nil
 		if a.playToggle() == nil {
@@ -295,6 +320,7 @@ func (a *app) cameBack() {
 }
 
 func (a *app) pauseOnScreenLock() {
+	a.blurResume = nil
 	a.screenLocked = true
 	a.screenLocks++
 	if !a.isShortVideo() || a.shortPlays() {
@@ -311,8 +337,22 @@ func (a *app) pauseOnScreenLock() {
 // pauseOnOpen captures whether playback should start paused when a stream
 // finishes opening, even if the screen has unlocked by then.
 func (a *app) pauseOnOpen() func() bool {
+	if a.reopeningPaused {
+		return func() bool { return true }
+	}
 	locked, locks := a.screenLocked, a.screenLocks
-	return func() bool { return locked || locks != a.screenLocks }
+	return func() bool {
+		if locked || locks != a.screenLocks || a.bossHidden {
+			return true
+		}
+		if a.blurAutoPause {
+			if a.blurResume == nil {
+				a.blurResume = a.playToggle()
+			}
+			return true
+		}
+		return a.inTray && !a.trayKeepsPlaying
+	}
 }
 
 // bossKey is 老板键 (#48): it pauses and hides the window and its Dock or
@@ -864,6 +904,20 @@ func (s trayMenuState) items(a *app) []*mygo.MenuItem {
 		}},
 	)
 	return items
+}
+
+// A Dock can restore or activate the window without a tray click.
+// Never call Show or Focus from inside those notifications.
+func (a *app) restoreExternalTray() {
+	if !a.inTray || a.bossHidden || a.quitting || (a.win != nil && (!a.win.IsVisible() || a.win.IsMinimized())) {
+		return
+	}
+	a.inTray = false
+	if a.win != nil {
+		mygo.App.Dock.Show()
+	}
+	a.syncTray()
+	a.syncFollowAway()
 }
 
 // showFromTray brings the window back from the tray, restored if it went

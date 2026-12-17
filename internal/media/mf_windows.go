@@ -275,8 +275,9 @@ type Live struct {
 
 	// split plays the sound of a stream the proxy split (SplitAudio); nil
 	// while Media Foundation plays it with the picture.
-	split *splitAudio
-	loop  bool
+	split    *splitAudio
+	restored bool // native player took over from split audio
+	loop     bool
 
 	// Loudness levelling (loudness_windows.go): the leveler drives the
 	// engine's volume, from LoudnessMeta or, without it, from the peaks
@@ -288,6 +289,19 @@ type Live struct {
 	appliedVol  float64       // the volume last handed the engine
 	lastEffVol  atomic.Uint64 // appliedVol's bits, for the meter
 	meterStop   chan struct{} // closes the meter loop; nil while none runs
+}
+
+func trackLive(l *Live, err error) (*Live, error) {
+	if err != nil {
+		return nil, err
+	}
+	l.group = playback
+	if !l.group.add(l, func() { l.Close() }) {
+		l.group = nil
+		l.Close()
+		return nil, context.Canceled
+	}
+	return l, nil
 }
 
 func newLive(vp windowsPlayer, release func(), vod bool, opts StreamOptions) *Live {
@@ -459,13 +473,18 @@ func (l *Live) SourcePlayer() *SourcePlayer {
 func (l *Live) UsedSourceReader() bool { return l.SourcePlayer() != nil }
 func (l *Live) IsLiveStream() bool     { return !l.vod }
 
-// Sync applies deferred seeks once Media Foundation has loaded metadata and
-// settles seeking state as the playhead reaches its target.
+// A split video (including its native replacement) can report a duration
+// before MF presents its opening picture at zero (#849). Other streams may
+// be audio only and never present a picture (#437).
+func (l *Live) seekOnMetadata() bool { return l.split == nil && !l.restored }
+
+// Sync applies deferred seeks and settles them as the playhead advances.
 func (l *Live) Sync() {
 	if !l.lockOpen() {
 		return
 	}
-	pending, hasSplit := l.hasPending, l.split != nil
+	hasSplit := l.split != nil
+	metadata := l.hasPending && l.seekOnMetadata()
 	needPos := l.seeking || hasSplit || l.heldCheck
 	wasParked := hasSplit && l.split.parked
 	vp := l.unlockPinned()
@@ -479,7 +498,8 @@ func (l *Live) Sync() {
 		unseen = video.Unseen(native)
 	}
 	vpReady := vp.Ready()
-	ready := pending && (vpReady || vp.Duration() > 0)
+	// Unseen requires MF's loaded-data event even without a window.
+	ready := vpReady || unseen || metadata && vp.Duration() > 0
 	var (
 		pos         time.Duration
 		dur         time.Duration
@@ -841,15 +861,15 @@ func (l *Live) Seek(at time.Duration) {
 			}
 		}
 	}
-	pending := !ready && dur == 0
-	if pending {
+	ready = ready || l.seekOnMetadata() && dur > 0
+	if !ready {
 		l.pendingSeek = at
 	}
-	l.hasPending = pending
+	l.hasPending = !ready
 	l.seeking, l.seekTarget, l.seekSince = true, at, now
-	l.heldCheck, l.seekPictures = !pending, pictures
+	l.heldCheck, l.seekPictures = ready, pictures
 	l.mu.Unlock()
-	if !pending {
+	if ready {
 		vp.Seek(at)
 	}
 }
@@ -1110,7 +1130,7 @@ func (l *Live) Close() error {
 			}
 		}
 		if vp != nil {
-			vp.Close()
+			closeWindowsPlayer(vp)
 		}
 		if l.group != nil {
 			l.group.done(l)
@@ -1268,9 +1288,20 @@ func ensureMF() error {
 	return mfInitErr
 }
 
-// Source Reader calls move between Go workers. Balance S_OK and S_FALSE
+// A canceled open or shutdown can release an engine on a Go worker
+// that never entered COM. Keep the UI thread's existing STA intact.
+func closeWindowsPlayer(vp windowsPlayer) {
+	if leave, err := enterMediaCOM(); err == nil {
+		defer leave()
+	} else {
+		VideoDiagf("player close: %v", err)
+	}
+	vp.Close()
+}
+
+// Media calls move between Go workers. Balance S_OK and S_FALSE
 // on the same thread, leaving an existing STA (RPC_E_CHANGED_MODE) alone.
-func enterReaderCOM() (func(), error) {
+func enterMediaCOM() (func(), error) {
 	runtime.LockOSThread()
 	hr, _, _ := procCoInitializeEx.Call(0, 0)
 	switch uint32(hr) {
@@ -1292,7 +1323,7 @@ func createSourceReader(path string, enableVideoProc bool) (uintptr, error) {
 		return 0, err
 	}
 	ensureMTAAnchor()
-	leave, err := enterReaderCOM()
+	leave, err := enterMediaCOM()
 	if err != nil {
 		return 0, err
 	}
@@ -1343,7 +1374,7 @@ func Open(path string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	leave, err := enterReaderCOM()
+	leave, err := enterMediaCOM()
 	if err != nil {
 		return nil, err
 	}
@@ -1511,7 +1542,7 @@ func (v *VideoDecoder) RewindTo(at time.Duration) error {
 	v.queued = ui.VideoFrame{}
 	v.at = max(0, at)
 	if v.reader != 0 {
-		leave, err := enterReaderCOM()
+		leave, err := enterMediaCOM()
 		if err != nil {
 			return err
 		}
@@ -1533,7 +1564,7 @@ func (v *VideoDecoder) Seek(at time.Duration) (time.Duration, error) {
 	if v.soft != nil {
 		return v.soft.Seek(at)
 	}
-	leave, err := enterReaderCOM()
+	leave, err := enterMediaCOM()
 	if err != nil {
 		return 0, err
 	}
@@ -1564,7 +1595,7 @@ func (v *VideoDecoder) Next() (ui.VideoFrame, error) {
 		v.queued = ui.VideoFrame{}
 		return f, nil
 	}
-	leave, err := enterReaderCOM()
+	leave, err := enterMediaCOM()
 	if err != nil {
 		return ui.VideoFrame{}, err
 	}
@@ -1694,13 +1725,14 @@ func (v *VideoDecoder) closeLocked() {
 		v.soft.file.Close()
 		v.soft = nil
 	}
-	if leave, err := enterReaderCOM(); err == nil {
+	// onClose releases the shutdown waiter's last reference. Leave COM first.
+	if v.onClose != nil {
+		defer v.onClose()
+	}
+	if leave, err := enterMediaCOM(); err == nil {
 		defer leave()
 	}
 	mfRelease(&v.reader)
-	if v.onClose != nil {
-		v.onClose()
-	}
 }
 
 type AudioDecoder struct {
@@ -1792,7 +1824,7 @@ func (a *AudioDecoder) SetPosition(frame int64) error {
 	a.at = time.Duration(float64(max(0, frame)) / sampleRate * float64(time.Second))
 	a.eos = false
 	if a.reader != 0 {
-		leave, err := enterReaderCOM()
+		leave, err := enterMediaCOM()
 		if err != nil {
 			return err
 		}
@@ -1820,7 +1852,7 @@ func (a *AudioDecoder) Read(samples []float32) (int, error) {
 	if a.eos {
 		return 0, io.EOF
 	}
-	leave, err := enterReaderCOM()
+	leave, err := enterMediaCOM()
 	if err != nil {
 		return 0, err
 	}
@@ -1923,7 +1955,7 @@ func (a *AudioDecoder) Close() error {
 	defer a.mu.Unlock()
 	a.closed = true
 	a.pending = nil
-	if leave, err := enterReaderCOM(); err == nil {
+	if leave, err := enterMediaCOM(); err == nil {
 		defer leave()
 	}
 	mfRelease(&a.reader)
