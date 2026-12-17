@@ -758,7 +758,7 @@ func parseClock(s string) time.Duration {
 	var total time.Duration
 	for _, p := range parts {
 		n, err := strconv.Atoi(strings.TrimSpace(p))
-		if err != nil || n < 0 {
+		if err != nil || n < 0 || n > 1_000_000 {
 			return 0
 		}
 		total = total*60 + time.Duration(n)*time.Second
@@ -1017,7 +1017,16 @@ func (c *Client) allVideos(ctx context.Context, page int) (Page, error) {
 	if len(ids) == 0 {
 		return Page{}, errors.New("acfun: no channels")
 	}
+	if page < 1 {
+		page = 1
+	}
+	if page > 100 {
+		return Page{}, errors.New("acfun: page too deep")
+	}
 	jobs := page * len(ids)
+	if jobs <= 0 || jobs > 2000 {
+		return Page{}, errors.New("acfun: too many channel requests")
+	}
 	results := make(chan []channelVideo, jobs)
 	sem := make(chan struct{}, 6)
 	failures := make(chan struct{}, jobs)
@@ -1166,8 +1175,10 @@ func (c *Client) SearchArticles(ctx context.Context, keyword string, page int) (
 		return nil, false, err
 	}
 	var env struct {
-		Result      int `json:"result"`
-		TotalNum    int `json:"totalNum"`
+		Result      int    `json:"result"`
+		ErrorMsg    string `json:"error_msg"`
+		Msg         string `json:"msg"`
+		TotalNum    int    `json:"totalNum"`
 		ArticleList []struct {
 			ContentID        flexString `json:"contentId"`
 			Title            string     `json:"title"`
@@ -1182,6 +1193,10 @@ func (c *Client) SearchArticles(ctx context.Context, keyword string, page int) (
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, false, err
+	}
+	if env.Result != 0 {
+		msg := firstNonEmpty(env.ErrorMsg, env.Msg, "加载文章搜索结果失败")
+		return nil, false, errors.New("acfun: " + msg)
 	}
 	items := make([]Article, 0, len(env.ArticleList))
 	for _, it := range env.ArticleList {
@@ -1347,6 +1362,25 @@ func (c *Client) getRaw(ctx context.Context, u string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
 
+// getBrowserHTML fetches a document with real-browser navigation headers;
+// AcFun serves bangumi SSR blobs only to requests that look like a browser.
+func (c *Client) getBrowserHTML(ctx context.Context, u string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	c.browserHeaders(req)
+	resp, err := c.client().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, statusError(resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+}
+
 func (c *Client) postJSON(ctx context.Context, path string, form url.Values) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, BaseURL+path, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -1425,7 +1459,7 @@ func (c *Client) Play(ctx context.Context, videoID string) (Play, error) {
 			VideoID:         vid,
 			ChannelID:       strings.TrimSpace(info.Channel.ParentID.String()),
 			ChannelName:     plainText(info.Channel.ParentName),
-			AuthorID:        strings.TrimSpace(info.User.Href.String()),
+			AuthorID:        authorIDFromHref(info.User.Href.String()),
 			AuthorAvatar:    cleanCover(info.User.HeadURL),
 			AuthorFans:      strings.TrimSpace(info.User.FanCount),
 			AuthorFollowing: info.User.IsFollowing,
@@ -1449,8 +1483,7 @@ func (c *Client) Play(ctx context.Context, videoID string) (Play, error) {
 	if link == "" {
 		return Play{}, errors.New("acfun: no play address")
 	}
-	u, err := url.Parse(link)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
+	if _, ok := validMediaURL(link); !ok {
 		return Play{}, errors.New("acfun: invalid play address")
 	}
 	return Play{
@@ -1464,7 +1497,7 @@ func (c *Client) Play(ctx context.Context, videoID string) (Play, error) {
 		VideoID:         strings.TrimSpace(info.CurrentVideoInfo.ID.String()),
 		ChannelID:       strings.TrimSpace(info.Channel.ParentID.String()),
 		ChannelName:     plainText(info.Channel.ParentName),
-		AuthorID:        strings.TrimSpace(info.User.Href.String()),
+		AuthorID:        authorIDFromHref(info.User.Href.String()),
 		AuthorAvatar:    cleanCover(info.User.HeadURL),
 		AuthorFans:      strings.TrimSpace(info.User.FanCount),
 		AuthorFollowing: info.User.IsFollowing,
@@ -1743,13 +1776,25 @@ func pickStream(sets []ksSet) (string, string) {
 }
 
 // streamSources lists every definition the page offers for the player's menu.
+// validMediaURL accepts only https addresses with a host, matching Play's
+// check, so a malformed or tampered manifest cannot hand the player a file://
+// or plain-http URL.
+func validMediaURL(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", false
+	}
+	return raw, true
+}
+
 func streamSources(sets []ksSet) []Source {
 	var out []Source
 	seen := map[string]bool{}
 	for _, set := range sets {
 		for _, r := range set.Representation {
-			u := strings.TrimSpace(r.URL)
-			if u == "" || seen[u] {
+			u, ok := validMediaURL(r.URL)
+			if !ok || seen[u] {
 				continue
 			}
 			seen[u] = true
@@ -3121,7 +3166,7 @@ func (c *Client) articleFromSSR(ctx context.Context, articleID string) (Article,
 		Title:       plainText(info.Title),
 		Cover:       cleanCover(info.CoverURL),
 		Author:      plainText(info.User.Name),
-		AuthorID:    strings.TrimLeft(info.User.Href, "/u/"),
+		AuthorID:    authorIDFromHref(info.User.Href),
 		Avatar:      cleanCover(firstNonEmpty(info.User.Head, info.User.Avatar)),
 		Time:        strings.TrimSpace(info.Create),
 		Channel:     plainText(chName),
@@ -3163,9 +3208,23 @@ func articleChannelName(raw json.RawMessage) string {
 		ParentName string `json:"parentName"`
 	}
 	if json.Unmarshal(raw, &many) == nil && len(many) > 0 {
-		return many[0].Name
+		return firstNonEmpty(many[0].Name, many[0].ParentName)
 	}
 	return ""
+}
+
+// authorIDFromHref extracts the numeric uid from the various href shapes
+// AcFun returns: "/u/123", a full URL ending in /u/123, or a bare "123".
+func authorIDFromHref(href string) string {
+	href = strings.TrimSpace(href)
+	if i := strings.LastIndex(href, "/u/"); i >= 0 {
+		href = href[i+3:]
+	}
+	href = strings.Trim(href, "/")
+	if i := strings.IndexAny(href, "?#"); i >= 0 {
+		href = href[:i]
+	}
+	return href
 }
 
 var (
@@ -3590,7 +3649,8 @@ func (c *Client) FollowedLiveRooms(ctx context.Context) ([]LiveRoom, error) {
 		return nil, err
 	}
 	var env struct {
-		Result    int `json:"result"`
+		Result    int    `json:"result"`
+		ErrorMsg  string `json:"error_msg"`
 		LiveUsers []struct {
 			LiveID    string     `json:"liveId"`
 			Title     string     `json:"title"`
@@ -3605,6 +3665,10 @@ func (c *Client) FollowedLiveRooms(ctx context.Context) ([]LiveRoom, error) {
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, err
+	}
+	if env.Result != 0 {
+		msg := firstNonEmpty(env.ErrorMsg, "加载关注直播失败")
+		return nil, errors.New("acfun: " + msg)
 	}
 	out := make([]LiveRoom, 0, len(env.LiveUsers))
 	for _, it := range env.LiveUsers {
@@ -3700,8 +3764,8 @@ func (c *Client) LivePlay(ctx context.Context, authorID string) (Play, error) {
 	bestLabel := ""
 	for _, m := range manifest.LiveAdaptiveManifest {
 		for _, r := range m.AdaptationSet.Representation {
-			u := strings.TrimSpace(r.URL)
-			if u == "" {
+			u, ok := validMediaURL(r.URL)
+			if !ok {
 				continue
 			}
 			label := strings.TrimSpace(r.Name)
@@ -3857,7 +3921,7 @@ func (c *Client) TheaterSeries(ctx context.Context, bangumiID string) (TheaterSe
 	if !videoIDRe.MatchString(bangumiID) {
 		return TheaterSeries{}, errors.New("acfun: invalid bangumi id")
 	}
-	raw, err := c.getRaw(ctx, BaseURL+"/bangumi/aa"+bangumiID)
+	raw, err := c.getBrowserHTML(ctx, BaseURL+"/bangumi/aa"+bangumiID)
 	if err != nil {
 		return TheaterSeries{}, err
 	}
@@ -3953,7 +4017,7 @@ func (c *Client) TheaterPlay(ctx context.Context, videoID, bangumiID, mkey strin
 		return Play{}, err
 	}
 	link, quality := pickStream(parsed.AdaptationSet)
-	if link == "" {
+	if _, ok := validMediaURL(link); !ok {
 		return Play{}, errors.New("acfun: no play address")
 	}
 	return Play{URL: link, Quality: quality, VideoID: videoID, Sources: streamSources(parsed.AdaptationSet)}, nil
@@ -3969,6 +4033,9 @@ func (c *Client) BangumiEpisodeInfo(ctx context.Context, bangumiID, videoID stri
 	videoID = strings.TrimSpace(videoID)
 	if bangumiID == "" || videoID == "" {
 		return Play{}, errors.New("acfun: bangumiID and videoID are both required")
+	}
+	if !videoIDRe.MatchString(bangumiID) || !videoIDRe.MatchString(videoID) {
+		return Play{}, errors.New("acfun: invalid bangumi or video id")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, BaseURL+"/bangumi/aa"+bangumiID, nil)
 	if err != nil {

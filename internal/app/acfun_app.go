@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -81,6 +83,7 @@ type acfunApp struct {
 	likedTab int
 	// likedSync scans 观看历史 and 收藏 for likes made outside MyAcFun.
 	likedSync  acfunLikeSync
+	sessMu     sync.Mutex         // guards session/stop, which goroutines read via sessionCtx
 	session    context.Context    // cancelled when the mode is suspended or closed
 	stop       context.CancelFunc // its cancel; activate restarts it
 	durCache   map[string]time.Duration
@@ -100,6 +103,7 @@ type acfunApp struct {
 	logoutBusy     bool
 	webLogin       *mygo.WebView
 	webLoginGen    int
+	authSeq        atomic.Int64 // bumped on every login/logout/expiry; stale callbacks check it
 	webLoginCancel context.CancelFunc
 	webLoginStatus string
 	webLoginErr    string
@@ -559,6 +563,7 @@ type acfunLikeSync struct {
 	scanning bool
 	progress int
 	total    int
+	gen      int
 }
 
 // acfunHistory is the signed-in user's 观看历史 list.
@@ -766,26 +771,42 @@ func newAcfunApp(a *app) *acfunApp {
 // page load still in flight does not hold a connection for its whole timeout
 // after the user has switched modes; the next visit calls this again.
 func (d *acfunApp) activate() {
-	if d == nil || (d.session != nil && d.session.Err() == nil) {
+	if d == nil {
+		return
+	}
+	d.sessMu.Lock()
+	defer d.sessMu.Unlock()
+	if d.session != nil && d.session.Err() == nil {
 		return
 	}
 	d.session, d.stop = context.WithCancel(context.Background())
 }
 
 func (d *acfunApp) suspend() {
-	if d != nil && d.stop != nil {
-		d.stop()
-		d.stop = nil
+	if d == nil {
+		return
+	}
+	d.sessMu.Lock()
+	stop := d.stop
+	d.stop = nil
+	d.sessMu.Unlock()
+	if stop != nil {
+		stop()
 	}
 }
 
 // sessionCtx is context.WithTimeout on the mode's session, so every loader dies
 // with the mode. A nil session (a test's acfunApp literal) falls back to a
-// plain background context.
+// plain background context, but a cancelled one stays cancelled: falling back
+// to Background there would let a suspended mode keep issuing requests.
 func (d *acfunApp) sessionCtx(timeout time.Duration) (context.Context, context.CancelFunc) {
 	parent := context.Background()
-	if d != nil && d.session != nil && d.session.Err() == nil {
-		parent = d.session
+	if d != nil {
+		d.sessMu.Lock()
+		if d.session != nil {
+			parent = d.session
+		}
+		d.sessMu.Unlock()
 	}
 	return context.WithTimeout(parent, timeout)
 }
@@ -1071,7 +1092,7 @@ func (a *app) acfunLoadBanana(d *acfunApp, kind int, force bool) {
 		return
 	}
 	l := &d.banana[kind]
-	if l.loading || (l.loaded && !force) {
+	if (l.loading && !force) || (l.loaded && !force) {
 		return
 	}
 	if l.period == "" {
@@ -1421,6 +1442,7 @@ func (a *app) acfunLoadSearchArticles(d *acfunApp, page int) {
 		l.err = ""
 	}
 	query := d.searchQuery
+	l.gen++
 	gen := l.gen
 	go func() {
 		ctx, cancel := d.sessionCtx(20 * time.Second)
@@ -1457,6 +1479,7 @@ func (a *app) acfunLoadSearchUsers(d *acfunApp, page int) {
 		l.err = ""
 	}
 	query := d.searchQuery
+	l.gen++
 	gen := l.gen
 	go func() {
 		ctx, cancel := d.sessionCtx(20 * time.Second)
@@ -1490,6 +1513,7 @@ func (a *app) acfunLoadSearchTheaters(d *acfunApp) {
 	l := &d.searchTheaters
 	l.loading, l.err = true, ""
 	query := d.searchQuery
+	l.gen++
 	gen := l.gen
 	go func() {
 		ctx, cancel := d.sessionCtx(20 * time.Second)
@@ -1518,6 +1542,7 @@ func (a *app) acfunLoadSearchLive(d *acfunApp) {
 	}
 	l := &d.searchLive
 	l.loading, l.err = true, ""
+	l.gen++
 	gen := l.gen
 	go func() {
 		ctx, cancel := d.sessionCtx(20 * time.Second)
@@ -1625,6 +1650,7 @@ func (a *app) acfunLoadHistory(d *acfunApp, page int) {
 	if page <= 1 {
 		l.err = ""
 	}
+	l.gen++
 	gen := l.gen
 	go func() {
 		ctx, cancel := d.sessionCtx(20 * time.Second)
@@ -1794,6 +1820,7 @@ func (a *app) acfunLoadShows(d *acfunApp) {
 	}
 	l := &d.shows
 	l.loading, l.err = true, ""
+	l.gen++
 	gen := l.gen
 	go func() {
 		ctx, cancel := d.sessionCtx(20 * time.Second)
@@ -1852,6 +1879,7 @@ func (a *app) acfunLoadFollowLive(d *acfunApp) {
 	}
 	l := &d.followLive
 	l.loading, l.err = true, ""
+	l.gen++
 	gen := l.gen
 	go func() {
 		ctx, cancel := d.sessionCtx(20 * time.Second)
@@ -1882,6 +1910,7 @@ func (a *app) acfunLoadFeedPage(d *acfunApp, cursor string) {
 	if cursor == "" {
 		l.err = ""
 	}
+	l.gen++
 	gen := l.gen
 	go func() {
 		ctx, cancel := d.sessionCtx(20 * time.Second)
@@ -1914,6 +1943,7 @@ func (a *app) acfunLoadFavorites(d *acfunApp) {
 	}
 	l := &d.favorites
 	l.loading, l.err = true, ""
+	l.gen++
 	gen := l.gen
 	go func() {
 		ctx, cancel := d.sessionCtx(20 * time.Second)
@@ -1948,6 +1978,7 @@ func (a *app) acfunLoadNotices(d *acfunApp) {
 	l.loading, l.err = true, ""
 	l.replyCommentID = 0
 	kind := []int{acfun.MessageComments, acfun.MessageMentions, acfun.MessageLikes, acfun.MessageNotices}[l.tab]
+	l.gen++
 	gen := l.gen
 	go func() {
 		ctx, cancel := d.sessionCtx(20 * time.Second)
@@ -2466,7 +2497,10 @@ func (a *app) acfunSubmitComment(d *acfunApp) {
 		return
 	}
 	dp.commentBusy = true
-	videoID := dp.video.ID
+	sourceID := dp.comments.sourceID
+	if sourceID == "" {
+		sourceID = dp.video.ID
+	}
 	sourceType := dp.comments.sourceType
 	if sourceType == "" {
 		sourceType = "3"
@@ -2474,7 +2508,7 @@ func (a *app) acfunSubmitComment(d *acfunApp) {
 	replyTo := dp.comments.replyTo
 	go func() {
 		ctx, cancel := d.sessionCtx(20 * time.Second)
-		err := d.svc.ReplyComment(ctx, videoID, sourceType, text, replyTo)
+		err := d.svc.ReplyComment(ctx, sourceID, sourceType, text, replyTo)
 		cancel()
 		a.post(func() {
 			if a.ac != d || d.player != dp {
@@ -3259,6 +3293,10 @@ func (a *app) acfunLoadArticle(d *acfunApp, ar *acfunArticle) {
 				// (from a feed jump) we keep what we have and stay silent so
 				// the reader page doesn't show a scary red bubble.
 				if had {
+					// The body came from the feed; the rail still needs its
+					// comments/posts or it stays on "载入评论中…" forever.
+					a.acfunLoadArticleComments(d, ar, 1)
+					a.acfunLoadArticlePosts(d, ar)
 					return
 				}
 				ar.err = "加载失败：AcFun 文章接口暂时不可用"
@@ -3396,13 +3434,18 @@ func (a *app) acfunEnsureEmotions(d *acfunApp) {
 			}
 			d.emoLoading = false
 			if err != nil {
+				// A suspend cancels the request; that is not a dead endpoint.
+				if errors.Is(err, context.Canceled) {
+					return
+				}
 				log.Printf("acfun: emoticon table: %v", err)
 				d.emoNext = time.Now().Add(acfunEmoTryAgain)
 				return
 			}
-			if len(m) > 0 {
-				d.emo = m
+			if m == nil {
+				m = map[string]string{}
 			}
+			d.emo = m
 		})
 	}()
 }
@@ -3503,6 +3546,8 @@ func (a *app) acfunScanLikes(d *acfunApp, force bool) {
 		return
 	}
 	st := &d.likedSync
+	st.gen++
+	gen := st.gen
 	st.scanning, st.progress, st.total = true, 0, 0
 
 	type candidate struct {
@@ -3563,7 +3608,7 @@ func (a *app) acfunScanLikes(d *acfunApp, force bool) {
 			}
 		}
 		a.post(func() {
-			if a.ac == d {
+			if a.ac == d && st.gen == gen {
 				st.total = len(cands)
 			}
 		})
@@ -3612,7 +3657,7 @@ func (a *app) acfunScanLikes(d *acfunApp, force bool) {
 					}
 				}
 				a.post(func() {
-					if a.ac != d {
+					if a.ac != d || st.gen != gen {
 						return
 					}
 					st.progress++
@@ -3622,7 +3667,7 @@ func (a *app) acfunScanLikes(d *acfunApp, force bool) {
 		wg.Wait()
 
 		a.post(func() {
-			if a.ac != d {
+			if a.ac != d || st.gen != gen {
 				return
 			}
 			// Prepend in reverse so the first candidate ends on top.
@@ -4621,7 +4666,7 @@ func (a *app) acfunStartLiveDanmaku(d *acfunApp, dp *acfunPlayer) {
 					found := false
 					for i, u := range dp.side.contributors {
 						if u.ID == uid {
-							if acfunCoinValue(u.Note)+coins >= acfunCoinValue(u.Note) {
+							if coins > 0 {
 								dp.side.contributors[i].Note = formatAcCoins(acfunCoinValue(u.Note) + coins)
 							}
 							found = true

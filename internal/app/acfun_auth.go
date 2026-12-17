@@ -90,6 +90,10 @@ func (a *app) acfunFetchProfile(d *acfunApp) {
 	if !ok || !auth.LoggedIn() {
 		return
 	}
+	// The check can take up to 15s; if the session changed meanwhile (logout,
+	// a fresh login, expiry), its answer belongs to the old session and must
+	// not clear or overwrite the new one.
+	gen := d.authSeq.Load()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), acfunRequestTimeout)
 		acc, err := auth.Profile(ctx)
@@ -102,7 +106,7 @@ func (a *app) acfunFetchProfile(d *acfunApp) {
 			switch {
 			case errors.Is(err, acfun.ErrNotSignedIn), errors.Is(err, acfun.ErrUnauthorized):
 				a.post(func() {
-					if a.ac == d {
+					if a.ac == d && d.authSeq.Load() == gen {
 						a.acfunExpireSession(d)
 					}
 				})
@@ -114,7 +118,7 @@ func (a *app) acfunFetchProfile(d *acfunApp) {
 			return
 		}
 		a.post(func() {
-			if a.ac != d || !d.signedIn {
+			if a.ac != d || !d.signedIn || d.authSeq.Load() != gen {
 				return
 			}
 			d.account = acc
@@ -127,6 +131,7 @@ func (a *app) acfunExpireSession(d *acfunApp) {
 	if d == nil {
 		return
 	}
+	d.authSeq.Add(1)
 	if auth, ok := d.svc.(acfun.AuthService); ok {
 		auth.SetCookies(nil)
 	}
@@ -140,6 +145,7 @@ func (a *app) acfunExpireSession(d *acfunApp) {
 	}
 	d.signedIn = false
 	d.account = acfun.Account{}
+	a.acfunDropAccountData(d)
 	a.toast = "AcFun 登录已过期，请重新登录"
 }
 
@@ -214,6 +220,7 @@ func (a *app) acfunRestartWebLogin(d *acfunApp) {
 	a.acfunCloseLogin(d)
 	d.loginOpen = true
 	d.webLoginStatus = "请在下方页面完成登录，成功后自动保存"
+	d.webLoginErr = ""
 	a.acfunStartWebLogin(d)
 }
 
@@ -238,6 +245,9 @@ func (a *app) acfunStartWebLogin(d *acfunApp) {
 	d.webLoginCancel = cancel
 	d.webLoginGen++
 	gen := d.webLoginGen
+	// Session epoch: restores and results below only apply while no newer
+	// login/logout/expiry happened.
+	authGen := d.authSeq.Add(1)
 	auth := d.svc.(acfun.AuthService)
 	// previous is the session the client held before this dialog: a failed (or
 	// abandoned) validation restores it rather than leaving an unverified
@@ -302,7 +312,9 @@ func (a *app) acfunStartWebLogin(d *acfunApp) {
 			acc, perr := auth.Profile(sctx)
 			scancel()
 			if ctx.Err() != nil {
-				auth.SetCookies(previous)
+				if d.authSeq.Load() == authGen {
+					auth.SetCookies(previous)
+				}
 				return
 			}
 			if perr != nil || strings.TrimSpace(acc.UserID) == "" {
@@ -310,7 +322,9 @@ func (a *app) acfunStartWebLogin(d *acfunApp) {
 				// challenge, a half-finished login, or the network failed. Save
 				// nothing — an unverified token in acfun-cookies.json shows as
 				// "signed in" today and as "logged out" on the next launch.
-				auth.SetCookies(previous)
+				if d.authSeq.Load() == authGen {
+					auth.SetCookies(previous)
+				}
 				msg := "登录校验失败："
 				switch {
 				case perr == nil:
@@ -333,8 +347,11 @@ func (a *app) acfunStartWebLogin(d *acfunApp) {
 			a.post(func() {
 				if a.ac != d || d.webLoginGen != gen || !d.loginOpen {
 					// The dialog was closed while the profile was in flight: do
-					// not keep a session the UI never acknowledged.
-					auth.SetCookies(previous)
+					// not keep a session the UI never acknowledged (unless a
+					// newer login already replaced it).
+					if d.authSeq.Load() == authGen {
+						auth.SetCookies(previous)
+					}
 					return
 				}
 				a.acfunOnLogin(d, cookies, acc)
@@ -373,6 +390,7 @@ func (a *app) acfunOnLogin(d *acfunApp, cookies map[string]string, acc acfun.Acc
 	if !ok {
 		return
 	}
+	d.authSeq.Add(1)
 	auth.SetCookies(cookies)
 	// A session change invalidates everything that was recorded for the account
 	// that was signed in before it.
@@ -393,6 +411,7 @@ func (a *app) acfunLogout(d *acfunApp) {
 		return
 	}
 	d.logoutBusy = true
+	d.authSeq.Add(1)
 	if auth, ok := d.svc.(acfun.AuthService); ok {
 		auth.SetCookies(nil)
 	}
@@ -427,9 +446,16 @@ func (a *app) acfunDropAccountData(d *acfunApp) {
 	a.acfunHistory = nil
 	a.acfunLikeScanAt = 0
 	if d != nil {
+		if d.scanCancel != nil {
+			d.scanCancel()
+			d.scanCancel = nil
+		}
 		d.history = acfunHistory{}
 		d.shows = acfunShowList{}
 		d.favorites = acfunFavorites{}
+		d.notices = acfunNotices{}
+		d.follow = acfunFeed{}
+		d.followLive = acfunFollowLive{}
 		d.likedSync = acfunLikeSync{}
 		d.laterList = ui.ListState{}
 		d.likedList = ui.ListState{}

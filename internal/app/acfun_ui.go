@@ -510,7 +510,7 @@ func (a *app) acfunSearchUsersView(c *ui.Context, d *acfunApp) {
 					text = l.err
 				case l.loading:
 					text = "载入中…"
-				case l.loaded && len(l.items) == 0:
+				case l.loaded && n == 0:
 					text = "没有找到相关UP主"
 				case l.loaded && !l.hasMore:
 					text = "没有更多了"
@@ -1507,10 +1507,13 @@ func (a *app) acfunGrid(c *ui.Context, d *acfunApp, l *acfunList, more, retry fu
 	switch {
 	case opt.key != "":
 		gridKey = opt.key
-	case d.searching:
-		gridKey = "search:" + d.searchQuery
 	case d.user != nil:
 		gridKey = "user:" + d.user.id
+		if d.user.search != "" {
+			gridKey += ":" + d.user.search
+		}
+	case d.searching:
+		gridKey = "search:" + d.searchQuery
 	case d.section == 2:
 		gridKey = "monkey"
 	}
@@ -3074,7 +3077,7 @@ func (a *app) acfunUserFollows(c *ui.Context, d *acfunApp, u *acfunUserPage, fan
 		l.list.KeepOffset = true
 		ui.List(c.Key(fmt.Sprintf("acfun-user-follows:%v", fans)), &l.list, len(l.items)+1, func(i int) {
 			if i >= len(l.items) {
-				if l.hasMore && !l.loading {
+				if l.hasMore && !l.loading && l.err == "" {
 					a.acfunLoadUserFollows(d, fans, l.page+1)
 				}
 				ui.Row(c).Height(44).Center().Children(func() {
