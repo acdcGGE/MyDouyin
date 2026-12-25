@@ -11,6 +11,7 @@ async function attach(media, url, hls, signal, fail) {
     media.src = url
     return
   }
+  unload(media) // the last episode's, until hls.js is in
   const { default: Hls } = await import('./hls.min.mjs')
   if (signal.aborted) return
   if (!Hls.isSupported()) {
@@ -27,6 +28,35 @@ async function attach(media, url, hls, signal, fail) {
   player.attachMedia(media)
 }
 
+// Hongguo serves only HEVC. Edge and Chrome decode HEVC only where the
+// graphics hardware does, even with the HEVC Video Extension installed, and
+// otherwise play its sound under the cover with no picture (#944).
+const hevc = /^(hvc1|hev1|hevc|h\.?265|bytevc1)\b/i
+const hevcMP4 = 'video/mp4; codecs="hvc1.1.6.L93.B0"'
+
+function canDecode(video, codec) {
+  return !hevc.test(codec) || video.canPlayType(hevcMP4) !== '' || !!globalThis.MediaSource?.isTypeSupported(hevcMP4)
+}
+
+// The gateway's H.264 transcode, from /session: 'auto' when the browser shows
+// no HEVC picture, 'force' for every HEVC stream, 'off', or 'no-ffmpeg'.
+let transcode = 'off'
+export function setTranscode(state) { transcode = state || 'off' }
+
+function noPicture(codec, converted) {
+  if (!hevc.test(codec)) return `当前浏览器无法解码这个视频的画面（${codec}），请切换画质或换用其他设备观看。`
+  if (converted) return '服务器转成 H.264 后仍没有画面，请换用手机、电视端观看。'
+  const base = '当前浏览器无法解码 HEVC（H.265）视频，只能听到声音、看不到画面。Edge 和 Chrome 只用显卡硬件解码 HEVC，装了「HEVC 视频扩展」仍无画面说明显卡或驱动不支持。'
+  if (transcode === 'no-ffmpeg') return base + 'NAS 已开启 H.264 转码，但容器里没有 ffmpeg，请改用官方 Web 镜像，或换用手机、电视端观看。'
+  return base + '可在 NAS 部署时设置 MYDOUYIN_WEB_TRANSCODE_H264=auto 让服务器转成 H.264，或换用手机、电视端观看。'
+}
+
+function playedSec(media) {
+  let sec = 0
+  for (let i = 0; i < media.played.length; i++) sec += media.played.end(i) - media.played.start(i)
+  return sec
+}
+
 function syncAudio(video, audio, resume, signal) {
   const align = () => {
     if (Math.abs(audio.currentTime - video.currentTime) > 0.2) audio.currentTime = video.currentTime
@@ -35,8 +65,11 @@ function syncAudio(video, audio, resume, signal) {
     audio.muted = video.muted
     audio.volume = video.volume
   }
+  // The audio's own load resets its speed to its default: keep both on the video's.
+  const rate = () => { audio.defaultPlaybackRate = audio.playbackRate = video.playbackRate }
   const start = () => {
     if (video.paused || !audio.paused || signal.aborted) return
+    rate()
     align()
     audio.play().catch(err => {
       if (err.name === 'AbortError' || signal.aborted) return
@@ -45,8 +78,9 @@ function syncAudio(video, audio, resume, signal) {
     })
   }
   volume()
+  rate()
   video.addEventListener('volumechange', volume, { signal })
-  video.addEventListener('ratechange', () => { audio.playbackRate = video.playbackRate }, { signal })
+  video.addEventListener('ratechange', rate, { signal })
   video.addEventListener('playing', start, { signal })
   video.addEventListener('timeupdate', () => {
     if (!audio.paused && audio.readyState >= 3) align()
@@ -66,8 +100,58 @@ function syncAudio(video, audio, resume, signal) {
   }, { signal })
 }
 
-export function mountMedia(stage, video, session, position, signal) {
+export function unload(media) {
+  media.pause()
+  media.removeAttribute('src')
+  media.load()
+}
+
+// fullscreenButton puts the whole stage in full screen, with the messages and
+// bullet comments over the picture. A phone browser can hand a <video> in full
+// screen to a player of its own, out of reach when it closes at the end of an
+// episode (#1483), so on a touch screen this is the only button. A mouse keeps
+// the browser's too: without it, Chrome no longer pauses at a click. An iPhone
+// has only its own.
+export function fullscreenButton(stage, video) {
+  if (!stage.requestFullscreen) return null
+  if (matchMedia('(pointer: coarse)').matches) video.setAttribute('controlslist', 'nofullscreen')
+  const on = () => document.fullscreenElement === stage
+  // The browser turns the screen for a <video> only.
+  const turn = () => {
+    if (!on() || !video.videoWidth) return
+    screen.orientation?.lock?.(video.videoWidth > video.videoHeight ? 'landscape' : 'portrait').catch(() => {})
+  }
+  const control = button('全屏', () => {
+    if (on()) return document.exitFullscreen()
+    stage.requestFullscreen().then(turn).catch(() => toast('浏览器不允许全屏'))
+  }, 'stage-full')
+  stage.addEventListener('fullscreenchange', () => { control.textContent = on() ? '退出全屏' : '全屏' })
+  video.addEventListener('loadedmetadata', turn)
+  let idle
+  for (const type of ['pointermove', 'pointerdown']) {
+    stage.addEventListener(type, () => {
+      stage.classList.remove('idle')
+      clearTimeout(idle)
+      idle = setTimeout(() => stage.classList.add('idle'), 3000)
+    })
+  }
+  return control
+}
+
+// leaveFullscreen shows the page again, where a message is: a <video> in
+// full screen covers it. The stage in full screen shows it itself.
+export function leaveFullscreen(video) {
+  if (document.fullscreenElement === video) document.exitFullscreen().catch(() => {})
+  else if (video.webkitDisplayingFullscreen) video.webkitExitFullscreen()
+}
+
+// mountMedia plays session in video, which may still hold the episode before,
+// and puts what goes over the picture in overlay. Once signal aborts, video
+// keeps its last frame for the next session or unload.
+export function mountMedia(overlay, video, session, position, signal) {
+  video.replaceChildren() // the last episode's subtitles
   if (session.cover) video.poster = image(session.cover, session.source)
+  else video.removeAttribute('poster')
   const layers = el('div', { class: 'bullets', 'aria-hidden': 'true' })
   const audio = session.audioUrl ? el('audio', { preload: 'auto' }) : null
   const error = el('p', { class: 'media-error', role: 'alert' })
@@ -80,9 +164,9 @@ export function mountMedia(stage, video, session, position, signal) {
     })
   }, 'primary media-start')
   resume.hidden = true
-  stage.replaceChildren(video, layers, resume, error)
+  overlay.replaceChildren(layers, resume, error)
   if (audio) {
-    stage.append(audio)
+    overlay.append(audio)
     syncAudio(video, audio, resume, signal)
   }
   function fail(message) {
@@ -91,6 +175,7 @@ export function mountMedia(stage, video, session, position, signal) {
     audio?.pause()
     resume.hidden = true
     error.textContent = message
+    leaveFullscreen(video)
   }
   video.onplaying = () => { resume.hidden = true }
   video.addEventListener('loadedmetadata', () => {
@@ -102,11 +187,39 @@ export function mountMedia(stage, video, session, position, signal) {
       onerror: () => { if (!signal.aborted) toast('无法加载所选字幕') },
     }))
   }
+  const codec = session.videoCodec || ''
+  // The transcode always starts at the episode's beginning: ffmpeg's
+  // fragmented MP4 restarts its clock at 0 and cannot seek.
+  const h264 = hevc.test(codec) && (transcode === 'auto' || transcode === 'force') && session.streamUrl?.startsWith('/media/')
+    ? '/transcode?' + new URLSearchParams({ src: session.streamUrl }) : ''
+  let streamUrl = session.streamUrl, isHLS = session.streamType === 'hls'
+  if (h264 && (transcode === 'force' || !canDecode(video, codec))) {
+    streamUrl = h264
+    isHLS = false
+    position = 0
+  } else if (codec && !canDecode(video, codec)) {
+    unload(video)
+    fail(noPicture(codec))
+    return { video, layers }
+  }
+  const stream = new AbortController()
+  signal.addEventListener('abort', () => stream.abort(), { once: true })
+  if (codec) {
+    video.addEventListener('timeupdate', () => {
+      if (video.paused || video.videoWidth !== 0 || playedSec(video) < 1) return
+      if (!h264 || streamUrl === h264) return fail(noPicture(codec, streamUrl === h264))
+      // The browser claimed HEVC but drew nothing: replay the episode in H.264.
+      stream.abort()
+      streamUrl = h264
+      video.src = h264
+      video.play().catch(() => { resume.hidden = false })
+    }, { signal })
+  }
   const tracks = audio ? [video, audio] : [video]
   for (const media of tracks) {
     media.addEventListener('error', () => fail(media === audio ? '独立音轨加载失败，请切换音质。' : '此媒体无法播放，请切换画质或兼容线路。'), { signal })
   }
-  const loading = [attach(video, session.streamUrl, session.streamType === 'hls', signal, fail)]
+  const loading = [attach(video, streamUrl, isHLS, stream.signal, fail)]
   if (audio) loading.push(attach(audio, session.audioUrl, false, signal, fail))
   Promise.all(loading).then(() => {
     if (!signal.aborted) return video.play()
@@ -115,11 +228,8 @@ export function mountMedia(stage, video, session, position, signal) {
     else if (err.name !== 'AbortError') fail(err.message)
   })
   signal.addEventListener('abort', () => {
-    for (const media of tracks) {
-      media.pause()
-      media.removeAttribute('src')
-      media.load()
-    }
+    video.pause()
+    if (audio) unload(audio)
   }, { once: true })
   return { video, layers }
 }

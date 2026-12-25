@@ -8,9 +8,10 @@ import (
 )
 
 func TestMyLiveSuperChatPanelBackfillLiveDeleteAndClear(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1_700_000_000, 0)
 	a := &app{now: func() time.Time { return now }}
-	l := newLiveApp()
+	l := newLiveApp(true)
 	a.ml = l
 	cell := l.cells[0]
 	cell.platform = livepkg.PlatformBili

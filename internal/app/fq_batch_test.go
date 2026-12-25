@@ -30,6 +30,7 @@ func openTestFQDetail(a *app, sum fq.BookSummary, chapters []fq.ChapterMeta) *fq
 }
 
 func TestFQBatchCacheUIProgressCancelGuardsAndClose(t *testing.T) {
+	t.Parallel()
 	const bookID = "7400000000000000001"
 	const otherBookID = "7400000000000000002"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -257,6 +258,7 @@ func TestScopeFanqieNonOverlapAndDefaults(t *testing.T) {
 }
 
 func TestFQReaderShortcutsRebindingSettingsAndSidePaneGuard(t *testing.T) {
+	t.Parallel()
 	const bookID = "7400000000000000010"
 	const ch1ID = "7400000000000000101"
 	const ch2ID = "7400000000000000102"
@@ -354,11 +356,11 @@ func TestFQReaderShortcutsRebindingSettingsAndSidePaneGuard(t *testing.T) {
 	tt.Frame()
 
 	// Custom rebinding for prev/next chapter, TOC, bookmark, and TTS toggle.
-	a.bindKey(actFQPrevChapter, keyCombo{0, ui.KeyComma})
-	a.bindKey(actFQNextChapter, keyCombo{0, ui.KeyPeriod})
-	a.bindKey(actFQTOC, keyCombo{0, ui.KeyO})
-	a.bindKey(actFQBookmark, keyCombo{0, ui.KeyK})
-	a.bindKey(actFQTTSToggle, keyCombo{0, ui.KeyP})
+	a.bindKey(actFQPrevChapter, 0, keyCombo{0, ui.KeyComma})
+	a.bindKey(actFQNextChapter, 0, keyCombo{0, ui.KeyPeriod})
+	a.bindKey(actFQTOC, 0, keyCombo{0, ui.KeyO})
+	a.bindKey(actFQBookmark, 0, keyCombo{0, ui.KeyK})
+	a.bindKey(actFQTTSToggle, 0, keyCombo{0, ui.KeyP})
 	tt.Frame()
 
 	// Old defaults no longer fire.

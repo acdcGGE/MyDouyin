@@ -17,6 +17,14 @@ import (
 	"testing"
 )
 
+func TestCompanionVersionStamp(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "go", "run", "-ldflags=-X douyin/internal/companiond.Version=1.2.3-test", "../cmd/mydouyin-companion", "-version")
+	out, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) != "1.2.3-test" {
+		t.Fatalf("stamped companion -version = %q, err = %v", out, err)
+	}
+}
+
 type dockerStage struct {
 	from         string
 	instructions []string
@@ -66,6 +74,20 @@ func readRepoFile(t *testing.T, rel string) string {
 		t.Fatalf("read %s: %v", rel, err)
 	}
 	return string(b)
+}
+
+// go mod download reads the modules go.mod replaces with a directory here, so
+// an image has to copy them first.
+func TestDockerfilesCopyLocalModules(t *testing.T) {
+	local := regexp.MustCompile(`=> \./(\S+)`).FindAllStringSubmatch(readRepoFile(t, "../go.mod"), -1)
+	for _, file := range []string{"../Dockerfile", "../Dockerfile.web"} {
+		before, _, _ := strings.Cut(readRepoFile(t, file), "RUN go mod download")
+		for _, m := range local {
+			if !strings.Contains(before, "COPY "+m[1]+"/ ./"+m[1]+"/") {
+				t.Errorf("%s does not copy %s before go mod download", file, m[1])
+			}
+		}
+	}
 }
 
 func TestDockerfileInvariants(t *testing.T) {
@@ -192,6 +214,8 @@ func TestDockerfileInvariants(t *testing.T) {
 	envJoined := strings.Join(envLines, " ")
 	for _, wantEnv := range []string{
 		"MYDOUYIN_DATA_DIR=/data",
+		// #954: a compose `user:` UID with no passwd entry gets HOME=/ otherwise.
+		"HOME=/data",
 		"MYDOUYIN_COMPANION_PORT=43220",
 		"MYDOUYIN_ADMIN_ADDR=0.0.0.0:43221",
 	} {
@@ -303,7 +327,7 @@ func TestDockerComposeAndGuideInvariants(t *testing.T) {
 		"docker run",
 		"ghcr.io/margbug01/mydouyin-companion:latest",
 		"ghcr.nju.edu.cn/margbug01/mydouyin-companion:latest",
-		"https://dl.imclawd.tech/mydouyin/install-companion.sh",
+		"https://mydouyin.pages.dev/mydouyin/install-companion.sh",
 		"openjdk-21-jre-headless",
 		"GOPROXY=https://goproxy.cn,direct",
 		"APT_MIRROR=mirrors.tuna.tsinghua.edu.cn",
@@ -429,7 +453,7 @@ func TestPublishCompanionLinuxDryRunAndInstaller(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/companion-latest.json":
-			rewritten := strings.ReplaceAll(string(rawManifest), "https://dl.imclawd.tech/mydouyin", "http://"+r.Host)
+			rewritten := strings.ReplaceAll(string(rawManifest), "https://mydouyin.pages.dev/mydouyin", "http://"+r.Host)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(rewritten))
 		default:

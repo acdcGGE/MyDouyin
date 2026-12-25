@@ -10,6 +10,7 @@ import (
 )
 
 func TestPluginGalleryNavigation(t *testing.T) {
+	t.Parallel()
 	env := newPluginTestEnv(t)
 	t.Cleanup(func() { hub.UnregisterSource("albums") })
 	_, err := env.a.applyInstalledBundle(plugin.Bundle{
@@ -62,10 +63,18 @@ func TestPluginGalleryNavigation(t *testing.T) {
 	click("山与海")
 	env.wait(t, "first image and caption", func() bool { return tt.HasText("沿岸的风景") && tt.HasText("1 / 2") })
 	waitImage("https://example.org/mountain.jpg")
+	env.wait(t, "the next image loaded ahead", func() bool {
+		pic := p.img.m["@gallery:https://example.org/sea.jpg"]
+		return pic != nil && pic.bmp != nil && pic.drawn == 0
+	})
 	if p.player != nil {
 		t.Fatal("gallery opened a media player")
 	}
-	tt.SetSize(420, 640)
+	// 420 wide is a main pane beside a side one: a window of its own never
+	// gets that narrow, and Linux's window buttons would cover 返回 in it.
+	tt.SetSize(minWinW, 640)
+	env.a.split.on, env.a.split.side, env.a.split.percent = true, modeHongguo, 420.0/minWinW*100
+	tt.Frame()
 	tt.Frame()
 	for _, label := range []string{"下一张", "沿岸的风景", "返回"} {
 		if r, ok := tt.Find(label); !ok || r.X < 0 || r.Y < 0 || r.X+r.W > 420 || r.Y+r.H > 640 {
@@ -73,6 +82,9 @@ func TestPluginGalleryNavigation(t *testing.T) {
 		}
 	}
 	click("下一张")
+	if tt.HasText("图片载入中…") {
+		t.Fatal("the next image was not ready when shown")
+	}
 	waitImage("https://example.org/sea.jpg")
 	if !tt.HasText("2 / 2") {
 		t.Fatalf("next image: %q", tt.Texts())
@@ -83,6 +95,7 @@ func TestPluginGalleryNavigation(t *testing.T) {
 		t.Fatalf("previous image: %q", tt.Texts())
 	}
 	click("返回")
+	env.a.split.on = false
 	tt.SetSize(1100, 760)
 	tt.Frame()
 	click("山峰")
@@ -113,4 +126,59 @@ func TestPluginGalleryNavigation(t *testing.T) {
 	}
 	env.a.pluginHubOpen(p.id, items[0])
 	env.wait(t, "gallery from global search", func() bool { return tt.HasText("1 / 2") })
+}
+
+// A note opens on the cover its card already shows, while its detail loads.
+func TestPluginGalleryOpensOnTheCover(t *testing.T) {
+	t.Parallel()
+	env := newPluginTestEnv(t)
+	t.Cleanup(func() { hub.UnregisterSource("covernotes") })
+	_, err := env.a.applyInstalledBundle(plugin.Bundle{
+		ID:           "covernotes",
+		ManifestJSON: []byte(`{"id":"covernotes","version":"1.0.0","name":"Notes","label":"笔记","layout":"waterfall","group":"video_community","entry":"plugin.ts","capabilities":["home","detail"],"channels":[{"id":"home","title":"发现","kind":"grid"}]}`),
+		Files: map[string][]byte{"plugin.ts": []byte(`
+            const cards = [{id:"one", title:"海边", content_kind:"gallery", poster_url:"https://example.org/cover"}];
+            export function homeFeed() { return {sections:[{id:"feed", title:"发现", cards}]}; }
+            export function browseCatalog() { return {cards, page:1, has_more:false}; }
+            export function detail() { return {card: cards[0], images: [{url:"https://example.org/full"}]}; }`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.a.switchMode(pluginMode("covernotes"))
+	t.Cleanup(env.a.pluginsClose)
+	env.wait(t, "the note", func() bool { return env.tt.HasText("海边") })
+	p := env.a.activePlugin()
+	held := make(chan struct{})
+	t.Cleanup(func() { close(held) })
+	p.img = newImages(func(u string) ([]byte, error) {
+		if u == "https://example.org/full" {
+			<-held
+		}
+		return pngBytes(60, 80), nil
+	}, env.a.post)
+	env.wait(t, "the cover", func() bool {
+		pic := p.img.m["https://example.org/cover"]
+		return pic != nil && pic.bmp != nil
+	})
+	if err := env.tt.Click("海边"); err != nil {
+		t.Fatal(err)
+	}
+	env.tt.Frame()
+	if p.top() == nil || p.top().kind != pluginPageGallery || p.top().gallery.detail != nil {
+		t.Fatal("the note's page is not waiting for its detail")
+	}
+	loading := 0 // the panel beside the picture still says it once
+	for _, s := range env.tt.Texts() {
+		if s == "载入中…" {
+			loading++
+		}
+	}
+	if loading > 1 {
+		t.Fatalf("the note opened on 载入中… over a loaded cover: %q", env.tt.Texts())
+	}
+	env.wait(t, "the detail", func() bool { return p.top().gallery.detail != nil })
+	if env.tt.HasText("图片载入中…") {
+		t.Fatalf("the cover went before the picture came: %q", env.tt.Texts())
+	}
 }

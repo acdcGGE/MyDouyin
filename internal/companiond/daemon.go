@@ -16,17 +16,21 @@ import (
 	"sync"
 	"time"
 
+	"douyin/internal/bili"
+	"douyin/internal/comic"
 	"douyin/internal/companion"
+	"douyin/internal/dy"
 	"douyin/internal/hub"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
 	"douyin/internal/tvbox"
+	"douyin/internal/yt"
 )
 
-const (
-	// Version is the companion daemon release version (overridable via ldflags or Config.Version).
-	Version = "0.3.0"
+// Version is the companion daemon release version (overridable via ldflags or Config.Version).
+var Version = "0.3.0"
 
+const (
 	// DefaultCompanionPort is the TCP port paired Android TV devices connect to.
 	DefaultCompanionPort = companion.DefaultPort
 
@@ -52,7 +56,9 @@ var exportFilesByPart = map[string][]string{
 	companion.PartSessions: {
 		"Douyin/bilibili-session.json",
 		"Douyin/bilibili-device.json",
+		"Douyin/" + bili.AccountsFile,
 		"Douyin/youtube-session.json",
+		"Douyin/" + yt.AccountsFile,
 		"Douyin/renren-session.json",
 		"Douyin/hongguo-session.json",
 		"Douyin/hongguo-device.json",
@@ -60,6 +66,7 @@ var exportFilesByPart = map[string][]string{
 		"Douyin/huya-cookies.json",
 		"Douyin/douyu-cookies.json",
 		"Douyin/cookies.json",
+		"Douyin/" + dy.LoginsFile,
 		"Douyin/fanqie/fanqie-session.json",
 		"TikTok/cookies.json",
 	},
@@ -130,6 +137,8 @@ type Server struct {
 	tvbox       *tvboxManager
 	accounts    *accountManager
 	comp        *companion.Server
+
+	importMu sync.Mutex // one backup or push is merged at a time
 
 	television *iptv
 	adminLn    net.Listener
@@ -304,9 +313,11 @@ func (s *Server) Start() error {
 
 func (s *Server) startCompanionServer() (*companion.Server, error) {
 	handlers := companion.Handlers{
-		Export:    s.exportCompanionFiles,
-		History:   s.hubLog,
-		EngineURL: s.tvbox.EngineURL,
+		Export:      s.exportCompanionFiles,
+		Import:      s.importCompanionFiles,
+		History:     s.hubLog,
+		EngineURL:   s.tvbox.EngineURL,
+		EngineReply: s.tvbox.client.ExplainEngineReply,
 	}
 	serverName := s.settings.ServerName()
 
@@ -508,6 +519,7 @@ func (s *Server) capabilities() []string {
 	return []string{
 		companion.CapHandoff,
 		companion.CapExport,
+		companion.CapImport,
 		companion.CapHistory,
 		companion.CapTVEngine,
 	}
@@ -547,17 +559,29 @@ func (s *Server) exportCompanionFiles(_ context.Context, parts []string) (compan
 		for _, rel := range exportFilesByPart[part] {
 			addRelFile(part, rel)
 		}
-		if s.plugins == nil {
-			continue
-		}
 		switch part {
+		case companion.PartComic:
+			out.Files = append(out.Files, comic.SyncFiles(s.douyinDir())...)
 		case companion.PartSessions:
-			for _, m := range s.plugins.Manifests() {
-				if m.HasCapability(plugin.CapCookieAuth) {
-					addRelFile(part, "Douyin/"+m.SessionFileName())
+			if s.accounts != nil {
+				for _, spec := range s.accounts.allPlatformSpecs() {
+					if spec.isPlugin {
+						addRelFile(part, spec.relSessionPath)
+					}
 				}
 			}
+			for _, id := range s.knownPluginIDs() {
+				addRelFile(part, "Douyin/"+id+"-secrets.json")
+			}
 		case companion.PartConfig:
+			for _, id := range s.knownPluginIDs() {
+				addRelFile(part, "Douyin/"+id+"-history.json")
+				addRelFile(part, "Douyin/"+id+"-origins.json")
+				addRelFile(part, "Douyin/"+id+"-kv.json")
+			}
+			if s.plugins == nil {
+				continue
+			}
 			if bundles, err := s.plugins.ExportExternal(); err == nil {
 				for _, b := range bundles {
 					id := strings.TrimSpace(b.ID)

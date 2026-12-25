@@ -91,6 +91,7 @@ func runSplitSim(t *testing.T, targetSpeed float64, startV time.Duration, videoP
 // 21.13s across 2s intervals), split audio must never seek backward over
 // already-played dialogue; instead it adapts smoothly to the video's pace.
 func TestSplitSync2xSlowVideoNeverRewindsAudio(t *testing.T) {
+	t.Parallel()
 	startV := 17*time.Second + 700*time.Millisecond
 	const frameDur = time.Second / 30
 
@@ -128,6 +129,7 @@ func TestSplitSync2xSlowVideoNeverRewindsAudio(t *testing.T) {
 // 2x target), audio slows to the minimum WSOLA speed and pauses cleanly to
 // wait for video rather than rewinding over already-spoken dialogue (#507).
 func TestSplitSyncVerySlowVideoHoldsWithoutRewind(t *testing.T) {
+	t.Parallel()
 	startV := 10 * time.Second
 	const frameDur = time.Second / 30
 	videoAt := func(elapsed time.Duration) time.Duration {
@@ -151,6 +153,7 @@ func TestSplitSyncVerySlowVideoHoldsWithoutRewind(t *testing.T) {
 // seek audio to the new video position, both during normal playback and while
 // audio is holding for a slow video.
 func TestSplitSyncBackwardSeekAndLoopImmediatelyResync(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 12, 10, 21, 0, 0, 0, time.UTC)
 
 	t.Run("untracked backward jump from 20s to 5s", func(t *testing.T) {
@@ -211,6 +214,7 @@ func TestSplitSyncBackwardSeekAndLoopImmediatelyResync(t *testing.T) {
 // Normal 1x and 2x playback where video keeps up with targetSpeed stays
 // tightly lip-synced via ±8% nudge with zero seeks and zero pauses.
 func TestSplitSyncNormal1xAnd2xTightLipSync(t *testing.T) {
+	t.Parallel()
 	for _, speed := range []float64{1.0, 2.0} {
 		t.Run("speed", func(t *testing.T) {
 			const frameDur = time.Second / 30
@@ -262,6 +266,7 @@ func TestSplitSyncNormal1xAnd2xTightLipSync(t *testing.T) {
 // When a slow video recovers back to full 2x speed, audio climbs back up to
 // 2x smoothly with zero backward seeks and re-locks lip-sync.
 func TestSplitSyncRecoversWhenSlowVideoSpeedsBackUp(t *testing.T) {
+	t.Parallel()
 	startV := 10 * time.Second
 	const frameDur = time.Second / 30
 	videoAt := func(elapsed time.Duration) time.Duration {
@@ -288,12 +293,13 @@ func TestSplitSyncRecoversWhenSlowVideoSpeedsBackUp(t *testing.T) {
 }
 
 func TestSplitSyncResumeAfterSlowVideo(t *testing.T) {
+	t.Parallel()
 	var s splitSync
 	now := time.Now()
 	s.observe(0, 1, now)
 	s.observe(150*time.Millisecond, 1, now.Add(300*time.Millisecond))
-	if _, slow := s.effectiveRate(1); !slow {
-		t.Fatal("expected slow video before interruption")
+	if dec := s.decide(150*time.Millisecond, 190*time.Millisecond, 1, true, true, false); dec.speed >= 0.92 {
+		t.Fatalf("speed %.6f before the pause, want the slow video followed", dec.speed)
 	}
 	s.resetPace()
 	at := 180 * time.Millisecond
@@ -306,6 +312,7 @@ func TestSplitSyncResumeAfterSlowVideo(t *testing.T) {
 // Forward catch-up when audio falls behind video (> splitResync) still seeks
 // forward cleanly, and nearVideoEnd never pauses or rewinds ahead audio (#398).
 func TestSplitSyncForwardCatchupAndNearEnd(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 12, 10, 21, 0, 0, 0, time.UTC)
 	var s splitSync
 	s.observe(10*time.Second, 2.0, base)
@@ -318,5 +325,139 @@ func TestSplitSyncForwardCatchupAndNearEnd(t *testing.T) {
 	// Near video end with audio 500ms ahead -> keep playing at targetSpeed (#398).
 	if dec := s.decide(76*time.Second+800*time.Millisecond, 77*time.Second+300*time.Millisecond, 1.5, true, true, true); dec.action != splitActionPlay || dec.speed != 1.5 {
 		t.Fatalf("nearVideoEnd ahead decision = %+v, want play@1.5", dec)
+	}
+}
+
+// syncPlaying syncs the sound with the picture at v, both playing on.
+func (m *splitClockSim) syncPlaying(t *testing.T, at, v time.Duration) float64 {
+	t.Helper()
+	m.s.observe(v, m.speed, m.now.Add(at))
+	playing := at > 0
+	a := m.aPos()
+	dec := m.s.decide(v, a, m.speed, playing, playing, false)
+	if dec.action != splitActionPlay {
+		t.Fatalf("at %v, picture %v, sound %v: action %v, want play", at, v, a, dec.action)
+	}
+	m.setSpeed(dec.speed)
+	return dec.speed
+}
+
+// #1085: at 1x the sound goes back to exactly 1x, where it plays untouched,
+// and on the way there its pitch never moves by more than splitMaxResample.
+func TestSplitSyncSteady1xStaysPinnedAtTargetSpeed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		frame   time.Duration
+		floored bool
+		offset  time.Duration
+		pinBy   time.Duration
+	}{
+		{"continuous", 0, false, 0, 0},
+		{"24fps", time.Second / 24, false, 0, 0},
+		{"25fps", time.Second / 25, false, 0, 0},
+		{"30fps", time.Second / 30, false, 0, 0},
+		{"60fps", time.Second / 60, false, 0, 0},
+		{"24fps rounded down", time.Second / 24, true, 0, 4 * time.Second},
+		{"30fps sound late to start", time.Second / 30, true, 2 * (time.Second / 30), 9 * time.Second},
+		{"23.976fps sound ahead", 1001 * time.Second / 24000, true, -120 * time.Millisecond, 6 * time.Second},
+		{"29.97fps sound ahead", 1001 * time.Second / 30000, true, -120 * time.Millisecond, 6 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := splitClockSim{speed: 1, aSpeed: 1, now: time.Unix(100, 0)}
+			m.a = max(0, -tc.offset.Seconds())
+			pinned := false
+			for i := range 600 {
+				at := time.Duration(i) * time.Second / 60
+				v := at
+				if tc.frame > 0 {
+					if !tc.floored {
+						v += tc.frame / 2
+					}
+					v = v / tc.frame * tc.frame
+				}
+				requested := m.syncPlaying(t, at, v+max(0, tc.offset))
+				if at == 0 && tc.offset > 0 && m.aSpeed <= 1 {
+					t.Fatalf("the sound does not catch up from %v behind", tc.offset)
+				}
+				if !splitPreservesPitch(1, m.aSpeed) && math.Abs(m.aSpeed-1) > 0.0101 {
+					t.Fatalf("at %v the sound is resampled at %.6fx, out of tune", at, m.aSpeed)
+				}
+				if (pinned || at >= tc.pinBy) && (requested != 1 || m.aSpeed != 1) {
+					t.Fatalf("at %v asked for %.6fx, plays at %.6fx, want 1x", at, requested, m.aSpeed)
+				}
+				if tc.offset > 0 && requested == 1 {
+					pinned = true
+				}
+				m.a += m.aSpeed / 60
+			}
+		})
+	}
+}
+
+// #507: the sound follows a picture that stays slow, at its own pitch all
+// along, and goes back to 1x with it.
+func TestSplitSyncSlowVideoTracksUntilRecovery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		pace, fps float64
+	}{
+		{"0.90x", 0.90, 0},
+		{"0.90x 30fps", 0.90, 30},
+		{"0.92x", 0.92, 0},
+		{"0.92x 30fps", 0.92, 30},
+		{"0.93x 30fps", 0.93, 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const hz = 60
+			m := splitClockSim{speed: 1, aSpeed: 1, now: time.Unix(100, 0)}
+			low, high := 1.0, 0.0
+			var worst time.Duration
+			for i := range 40 * hz {
+				seconds := float64(i) / hz
+				video := min(seconds, 30)*tc.pace + max(seconds-30, 0)
+				if tc.fps > 0 {
+					video = math.Floor(video*tc.fps) / tc.fps
+				}
+				at := time.Duration(seconds * float64(time.Second))
+				m.syncPlaying(t, at, time.Duration(video*float64(time.Second)))
+				if seconds >= 5 && seconds < 30 {
+					if !splitPreservesPitch(1, m.aSpeed) {
+						t.Fatalf("at %v the sound is out of tune at %.6fx", at, m.aSpeed)
+					}
+					low, high = min(low, m.aSpeed), max(high, m.aSpeed)
+					worst = max(worst, time.Duration(math.Abs(video-m.a)*float64(time.Second)))
+				}
+				if seconds >= 38 && m.aSpeed != 1 {
+					t.Fatalf("at %v the picture is back at 1x, the sound at %.6fx", at, m.aSpeed)
+				}
+				m.a += m.aSpeed / hz
+			}
+			if low < tc.pace-0.02 || high > tc.pace+0.02 || worst > 45*time.Millisecond {
+				t.Errorf("from 5 s to 30 s, picture at %.2fx: sound at %.6fx to %.6fx, up to %v off", tc.pace, low, high, worst)
+			}
+		})
+	}
+}
+
+func TestSplitPreservesPitchOnlyWhenNeeded(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		target, actual float64
+		want           bool
+	}{
+		{1.0, 1.0, false},
+		{1.0, 1.01, false},
+		{1.0, 0.99, false},
+		{1.0, 1.033, true},
+		{1.0, 0.92, true},
+		{2.0, 2.0, true},
+		{0.75, 0.75, true},
+	}
+	for _, tc := range cases {
+		if got := splitPreservesPitch(tc.target, tc.actual); got != tc.want {
+			t.Errorf("splitPreservesPitch(%.3f, %.3f) = %v, want %v", tc.target, tc.actual, got, tc.want)
+		}
 	}
 }

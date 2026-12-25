@@ -33,8 +33,11 @@ type fakeHGAccount struct {
 	hist      []hg.CloudProgress
 	singleErr error // book_type=4 history fails
 	favs      []hg.CloudFavorite
-	upcoming  []hg.CloudReservation
-	online    []hg.CloudReservation
+	// shelfFront lists a series added to the shelf first, collected now, as
+	// Hongguo's shelf does; without it the add goes last, undated.
+	shelfFront bool
+	upcoming   []hg.CloudReservation
+	online     []hg.CloudReservation
 
 	uploads       []hg.CloudProgress
 	uploadGo      chan struct{} // when set, each upload waits for a value
@@ -159,7 +162,9 @@ func (f *fakeHGAccount) SetCloudFavorite(_ context.Context, id string, add bool)
 		return nil, f.favErr
 	}
 	f.favs = slices.DeleteFunc(f.favs, func(x hg.CloudFavorite) bool { return x.Series.ID == id })
-	if add {
+	if add && f.shelfFront {
+		f.favs = slices.Insert(f.favs, 0, hg.CloudFavorite{Series: hg.Series{ID: id}, CollectedAt: time.Now()})
+	} else if add {
 		f.favs = append(f.favs, hg.CloudFavorite{Series: hg.Series{ID: id}})
 	}
 	return slices.Clone(f.favs), nil
@@ -228,6 +233,7 @@ func newHGAuthTestApp(t *testing.T, acct *fakeHGAccount) (*app, *ui.Tester) {
 }
 
 func TestHGDiscoverRefreshesOnAccountChange(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{}
 	svc := &stubHGService{discoverFn: func(_ context.Context, channel, cursor string) (hg.Page[hg.Series], error) {
 		name := cmp.Or(acct.CurrentAccount().Name, "游客")
@@ -265,6 +271,7 @@ func TestHGDiscoverRefreshesOnAccountChange(t *testing.T) {
 }
 
 func TestHGDiscoverLogoutDuringFeed(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "7001"}}
 	svc := &stubHGService{
 		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
@@ -334,7 +341,7 @@ func TestHGLoginDialogCloseCancelsAttempt(t *testing.T) {
 
 func waitForHGQRCancel(t *testing.T, acct *fakeHGAccount) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(giveUp)
 	for {
 		if _, _, cancelled := acct.snapshot(); slices.Contains(cancelled, "attempt-1") {
 			return
@@ -518,6 +525,7 @@ func TestHGSettingsShowsHongguoAccount(t *testing.T) {
 }
 
 func TestHGTrackKeepsPhoneShelfOrder(t *testing.T) {
+	t.Parallel()
 	newest := hg.Series{ID: "7300000000000000101", Title: "手机新收藏"}
 	older := hg.Series{ID: "7300000000000000102", Title: "最近重看"}
 	local := hg.Series{ID: "7300000000000000103", Title: "仅在电脑收藏"}
@@ -747,9 +755,14 @@ func TestHGMergedProgressResumesNewerRecord(t *testing.T) {
 		t.Fatal("cloud position applied to episode 1")
 	}
 
-	h.auth.setCloudHistory([]hg.CloudProgress{{Series: series, EpisodeID: "epg", EpisodeIndex: 7, Position: 90 * time.Second, UpdatedAt: local.UpdatedAt}})
+	// The further record stands whichever is newer (#1026).
+	h.auth.setCloudHistory([]hg.CloudProgress{{Series: series, EpisodeID: "epg", EpisodeIndex: 7, Position: 90 * time.Second, UpdatedAt: local.UpdatedAt.Add(-time.Hour)}})
+	if e, _ := hgMergedProgress(h, series.ID); hgResumeEpisodeIndex(eps, e) != 6 {
+		t.Fatal("older further cloud record did not stand")
+	}
+	h.auth.setCloudHistory([]hg.CloudProgress{{Series: series, EpisodeID: "epb", EpisodeIndex: 2, Position: 90 * time.Second, UpdatedAt: local.UpdatedAt.Add(time.Hour)}})
 	if e, _ := hgMergedProgress(h, series.ID); hgResumeEpisodeIndex(eps, e) != 2 {
-		t.Fatal("tie did not keep this device's record")
+		t.Fatal("newer cloud record behind took this device back")
 	}
 
 	h.auth.setCloudHistory([]hg.CloudProgress{{Series: hg.Series{ID: "7300000000000000010"}, EpisodeID: "unknown", EpisodeIndex: 0, Position: time.Minute, UpdatedAt: time.Now().Add(time.Hour)}})

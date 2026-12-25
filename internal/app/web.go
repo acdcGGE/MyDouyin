@@ -31,8 +31,9 @@ import (
 type web struct {
 	a        *app
 	v        *mygo.WebView
-	signOnly bool // loaded signPage rather than a full Douyin page
-	layout   bool // laid out under the app, for a script that finds things by their place
+	openFn   func(string) error // test hook overriding NewWebView
+	signOnly bool               // loaded signPage rather than a full Douyin page
+	layout   bool               // laid out under the app, for a script that finds things by their place
 	idle     *time.Timer
 	idleGen  int
 	busy     int // scripts or navigation still using the page
@@ -114,10 +115,13 @@ func (w *web) open(url string) error {
 		}
 		return nil
 	}
+	if w.openFn != nil {
+		return w.openFn(url)
+	}
 	if w.a == nil || w.a.win == nil {
 		return errors.New("窗口还没打开")
 	}
-	v, err := w.a.win.NewWebView(mygo.WebViewOptions{URL: url, Page: mygo.PageOptions{UserAgentSuffix: safariUA, Session: w.session.Load(), PreloadScript: pointerSeenJS}})
+	v, err := newWebView(w.a.win, mygo.WebViewOptions{URL: url, Page: mygo.PageOptions{UserAgentSuffix: safariUA, Session: w.session.Load(), PreloadScript: pointerSeenJS}})
 	if err != nil {
 		return err
 	}
@@ -149,12 +153,20 @@ func (w *web) expire(gen int) {
 	if gen != w.idleGen || w.v == nil {
 		return
 	}
-	// While the comments show, logged in, their replies and likes go through the page (warm).
-	if w.busy > 0 || w.a.loginOpen || w.layout || w.a.sheet != nil && w.a.signedIn {
+	if w.busy > 0 || w.a.loginOpen || w.layout || w.a.commentsOnPage() {
 		w.touch()
 		return
 	}
 	w.destroy()
+}
+
+// commentsOnPage reports whether the comments show, logged in, while Douyin
+// takes their reads from the page that passed its verification alone
+// (dy.Client.KeepReplyPage): a page let go then has it ask again (#645). Out of
+// that window the client reads them itself, and a page kept for them costs a
+// WebContent process of 50 to 270 MB as long as the panel stays open.
+func (a *app) commentsOnPage() bool {
+	return a.sheet != nil && a.signedIn && a.c != nil && a.c.RepliesOnPage()
 }
 
 // warm makes the page before it is asked for, so that what goes through it
@@ -347,6 +359,12 @@ func (w *web) Load(ctx context.Context, url string, layout bool) error {
 			err = errPageHeld
 			return
 		}
+		// call runs fn without a frame, and only a frame lays the page out:
+		// until one, WebView2 keeps a page the window does not place hidden,
+		// where the share script runs on late timers (#993).
+		if w.layout != layout && w.a.win != nil {
+			w.a.win.Invalidate()
+		}
 		w.layout = layout
 		// There already, as a video's page is once its share panel opened or
 		// after one friend it went to (#134): Eval waits for it, not a reload.
@@ -417,8 +435,75 @@ func sessionCookies(s *mygo.Session, site string) ([]mygo.Cookie, error) {
 	}), nil
 }
 
+var readDouyinWebCookies = func(session *mygo.Session) ([]mygo.Cookie, error) {
+	return sessionCookies(session, "douyin.com")
+}
+
+// PrepareDouyinWrite makes a www-only login available to the site's write
+// host. Use only this WebView's current cookies, never an earlier disk login.
+func (w *web) PrepareDouyinWrite() error {
+	session := w.session.Load()
+	list, err := readDouyinWebCookies(session)
+	if err != nil {
+		return err
+	}
+	www := make(map[string]mygo.Cookie)
+	shared, write := make(map[string]string), make(map[string]string)
+	now := time.Now()
+	for _, ck := range list {
+		if !douyinWriteCookie(ck.Name) || ck.Value == "" || ck.Path != "" && ck.Path != "/" {
+			continue
+		}
+		if !ck.Expires.IsZero() && !ck.Expires.After(now) {
+			continue
+		}
+		switch strings.TrimPrefix(strings.ToLower(ck.Domain), ".") {
+		case "www.douyin.com":
+			www[ck.Name] = ck
+		case "douyin.com":
+			shared[ck.Name] = ck.Value
+		case dy.WriteDomain:
+			write[ck.Name] = ck.Value
+		}
+	}
+	login := firstNonEmptyStr(shared["sessionid"], www["sessionid"].Value)
+	if login == "" {
+		return dy.ErrNeedLogin
+	}
+	// Never mix credentials from two accounts or overwrite a renewed login.
+	for _, other := range []string{www["sessionid"].Value, write["sessionid"]} {
+		if other != "" && other != login {
+			return errors.New("无法确认抖音网页登录状态，请稍后重试")
+		}
+	}
+	var pending []mygo.Cookie
+	for name, ck := range www {
+		if shared[name] != "" || write[name] != "" {
+			continue
+		}
+		ck.Domain, ck.Path, ck.Secure = dy.WriteDomain, "/", true
+		ck.HTTPOnly = ck.HTTPOnly || !strings.HasPrefix(name, "passport_csrf_")
+		pending = append(pending, ck)
+	}
+	if w.session.Load() != session {
+		return errPageHeld
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	return writeWebCookies(session, pending)
+}
+
+func douyinWriteCookie(name string) bool {
+	switch name {
+	case "sessionid", "sessionid_ss", "sid_tt", "sid_guard", "passport_csrf_token", "passport_csrf_token_default":
+		return true
+	}
+	return false
+}
+
 func (w *web) Cookies() ([]dy.Cookie, error) {
-	list, err := sessionCookies(w.session.Load(), "douyin.com")
+	list, err := readDouyinWebCookies(w.session.Load())
 	if err != nil {
 		return nil, err
 	}
@@ -426,13 +511,19 @@ func (w *web) Cookies() ([]dy.Cookie, error) {
 }
 
 func dyCookies(list []mygo.Cookie) []dy.Cookie {
-	cs := make([]dy.Cookie, len(list))
-	for i, k := range list {
-		cs[i] = dy.Cookie{Name: k.Name, Value: k.Value, Domain: k.Domain, Path: k.Path, Expires: k.Expires.Unix(),
-			Secure: k.Secure, HTTPOnly: k.HTTPOnly}
-		if k.Expires.IsZero() {
-			cs[i].Expires = 0
+	cs := make([]dy.Cookie, 0, len(list))
+	for _, k := range list {
+		// A host-specific copy must never replace the primary login in
+		// cookies.json or keep the account signed in after www logs out.
+		if strings.EqualFold(strings.TrimPrefix(k.Domain, "."), dy.WriteDomain) && douyinWriteCookie(k.Name) {
+			continue
 		}
+		var expiry int64
+		if !k.Expires.IsZero() {
+			expiry = k.Expires.Unix()
+		}
+		cs = append(cs, dy.Cookie{Name: k.Name, Value: k.Value, Domain: k.Domain, Path: k.Path, Expires: expiry,
+			Secure: k.Secure, HTTPOnly: k.HTTPOnly})
 	}
 	return cs
 }
@@ -510,7 +601,7 @@ func (a *app) startLogin() {
 				}
 				return
 			}
-			if err != nil {
+			if err != nil && !a.noteBackgroundWebView2Missing("startup-cookies", err) {
 				a.toast = "登录状态没读到：" + err.Error()
 			}
 			switch action {
@@ -616,6 +707,7 @@ const (
 	passportVerifyPassed      passportVerifyState = "passed"
 	passportVerifyFailed      passportVerifyState = "failed"
 	passportVerifyUnavailable passportVerifyState = "unavailable"
+	passportVerifyStalled     passportVerifyState = "stalled" // its overlay did not show
 )
 
 type passportVerifyResult struct {
@@ -672,6 +764,11 @@ func (w *web) checkSignedIn(ctx context.Context) loginCheck {
 // under the app, to scan with the Douyin app. The login is in once Douyin,
 // asked from the page, says so; a cookie alone is not enough.
 func (a *app) openLogin() {
+	if a.host != nil {
+		a.host.showMain()
+		a.host.openLogin()
+		return
+	}
 	if !a.signedIn && !a.isTikTok() {
 		dmLoginChanged(a) // an expired login also ends its notification session
 	}
@@ -679,7 +776,9 @@ func (a *app) openLogin() {
 		return
 	}
 	if err := a.web.open(douyinHome); err != nil {
-		a.toast = "登录页打不开：" + err.Error()
+		if !a.handleMissingWebView2(err, "登录抖音", a.openLogin) {
+			a.toast = "登录页打不开：" + err.Error()
+		}
 		return
 	}
 	a.loginOpen, a.web.layout = true, true
@@ -693,6 +792,10 @@ func (a *app) reloadLogin() {
 		return
 	}
 	if err := a.web.open(douyinHome); err != nil {
+		if a.handleMissingWebView2(err, "登录抖音", a.openLogin) {
+			a.loginOpen, a.web.layout, a.login = false, false, login{}
+			return
+		}
 		a.toast = "登录页打不开：" + err.Error()
 		return
 	}
@@ -892,11 +995,18 @@ func (a *app) logout() {
 func (a *app) loginPanel(c *ui.Context) {
 	wasOpen := a.loginOpen
 	l := &a.login
-	verify := l.verify && a.web.v != nil
+	paste := a.dyPasteInLoginActive()
+	verify := !paste && l.verify && a.web.v != nil
 	ui.DialogBase(c.Key("login"), &a.loginOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.55))
 		panel.Radius(16).Clip().Background(pal.popover).Border(1, pal.popoverBd).
 			Shadow(0, 10, 30, -6, pal.cardShadow).Label(tl("扫码登录抖音"))
+		if paste {
+			w, _ := c.Size()
+			panel.Width(min(480, max(340, w-48))).Padding(20, 22, 20, 22)
+			a.dyPasteForm(c, a.dyPasteState(), true)
+			return
+		}
 		if verify {
 			panel.Size(verifyPanelSize(c.Size()))
 			ui.Row(c).Height(52).PaddingX(18).Gap(12).AlignItems(ui.Center).Children(func() {
@@ -905,9 +1015,18 @@ func (a *app) loginPanel(c *ui.Context) {
 				} else {
 					ui.Text(c, tl("请在下方完成登录或身份验证")).FontSize(14).FontWeight(600).TextColor(pal.strong).Grow(1)
 				}
+				if l.stop == nil {
+					if ui.Button(c.Key("paste-login"), tl("Cookie 登录")).Clicked() {
+						a.enterDyPasteInLogin()
+					}
+				}
 				if ui.Button(c.Key("reload"), tl("重新载入")).Clicked() {
 					if err := a.web.open(douyinHome); err != nil {
-						l.hint = "验证页打不开：" + err.Error()
+						if a.handleMissingWebView2(err, "登录抖音", a.openLogin) {
+							a.loginOpen = false
+						} else {
+							l.hint = "验证页打不开：" + err.Error()
+						}
 					}
 				}
 				if ui.Button(c.Key("later"), tl("以后再说")).Clicked() {
@@ -933,7 +1052,7 @@ func (a *app) loginPanel(c *ui.Context) {
 			})
 			ui.Text(c, tl(l.status)).FontSize(13.5).TextColor(pal.text)
 			ui.Text(c, tl("登录后可以点赞、收藏、发弹幕，看关注和我的")).FontSize(11.5).TextColor(pal.faint)
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Justify(ui.Center).Children(func() {
 				if l.qrSlow && l.qr == nil {
 					if ui.Button(c.Key("retry"), tl("重试")).Clicked() {
 						a.reloadLogin()
@@ -944,6 +1063,9 @@ func (a *app) loginPanel(c *ui.Context) {
 						l.verify = true
 					}
 				}
+				if ui.Button(c.Key("paste-login"), tl("Cookie 登录")).Clicked() {
+					a.enterDyPasteInLogin()
+				}
 				if ui.Button(c.Key("later"), tl("以后再说")).Clicked() {
 					a.loginOpen = false
 				}
@@ -951,6 +1073,7 @@ func (a *app) loginPanel(c *ui.Context) {
 		})
 	})
 	if wasOpen && !a.loginOpen {
+		a.clearDyPasteInLogin()
 		verifying := a.login.stop != nil
 		retries := a.login.retry
 		if verifying {
@@ -993,7 +1116,9 @@ func verifyPanelSize(w, h float32) (float32, float32) {
 // left be: once passed, Douyin's scripts would send the held write
 // themselves, and the user, told to send again, would post it twice.
 func (a *app) verify(path string, retry func()) {
-	a.verifyFor(nil, path, retry, nil)
+	a.verifyPanelMode(nil, true, retry, nil, func(ctx context.Context, gen int) bool {
+		return a.passVerification(ctx, gen, path)
+	}, func() { a.verify(path, retry) })
 }
 
 // verifyFor is verify with an optional deduplication key and cancellation hook.
@@ -1007,6 +1132,10 @@ func (a *app) verifyFor(key any, path string, retry, onCancel func()) bool {
 }
 
 func (a *app) verifyPanel(key any, retry, onCancel func(), verify func(context.Context, int) bool) bool {
+	return a.verifyPanelMode(key, false, retry, onCancel, verify, nil)
+}
+
+func (a *app) verifyPanelMode(key any, userInitiated bool, retry, onCancel func(), verify func(context.Context, int) bool, onMissingRetry func()) bool {
 	if a.loginOpen {
 		if a.login.verify && a.login.stop != nil { // one verification open already: runs this too once passed
 			if key != nil && slices.ContainsFunc(a.login.retry, func(r verifyRetry) bool { return r.key == key }) {
@@ -1018,7 +1147,13 @@ func (a *app) verifyPanel(key any, retry, onCancel func(), verify func(context.C
 		return false
 	}
 	if err := a.web.open(douyinHome); err != nil {
-		a.toast = "验证页打不开：" + err.Error()
+		if userInitiated {
+			if !a.handleMissingWebView2(err, "抖音验证", onMissingRetry) {
+				a.toast = "验证页打不开：" + err.Error()
+			}
+		} else if !a.noteBackgroundWebView2Missing("verify-panel", err) {
+			a.toast = "验证页打不开：" + err.Error()
+		}
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)

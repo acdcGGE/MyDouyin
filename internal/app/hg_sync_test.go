@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"sync/atomic"
@@ -235,7 +236,8 @@ func TestHGTrackFiltersByWatchedToTheEnd(t *testing.T) {
 	tt.Frame()
 	shows([]string{"已看完 (3)", "手机看完"}, nil)
 
-	_ = hist.RecordProgress(phone, hg.Episode{ID: "c59", Index: 59, Duration: time.Minute}, 2*time.Second)
+	// Picked by hand: going back from the account's further record (#1026).
+	_ = hist.Rewind(phone, hg.Episode{ID: "c59", Index: 59, Duration: time.Minute}, 2*time.Second)
 	a.hg.trackRev++
 	tt.Frame()
 	shows([]string{"已看完 (2)"}, []string{"手机看完"})
@@ -509,6 +511,7 @@ func TestHGDesktopProgressUploadRetriesAcrossThrottleAndCooldown(t *testing.T) {
 }
 
 func TestHGLocalHistoryManualSyncAndCloseFlush(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1", Name: "同步测试号"}}
 	a, tt := newHGAuthTestApp(t, acct)
 	waitUntil(t, a, tt, "cloud lists loaded", func() bool { return a.hg.auth.histLoaded })
@@ -651,7 +654,11 @@ func TestHGMultiSeasonTrackAndOrbitRefreshFrom281To319(t *testing.T) {
 
 	// Reopen s4 at unchanged ep 281 @ 37s and close immediately (at time.Now()
 	// > phoneAt): must neither bump local UpdatedAt nor upload stale ep 281.
-	a.hgOpenPlayer(s4, []hg.Episode{ep281}, 0)
+	eps := make([]hg.Episode, s4.EpisodeCount)
+	for i := range eps {
+		eps[i] = hg.Episode{ID: fmt.Sprintf("ep-%d", i+1), Index: i + 1, Duration: 90 * time.Second}
+	}
+	a.hgOpenPlayer(s4, eps, 280)
 	tt.Frame()
 	waitUntil(t, a, tt, "ep 281 opened", func() bool {
 		return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading

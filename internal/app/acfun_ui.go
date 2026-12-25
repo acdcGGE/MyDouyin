@@ -3387,7 +3387,7 @@ func (a *app) acfunPlayerView(c *ui.Context, d *acfunApp) {
 							// (which just replays the current episode) and scoped
 							// to this theater session rather than global settings.
 							if dp.bangumiID != "" {
-								if ytHudPill(c, "acfun-ctrl-autonext", "连播", dp.autoNext) {
+								if acfunHudPillToggle(c, "acfun-ctrl-autonext", "连播", dp.autoNext) {
 									dp.autoNext = !dp.autoNext
 								}
 							}
@@ -5089,4 +5089,19 @@ func clockShort(d time.Duration) string {
 		return fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
 	}
 	return fmt.Sprintf("%02d:%02d", s/60, s%60)
+}
+
+// acfunHudPillToggle is the HUD text pill that reports whether it was clicked.
+func acfunHudPillToggle(c *ui.Context, key, label string, active bool) bool {
+	btn := ui.ButtonBase(c.Key(key)).Height(26).PaddingX(9).Radius(6).Center().FocusRing(false).Label(tl(label))
+	bg := ui.RGBA(255, 255, 255, 0.12)
+	if active {
+		bg = pal.accent.Alpha(0.85)
+	} else if btn.Hovered() {
+		bg = ui.RGBA(255, 255, 255, 0.22)
+	}
+	btn.Background(bg).Children(func() {
+		ui.Text(c, tl(label)).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
+	})
+	return btn.Clicked()
 }

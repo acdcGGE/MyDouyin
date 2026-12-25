@@ -7,8 +7,9 @@ import (
 )
 
 // #797: a Twitch room plays its HLS as the main stream, its chat reads
-// without an account, and it stays out of 账号 n/4.
+// without an account, and it stays out of the five-platform account count.
 func TestMyLiveTwitchRoomPlaysHLSWithoutAccount(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.a.switchMode(modeLive)
 	const hls = "https://edge.example/v1/playlist/720.m3u8"
@@ -40,7 +41,7 @@ func TestMyLiveTwitchRoomPlaysHLSWithoutAccount(t *testing.T) {
 	if !env.tt.HasText("Twitch 弹幕只能查看，暂不支持发送") || env.tt.HasText("去登录") {
 		t.Fatalf("Twitch chat hint: %v", env.tt.Texts())
 	}
-	if !env.tt.HasText("账号 0/4") || !env.tt.HasText("Twitch") {
+	if !env.tt.HasText("账号 0/5") || !env.tt.HasText("Twitch") {
 		t.Fatalf("account count or filter: %v", env.tt.Texts())
 	}
 	if got := env.a.liveAuthTarget(env.a.ml); got != "" {
@@ -59,6 +60,7 @@ func TestMyLiveTwitchRoomPlaysHLSWithoutAccount(t *testing.T) {
 
 // An HLS-only plan's stream is its first choice; with FLV it backs FLV up.
 func TestLiveStreamCandidatesHLSOnly(t *testing.T) {
+	t.Parallel()
 	cands := buildLiveStreamCandidates(livepkg.StreamPlan{HlsURL: "https://x/a.m3u8"}, 0, false)
 	if len(cands) != 1 || cands[0].stage != 0 || cands[0].proto != "HLS" {
 		t.Fatalf("HLS only: %+v", cands)

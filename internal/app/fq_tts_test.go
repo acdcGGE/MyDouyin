@@ -204,23 +204,37 @@ func TestFQTTSReaderPlaybackControlsHighlightAndAutoAdvance(t *testing.T) {
 		}
 	}
 
-	// Cycle speed 1.0x -> 1.25x.
-	if !tt.HasText("1.0x") {
-		t.Fatalf("expected 1.0x speed pill; texts=%q", tt.Texts())
+	openSpeed := func(current string) {
+		t.Helper()
+		click(t, tt, "切换语速")
+		item, ok := tt.AccessByRole(ui.RoleOption, current)
+		if !ok || !item.Selected || !tt.HasText("3.0x") || !tt.HasText("4.0x") {
+			t.Fatalf("speed menu should highlight %s: %+v", current, item)
+		}
 	}
-	if err := tt.Click("切换语速"); err != nil {
-		t.Fatalf("click speed pill: %v", err)
-	}
+	openSpeed("1.0x")
+	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if !tt.HasText("1.25x") || a.fqTTSSpeedValue() != 1.25 {
-		t.Fatalf("expected speed 1.25x, got %v texts=%q", a.fqTTSSpeedValue(), tt.Texts())
+	if tt.HasText("4.0x") || !tt.HasText("1.0x") || a.fqTTSSpeedValue() != 1 {
+		t.Fatal("Escape should close only the speed menu")
+	}
+	openSpeed("1.0x")
+	click(t, tt, "4.0x")
+	if tt.HasText("3.0x") || !tt.HasText("4.0x") || a.fqTTSSpeedValue() != 4 {
+		t.Fatalf("expected direct selection of 4x, got %v texts=%q", a.fqTTSSpeedValue(), tt.Texts())
+	}
+	openSpeed("4.0x")
+	tt.ClickAt(30, 30)
+	tt.Frame()
+	if tt.HasText("3.0x") || a.fqTTSSpeedValue() != 4 || !a.fq.tts.state.Playing {
+		t.Fatal("outside click should dismiss the menu and keep reading at 4x")
 	}
 	players.mu.Lock()
 	curP := players.list[len(players.list)-1]
 	players.mu.Unlock()
 	curP.mu.Lock()
-	if curP.speed != 1.25 || !curP.preservesPitch {
-		t.Errorf("player speed=%v preservesPitch=%v, want 1.25/true", curP.speed, curP.preservesPitch)
+	if curP.speed != 4 || !curP.preservesPitch {
+		t.Errorf("player speed=%v preservesPitch=%v, want 4/true", curP.speed, curP.preservesPitch)
 	}
 	curP.mu.Unlock()
 
@@ -334,6 +348,7 @@ func TestFQTTSReaderPlaybackControlsHighlightAndAutoAdvance(t *testing.T) {
 }
 
 func TestFQTTSStopsOnLeaveReaderAndModeSwitch(t *testing.T) {
+	t.Parallel()
 	const bookID = "7300000000000000002"
 	const ch1ID = "7300000000000000201"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -478,6 +493,11 @@ func TestFQTTSEnglishModeHasNoLeftoverChinese(t *testing.T) {
 			t.Errorf("leftover Chinese text rendered under English UI: %q", txt)
 		}
 	}
+	click(t, tt, "Change speech speed")
+	click(t, tt, "3.0x")
+	if a.fqTTSSpeedValue() != 3 || !tt.HasText("3.0x") {
+		t.Fatal("English speed menu did not switch to 3x")
+	}
 	// Check accessible button labels on the floating bar too.
 	for _, lbl := range []string{"Previous", "Previous paragraph", "Pause reading", "Next paragraph", "Next", "Switch voice", "Change speech speed", "Stop reading aloud"} {
 		if _, ok := tt.Access(lbl); !ok {
@@ -553,6 +573,7 @@ func (p *stubChapterPlayer) setEnded() {
 }
 
 func TestFQTTSFanqieOfficialReadingEndToEnd(t *testing.T) {
+	t.Parallel()
 	const (
 		bookID       = "7143038691944959011"
 		ch1ID        = "7173216089122439711"
@@ -838,6 +859,7 @@ func TestFQTTSFanqieSettingsRoundTripUIAndCompanionSync(t *testing.T) {
 	a.fqTTS.provider = tts.ProviderFanqie
 	a.fqTTS.fanqieToneID = fq.ClassicMultiAudioToneID
 	a.fqTTS.fanqieStreamTTS = true
+	a.fqTTSSetSpeed(4)
 	a.saveSettings()
 	if err := a.flushSettings(); err != nil {
 		t.Fatalf("flushSettings: %v", err)
@@ -854,6 +876,9 @@ func TestFQTTSFanqieSettingsRoundTripUIAndCompanionSync(t *testing.T) {
 
 	var reloaded app
 	reloaded.loadSettings(settingsPath)
+	if got := reloaded.fqTTSSpeedValue(); got != 4 {
+		t.Fatalf("speed after reload = %v, want 4", got)
+	}
 	if reloaded.fqTTSProviderValue() != tts.ProviderFanqie ||
 		reloaded.fqTTSFanqieToneIDValue() != 51 ||
 		!reloaded.fqTTS.fanqieStreamTTS {
@@ -947,6 +972,7 @@ func TestFQTTSFanqieSettingsRoundTripUIAndCompanionSync(t *testing.T) {
 }
 
 func TestFQTTSFanqieStreamTTSPlaybackControlsHighlightAndAutoAdvance(t *testing.T) {
+	t.Parallel()
 	const (
 		bookID       = "7143038691944959021"
 		ch1ID        = "7173216089122439811"
@@ -1280,6 +1306,7 @@ func TestFQTTSFanqieStreamTTSPlaybackControlsHighlightAndAutoAdvance(t *testing.
 }
 
 func TestFQTTSFanqieStreamTTSFallbackOnSignedOutAndAccountGate(t *testing.T) {
+	t.Parallel()
 	const (
 		bookID = "7143038691944959031"
 		ch1ID  = "7173216089122439911"
@@ -1350,7 +1377,7 @@ func TestFQTTSFanqieStreamTTSFallbackOnSignedOutAndAccountGate(t *testing.T) {
 	waitFQ(t, a, tt, func() bool { return a.fq.reader.chapter != nil }, "chapter 1 load")
 	tt.Frame()
 
-	// 1) Signed out -> falls back to whole-chapter playinfo with auth toast, without hitting /streamtts/.
+	// 1) Signed out -> asks /streamtts/ anonymously, is gated, and falls back to whole-chapter playinfo with the auth toast.
 	a.toast = ""
 	a.fqTTSStartFromReader(0)
 	waitFQ(t, a, tt, func() bool {
@@ -1364,8 +1391,8 @@ func TestFQTTSFanqieStreamTTSFallbackOnSignedOutAndAccountGate(t *testing.T) {
 	if tt.HasText("流式") {
 		t.Fatalf("expected 流式 pill hidden after signed-out fallback; texts=%q", tt.Texts())
 	}
-	if streamCalls.Load() != 0 {
-		t.Fatalf("signed-out should fail locally before hitting /streamtts/, calls=%d", streamCalls.Load())
+	if streamCalls.Load() != 1 {
+		t.Fatalf("signed-out should ask /streamtts/ once anonymously, calls=%d", streamCalls.Load())
 	}
 
 	// 2) Signed in, upstream returns code=102049 -> falls back to whole-chapter playinfo with gate toast.
@@ -1383,7 +1410,98 @@ func TestFQTTSFanqieStreamTTSFallbackOnSignedOutAndAccountGate(t *testing.T) {
 	if !tt.HasText("当前账号暂未开放逐句流式合成，已切换整章官方朗读") {
 		t.Fatalf("expected account-gate fallback toast; texts=%q", tt.Texts())
 	}
-	if streamCalls.Load() != 1 {
-		t.Fatalf("expected 1 streamtts request before 102049 fallback, got %d", streamCalls.Load())
+	if streamCalls.Load() != 2 {
+		t.Fatalf("expected 1 more streamtts request before 102049 fallback, got %d in all", streamCalls.Load())
+	}
+}
+
+// Fanqie has no whole-chapter audio for 成熟大叔音升级版 in chapters nobody has
+// listened to (playinfo answers an empty url) nor for 成熟大叔音 past a book's
+// first chapters (code 101019); its app streams those, and so must we, with
+// 逐句流式合成 off and signed out.
+func TestFQTTSFanqieStreamsChaptersWithoutPrebuiltAudio(t *testing.T) {
+	t.Parallel()
+	const (
+		bookID = "7143038691944959041"
+		ch1ID  = "7173216089122440011"
+	)
+	ch1Paras := []string{"第一段：大漠孤烟直。", "第二段：长河落日圆。"}
+
+	var streamCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/reader/" + ch1ID:
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "塞上曲", "摩诘", "第一章 使至塞上", "", "", ch1Paras, map[string]any{"order": 1}))
+		case "/service/2/device_register/":
+			fmt.Fprint(w, `{"device_id_str":"987654321012345678","install_id_str":"876543210987654321"}`)
+		case "/reading/bookapi/audio/toneinfo/":
+			fmt.Fprint(w, `{"code":0,"message":"SUCCESS","data":{"tts_tones":[
+				{"id":74,"title":"成熟大叔音升级版","parent_tone_id":4,"tone_gender":1},
+				{"id":4,"title":"成熟大叔音","parent_tone_id":4,"tone_gender":1}]}}`)
+		case "/reading/reader/audio/playinfo/":
+			if r.URL.Query().Get("tone_id") == "4" {
+				fmt.Fprint(w, `{"code":101019,"message":"NO_THIS_TONE"}`)
+				return
+			}
+			fmt.Fprintf(w, `{"code":0,"message":"SUCCESS","data":[{"main_url":"","item_id":"%s","can_stream_tts":true,"indate":86400}]}`, ch1ID)
+		case "/reading/reader/audio/timepoint/":
+			fmt.Fprint(w, `{"code": 101048, "message": "TTS_NO_AVAILABLE_TIMEPOINT_DATA"}`)
+		case "/reading/media/streamtts/item/":
+			streamCalls.Add(1)
+			fmt.Fprint(w, `{"code":0,"message":"SUCCESS","data":{"stream_audio_info":{
+				"task_id":"task-1","domain":"https://stream.example","is_end":true,
+				"audio_datas":[
+					{"part_no":1,"sentence_index":0,"duration_ms":4000,"uri":"/s1.mp4","reader_sentence_part":{"para_index":0}},
+					{"part_no":2,"sentence_index":1,"duration_ms":4000,"uri":"/s2.mp4","reader_sentence_part":{"para_index":1}}]}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	a, tt := newFQTestApp(t, srv)
+	defer func() {
+		a.fqTTSStop()
+		if a.fq != nil && a.fq.tts.engine != nil {
+			a.fq.tts.engine.Wait()
+		}
+	}()
+	sys := &stubTTSProvider{id: tts.ProviderSystem}
+	installStubTTS(a, sys, nil)
+	a.fqTTS.newChapterPlayer = func(_ context.Context, audio tts.ChapterAudio) (tts.ChapterPlayer, error) {
+		return &stubChapterPlayer{audio: audio, dur: audio.Duration}, nil
+	}
+	a.fqTTS.provider = tts.ProviderFanqie
+	a.fqTTS.fanqieToneID = 74
+
+	tt.SetSize(1024, 680)
+	a.switchMode(modeFanqie)
+	a.fqOpenChapter(fq.BuiltinSourceID, bookID, ch1ID, 1)
+	waitFQ(t, a, tt, func() bool { return a.fq.reader.chapter != nil }, "chapter load")
+	tt.Frame()
+
+	a.fqTTSStartFromReader(0)
+	waitFQ(t, a, tt, func() bool {
+		st := a.fq.tts.state
+		return st.Playing && st.StreamTTS && !st.UsingFallback && st.ToneID == 74
+	}, "升级版 streams the chapter")
+
+	a.fqTTSSelectFanqieTone(a.fq, 4)
+	waitFQ(t, a, tt, func() bool {
+		st := a.fq.tts.state
+		return st.Playing && st.StreamTTS && !st.UsingFallback && st.ToneID == 4
+	}, "成熟大叔音 streams the chapter")
+	tt.Frame()
+
+	sys.mu.Lock()
+	sysCalls := len(sys.calls)
+	sys.mu.Unlock()
+	if tt.HasText("官方智能朗读失败，已自动降级系统语音") || sysCalls != 0 {
+		t.Fatalf("fell back to the system voice: calls=%d texts=%q", sysCalls, tt.Texts())
+	}
+	if streamCalls.Load() != 2 {
+		t.Fatalf("streamtts calls = %d, want one per tone", streamCalls.Load())
 	}
 }

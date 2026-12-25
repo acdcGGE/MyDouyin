@@ -8,13 +8,13 @@ import (
 	"sync"
 	"time"
 
+	"douyin/internal/bili"
 	"douyin/internal/dy"
 	"douyin/internal/live"
 )
 
-// Search queries live rooms and anchors matching keyword across one or all 5
-// platforms (Huya, Douyu, Bilibili, Douyin, Twitch). When platform is empty,
-// all of them are queried concurrently and interleaved with live broadcasts first.
+// Search queries a single platform or all configured providers concurrently,
+// interleaving live broadcasts first.
 // If Douyin requires verification (dy.ErrVerify) or login (dy.ErrNeedLogin),
 // that actionable error is returned alongside any partial results from sibling
 // platforms so the caller can display partial results immediately and trigger
@@ -35,8 +35,11 @@ func (h *Hub) Search(ctx context.Context, keyword string, platform live.Platform
 			live.PlatformBili,
 			live.PlatformDouyin,
 		}
-		if h.twitchReachable() {
+		if h.TwitchReachable() {
 			targets = append(targets, live.PlatformTwitch)
+		}
+		if h.providers[live.PlatformYouTube] != nil {
+			targets = append(targets, live.PlatformYouTube)
 		}
 	}
 
@@ -56,14 +59,17 @@ func (h *Hub) Search(ctx context.Context, keyword string, platform live.Platform
 			budget := 15 * time.Second
 			if p == live.PlatformTwitch && len(targets) > 1 {
 				budget = twitchSearchBudget
+			} else if p == live.PlatformYouTube && len(targets) > 1 {
+				budget = 5 * time.Second
 			}
 			pctx, cancel := context.WithTimeout(ctx, budget)
 			defer cancel()
 			rooms, err := h.searchPlatform(pctx, p, kw, perPlatformLimit)
 			results[idx] = rooms
 			errs[idx] = err
-			if p == live.PlatformTwitch && ctx.Err() == nil {
-				h.noteTwitchReach(err)
+			// A caller's own short budget running out is Twitch being out of reach too.
+			if p == live.PlatformTwitch && !errors.Is(ctx.Err(), context.Canceled) {
+				h.noteReach(p, err)
 			}
 		}(i, plat)
 	}
@@ -96,6 +102,9 @@ func (h *Hub) Search(ctx context.Context, keyword string, platform live.Platform
 				continue
 			}
 			dedup := string(rm.Platform) + ":" + strings.ToLower(rm.RoomID)
+			if rm.Platform == live.PlatformYouTube {
+				dedup = string(rm.Platform) + ":" + rm.RoomID + ":" + rm.VideoID
+			}
 			if seen[dedup] {
 				continue
 			}
@@ -126,31 +135,53 @@ func (h *Hub) Search(ctx context.Context, keyword string, platform live.Platform
 	return nil, nil
 }
 
-// Twitch is often out of reach without a proxy. A search of every platform
-// gives it a short budget, and leaves it out for a while once it couldn't be
-// reached, so the other platforms' results don't wait on it; asking Twitch
-// alone always tries.
-const (
-	twitchSearchBudget   = 3 * time.Second
-	twitchUnreachableFor = 10 * time.Minute
-)
+// twitchSearchBudget is Twitch's in a search of every platform.
+const twitchSearchBudget = 3 * time.Second
 
-func (h *Hub) twitchReachable() bool {
-	h.twitchMu.Lock()
-	defer h.twitchMu.Unlock()
-	return !time.Now().Before(h.twitchDownUntil)
-}
-
-func (h *Hub) noteTwitchReach(err error) {
-	h.twitchMu.Lock()
-	defer h.twitchMu.Unlock()
-	h.twitchDownUntil = time.Time{}
-	if err != nil {
-		h.twitchDownUntil = time.Now().Add(twitchUnreachableFor)
+func biliRoom(r bili.LiveRoom) live.SearchRoom {
+	return live.SearchRoom{
+		Platform: live.PlatformBili,
+		RoomID:   strconv.FormatInt(r.RoomID, 10),
+		Title:    firstNonEmpty(r.Title, r.UName),
+		Anchor:   r.UName,
+		Category: r.AreaName,
+		Cover:    r.Cover,
+		Avatar:   r.Face,
+		Online:   r.Online,
+		State:    mapBiliLiveState(r.LiveStatus),
 	}
 }
 
+func douyinRoom(v dy.Video) (live.SearchRoom, bool) {
+	if v.Live == nil {
+		return live.SearchRoom{}, false
+	}
+	rid := firstNonEmpty(v.Live.WebRID, v.Live.RoomID)
+	return live.SearchRoom{
+		Platform: live.PlatformDouyin,
+		RoomID:   rid,
+		Title:    firstNonEmpty(v.Desc, v.Author),
+		Anchor:   v.Author,
+		Cover:    firstNonEmpty(v.Cover, v.Poster),
+		Avatar:   v.Avatar,
+		Online:   int64(v.Likes),
+		State:    onAir(!v.Live.Ended),
+	}, rid != ""
+}
+
+func onAir(on bool) live.LiveState {
+	if on {
+		return live.StateLive
+	}
+	return live.StateOffline
+}
+
 func (h *Hub) searchPlatform(ctx context.Context, p live.Platform, kw string, limit int) ([]live.SearchRoom, error) {
+	if s, ok := h.providers[p].(interface {
+		Search(context.Context, string, int) ([]live.SearchRoom, error)
+	}); ok {
+		return s.Search(ctx, kw, limit)
+	}
 	switch p {
 	case live.PlatformHuya:
 		if h.huya == nil {
@@ -180,17 +211,7 @@ func (h *Hub) searchPlatform(ctx context.Context, p live.Platform, kw string, li
 			if r.RoomID <= 0 {
 				continue
 			}
-			out = append(out, live.SearchRoom{
-				Platform: live.PlatformBili,
-				RoomID:   strconv.FormatInt(r.RoomID, 10),
-				Title:    firstNonEmpty(r.Title, r.UName),
-				Anchor:   r.UName,
-				Category: r.AreaName,
-				Cover:    r.Cover,
-				Avatar:   r.Face,
-				Online:   r.Online,
-				State:    mapBiliLiveState(r.LiveStatus),
-			})
+			out = append(out, biliRoom(r))
 			if len(out) >= limit {
 				break
 			}
@@ -211,28 +232,12 @@ func (h *Hub) searchPlatform(ctx context.Context, p live.Platform, kw string, li
 			seenRID := map[string]bool{}
 			var out []live.SearchRoom
 			appendVideoRoom := func(v dy.Video) {
-				if v.Live == nil || len(out) >= limit {
+				r, ok := douyinRoom(v)
+				if !ok || len(out) >= limit || seenRID[r.RoomID] {
 					return
 				}
-				rid := firstNonEmpty(v.Live.WebRID, v.Live.RoomID)
-				if rid == "" || seenRID[rid] {
-					return
-				}
-				seenRID[rid] = true
-				st := live.StateLive
-				if v.Live.Ended {
-					st = live.StateOffline
-				}
-				out = append(out, live.SearchRoom{
-					Platform: live.PlatformDouyin,
-					RoomID:   rid,
-					Title:    firstNonEmpty(v.Desc, v.Author),
-					Anchor:   v.Author,
-					Cover:    firstNonEmpty(v.Cover, v.Poster),
-					Avatar:   v.Avatar,
-					Online:   int64(v.Likes),
-					State:    st,
-				})
+				seenRID[r.RoomID] = true
+				out = append(out, r)
 			}
 			for _, v := range videos {
 				appendVideoRoom(v)

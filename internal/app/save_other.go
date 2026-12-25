@@ -17,50 +17,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// --- 人人视频 (rr) ---
-
-func (a *app) rrDownload(rp *rrPlayer) {
-	r := a.rr
-	if r == nil || r.svc == nil || rp == nil {
-		return
-	}
-	pb := rp.pb
-	if strings.TrimSpace(pb.URL) == "" {
-		a.toast = "没有可下载的视频地址"
-		return
-	}
-	dir, err := downloadsDir()
-	if err != nil {
-		a.toast = "下载失败：" + err.Error()
-		return
-	}
-	title := rrFirstNonEmpty(rp.detail.Drama.Title, rp.drama.Title)
-	dst := filepath.Join(dir, fileName("人人", dy.Video{Author: title, ID: rp.drama.ID}))
-	id := "rr-save:" + dst
-	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("下载中…"), Timeout: -1})
-
-	headers := rrPlayerMergeHeaders(r.svc.MediaHeaders(), pb.Headers)
-	go func() {
-		shown := ""
-		err := downloadWithHeaders(r.svc.MediaClient(), headers, pb.URL, dst, func(done, total int64) {
-			t := downloadProgress(done, total)
-			if t != shown {
-				shown = t
-				a.post(func() {
-					a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl(t), Timeout: -1})
-				})
-			}
-		})
-		a.post(func() {
-			if err != nil {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("下载失败：" + err.Error())})
-			} else {
-				a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: tl("已存到 下载/" + filepath.Base(dst))})
-			}
-		})
-	}()
-}
-
 // --- AcFun ---
 
 // acfunDownload saves d's playing video to Downloads as a .ts file (or .mp4

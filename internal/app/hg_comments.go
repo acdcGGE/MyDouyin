@@ -401,6 +401,7 @@ func (a *app) hgCommentsDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		}
 	}
 	loadOnListEnd(&feed.list, feed.canLoadMore(), func() { a.hgLoadCommentFeed(feed, false) })
+	a.scrollables.addList(&feed.list)
 	ui.List(c.Key(fmt.Sprintf("hg-cm-list:%s:%s:%d", feed.seriesID, feed.episodeID, hp.commentTab)), &feed.list, len(rows), func(row int) {
 		r := rows[row]
 		switch r.kind {
@@ -546,7 +547,7 @@ func (a *app) hgReplyActions(c *ui.Context, f *hgCommentFeed, cm hg.Comment) {
 		}
 	})
 	if open {
-		th.auto.load(c, row, len(th.items), th.hasMore && !th.loading && th.err == "", func() { a.hgLoadCommentReplies(f, cm.ID, false) })
+		a.autoLoadReplies(c, &th.auto, row, len(th.items), th.hasMore && !th.loading && th.err == "", func() { a.hgLoadCommentReplies(f, cm.ID, false) })
 	}
 }
 

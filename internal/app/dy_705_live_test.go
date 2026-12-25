@@ -14,6 +14,7 @@ import (
 
 // Supply a public creator with at least two available replays.
 func TestDyReplayPlayback(t *testing.T) {
+	t.Parallel()
 	uid := os.Getenv("DY_REPLAY_UID")
 	if testing.Short() || uid == "" {
 		t.Skip("set DY_REPLAY_UID to exercise the public replay service")
@@ -38,7 +39,7 @@ func TestDyReplayPlayback(t *testing.T) {
 		if page == 1 && media.NativeAvailable {
 			a.win = &mygo.Window{} // select native playback without presenting a window
 		}
-		pl, err := a.build(ctx, v, onOff(page == 1, "720P", ""), 0, 0, nil)
+		pl, err := a.build(ctx, v, a.vodOptionsFunc(), onOff(page == 1, "720P", ""), 0, 0, nil)
 		if err != nil {
 			cancel()
 			t.Errorf("replay open failed: %v", err)

@@ -9,6 +9,7 @@ import (
 )
 
 func TestHGFollowSeasonResume(t *testing.T) {
+	t.Parallel()
 	first := hg.Series{ID: "s1", Title: "长夜", AlbumID: "album", EpisodeCount: 30}
 	second := hg.Series{ID: "s2", Title: "黎明", AlbumID: "album", EpisodeCount: 8}
 	eps := []hg.Episode{{Index: 1, ID: "start"}, {Index: 5, ID: "five", Duration: time.Minute}}
@@ -25,10 +26,10 @@ func TestHGFollowSeasonResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := hgMergedFavorites(h)
-	if len(rows) != 1 || rows[0].SeriesID != "s2" || rows[0].EpisodeIndex != 5 || rows[0].Position != 17*time.Second || rows[0].Title != second.Title {
+	if len(rows) != 1 || rows[0].SeriesID != "s1" || rows[0].next.SeriesID != "s2" || rows[0].next.EpisodeIndex != 5 || rows[0].next.Position != 17*time.Second {
 		t.Fatalf("favorites = %+v", rows)
 	}
-	for _, label := range []string{"继续观看", second.Title} {
+	for _, label := range []string{"继续观看", first.Title} {
 		a.hgSelectRoot(hgRootTrack)
 		tt.Frame()
 		before := svc.resolveCount("five")
@@ -40,13 +41,15 @@ func TestHGFollowSeasonResume(t *testing.T) {
 		})
 		a.hgStopPlayer()
 	}
+	// Season 2 is not followed: its button follows it and leaves season 1 (#1078).
 	a.hgToggleFavorite(second)
-	if len(hgMergedFavorites(h)) != 0 || h.hist.IsFavorited("s1") || len(h.hist.Recent()) != 2 {
-		t.Fatal("unfollow must remove original favorite and retain history")
+	if len(hgMergedFavorites(h)) != 2 || !h.hist.IsFavorited("s1") || !h.hist.IsFavorited("s2") || len(h.hist.Recent()) != 2 {
+		t.Fatal("following season 2 must keep season 1 followed and history")
 	}
 }
 
 func TestHGFollowUsesWatchOrderWithinGroup(t *testing.T) {
+	t.Parallel()
 	h := &hgApp{}
 	h.auth.signedIn = true
 	first := hg.Series{ID: "one", Title: "长夜第1季", AlbumID: "a"}
@@ -65,13 +68,14 @@ func TestHGFollowUsesWatchOrderWithinGroup(t *testing.T) {
 }
 
 func TestHGFollowCloudSeason(t *testing.T) {
+	t.Parallel()
 	h := &hgApp{}
 	h.auth.signedIn = true
 	h.auth.favs = []hg.CloudFavorite{{Series: hg.Series{ID: "one", Title: "长夜第一季"}, CollectedAt: time.Now()}}
 	at := time.Now().Add(-time.Hour)
 	h.auth.setCloudHistory([]hg.CloudProgress{{Series: hg.Series{ID: "two", Title: "长夜第2季"}, EpisodeIndex: 5, Position: 17 * time.Second, UpdatedAt: at}})
 	rows := hgMergedFavorites(h)
-	if len(rows) != 1 || rows[0].SeriesID != "two" || !rows[0].InCloud || rows[0].EpisodeIndex != 5 || !rows[0].UpdatedAt.Equal(at) {
+	if len(rows) != 1 || rows[0].SeriesID != "one" || !rows[0].InCloud || rows[0].next.SeriesID != "two" || rows[0].next.EpisodeIndex != 5 || !rows[0].next.UpdatedAt.Equal(at) {
 		t.Fatalf("favorites = %+v", rows)
 	}
 }

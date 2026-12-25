@@ -31,6 +31,12 @@ func (a *app) ensureTikTokClient() *tiktok.Client {
 	if a.tt != nil {
 		return a.tt
 	}
+	if a.host != nil {
+		if c := a.host.ensureTikTokClient(); c != nil {
+			a.useTikTok(c)
+		}
+		return a.tt
+	}
 	c, err := tiktok.New()
 	if err != nil {
 		log.Printf("tiktok: init: %v", err)
@@ -47,11 +53,15 @@ func (a *app) ensureTikTokClient() *tiktok.Client {
 	if a.ttRegion != "" {
 		c.SetRegion(a.ttRegion, regionDefaultLang(a.ttRegion))
 	}
+	a.useTikTok(c)
+	return c
+}
+
+func (a *app) useTikTok(c *tiktok.Client) {
 	a.tt = c
 	a.ttFeed = &page{title: "For You", next: c.Feed}
 	a.ttFollow = &page{title: "关注", next: c.FollowFeed(), grid: true, restart: c.FollowFeed}
 	a.ttLive = &page{title: "直播", next: c.LiveRooms(), grid: true, liveOnly: true, restart: c.LiveRooms, covers: liveCovers}
-	return c
 }
 
 func regionDefaultLang(region string) string {
@@ -64,13 +74,32 @@ func regionDefaultLang(region string) string {
 		return "zh-Hant"
 	case "SG":
 		return "zh-Hans"
+	case "DE":
+		return "de-DE"
+	case "FR":
+		return "fr-FR"
+	case "TH":
+		return "th-TH"
+	case "VN":
+		return "vi-VN"
+	case "ID":
+		return "id-ID"
+	case "MY":
+		return "ms-MY"
+	case "BR":
+		return "pt-BR"
+	case "MX", "ES":
+		return "es"
+	case "IT":
+		return "it-IT"
 	default:
 		return "en"
 	}
 }
 
-// applyProxySetting sets the shared overseas proxy for TikTok and YouTube;
-// "" auto-detects the system proxy (internal/netproxy).
+// applyProxySetting sets the shared overseas proxy for TikTok, YouTube and
+// MyLive's overseas platforms; "" auto-detects the system proxy
+// (internal/netproxy).
 func (a *app) applyProxySetting(raw string) error {
 	trimmed := strings.TrimSpace(raw)
 	upstream, err := tiktok.ParseProxy(trimmed)
@@ -84,6 +113,11 @@ func (a *app) applyProxySetting(raw string) error {
 	}
 	if a.yt != nil && a.yt.svc != nil {
 		if err := a.yt.svc.SetProxy(trimmed); err != nil {
+			return err
+		}
+	}
+	if a.ml != nil {
+		if err := a.ml.overseasProxy.Set(trimmed); err != nil {
 			return err
 		}
 	}
@@ -113,15 +147,84 @@ func (a *app) applyProxySetting(raw string) error {
 	return nil
 }
 
-func (a *app) applyTikTokRegion(region string) {
-	region = strings.ToUpper(strings.TrimSpace(region))
-	if region == "" {
-		region = "US"
+type tiktokRegionPreset struct {
+	code  string
+	name  string
+	label string
+}
+
+const tiktokRegionCustomChoice = "自定义地区码…"
+
+var tiktokRegionPresets = []tiktokRegionPreset{
+	{"US", "美国", "US - 美国"},
+	{"JP", "日本", "JP - 日本"},
+	{"GB", "英国", "GB - 英国"},
+	{"SG", "新加坡", "SG - 新加坡"},
+	{"KR", "韩国", "KR - 韩国"},
+	{"TW", "中国台湾", "TW - 中国台湾"},
+	{"HK", "中国香港", "HK - 中国香港"},
+	{"MY", "马来西亚", "MY - 马来西亚"},
+	{"CA", "加拿大", "CA - 加拿大"},
+	{"AU", "澳大利亚", "AU - 澳大利亚"},
+	{"DE", "德国", "DE - 德国"},
+	{"FR", "法国", "FR - 法国"},
+	{"TH", "泰国", "TH - 泰国"},
+	{"VN", "越南", "VN - 越南"},
+	{"ID", "印度尼西亚", "ID - 印度尼西亚"},
+	{"PH", "菲律宾", "PH - 菲律宾"},
+	{"BR", "巴西", "BR - 巴西"},
+	{"MX", "墨西哥", "MX - 墨西哥"},
+	{"ES", "西班牙", "ES - 西班牙"},
+	{"IT", "意大利", "IT - 意大利"},
+}
+
+func normalizeTikTokRegion(raw string) (string, bool) {
+	code := strings.ToUpper(strings.TrimSpace(raw))
+	if len(code) != 2 {
+		return "", false
 	}
-	changed := a.ttRegion != "" && a.ttRegion != region
-	a.ttRegion = region
+	if code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
+		return "", false
+	}
+	return code, true
+}
+
+func isPresetTikTokRegion(code string) bool {
+	for _, p := range tiktokRegionPresets {
+		if p.code == code {
+			return true
+		}
+	}
+	return false
+}
+
+func tiktokRegionOptionFor(code string) string {
+	for _, p := range tiktokRegionPresets {
+		if p.code == code {
+			return p.label
+		}
+	}
+	return tiktokRegionCustomChoice
+}
+
+func tiktokRegionCodeFromOption(opt string) (string, bool) {
+	for _, p := range tiktokRegionPresets {
+		if p.label == opt || p.code == opt {
+			return p.code, true
+		}
+	}
+	return "", false
+}
+
+func (a *app) applyTikTokRegion(region string) {
+	code, ok := normalizeTikTokRegion(region)
+	if !ok {
+		code = "US"
+	}
+	changed := a.ttRegion != "" && a.ttRegion != code
+	a.ttRegion = code
 	if a.tt != nil {
-		a.tt.SetRegion(region, regionDefaultLang(region))
+		a.tt.SetRegion(code, regionDefaultLang(code))
 	}
 	if changed && a.ttWeb.v != nil && !a.ttWeb.layout {
 		a.ttWeb.destroy()
@@ -131,10 +234,39 @@ func (a *app) applyTikTokRegion(region string) {
 // videoOptions is how the player fetches v: TikTok's with its headers and
 // through its proxy, Douyin's as before.
 func (a *app) videoOptions(v dy.Video) media.StreamOptions {
-	if a.isTikTok() && a.tt != nil {
-		return media.StreamOptions{Headers: a.tt.MediaHeaders(v), Client: a.tt.MediaClient()}
+	return a.videoOptionsFunc()(v)
+}
+
+// videoOptionsFunc is videoOptions for the platform playing now, to call
+// later off the UI thread, where a mode switch writes a.mode and a.tt.
+// TikTok's headers are read when it is called, after a refresh's cookies.
+func (a *app) videoOptionsFunc() func(dy.Video) media.StreamOptions {
+	if tt := a.tt; a.isTikTok() && tt != nil {
+		return func(v dy.Video) media.StreamOptions {
+			return media.StreamOptions{Headers: tt.MediaHeaders(v), Client: tt.MediaClient()}
+		}
 	}
-	return media.StreamOptions{Headers: videoHeaders}
+	return func(dy.Video) media.StreamOptions { return media.StreamOptions{Headers: videoHeaders} }
+}
+
+// videoRefetch is how a video of the platform playing is fetched again once
+// its signed address stopped working: Douyin's detail, or TikTok's with the
+// WebView's cookies taken first, for a new tt_chain_token (#1063). Nil for a
+// local file and a platform without one.
+func (a *app) videoRefetch(v dy.Video) func(id string) (dy.Video, error) {
+	switch {
+	case isLocalVideo(v):
+		return nil
+	case a.mode == modeDouyin && a.c != nil:
+		return a.c.Video
+	case a.mode == modeTikTok && a.tt != nil:
+		tt := a.tt
+		return func(id string) (dy.Video, error) {
+			tt.SyncCookies()
+			return tt.Video(id)
+		}
+	}
+	return nil
 }
 
 // liveOptions is videoOptions for a live room's stream.

@@ -1,12 +1,11 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"douyin/internal/dy"
@@ -93,29 +92,6 @@ func (a *app) openVideoAt(id string, fetch func(string) (dy.Video, error), focus
 	}()
 }
 
-// followDouyinShort reads a v.douyin.com share link through to where it
-// leads, opening that in the app when openDouyinLink shows it, else in the
-// browser.
-func (a *app) followDouyinShort(raw string) {
-	if a.c == nil {
-		a.openInBrowser(raw)
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
-		to, err := a.c.ResolveShortLink(ctx, raw)
-		a.post(func() {
-			if err != nil || to == "" {
-				to = raw
-			}
-			if !a.openDouyinLink(to) {
-				a.openInBrowser(to)
-			}
-		})
-	}()
-}
-
 // MyGo lays out a RichText's child links inline, including links that wrap.
 // A search link ends in a magnifier, as Douyin's, an inline object of its
 // own at the rune searchIcons keeps.
@@ -131,51 +107,46 @@ func (a *app) commentRichText(c *ui.Context, sh *sheet, cm dy.Comment, size floa
 		pics.draw(p, at, r)
 	}
 	offset := 0
-	textSpans := func(text string) []ui.Span {
-		spans, images := a.emojiSpans(text, size, 0)
-		for pos, bmp := range images {
-			pics[offset+pos] = bmp
-		}
-		for _, span := range spans {
-			offset += utf8.RuneCountInString(span.Text)
-		}
-		return spans
-	}
+	emoji := a.emojiRuns(size, pics, &offset)
+	marks := sh.findMarks(cm.ID, findText, cm.Text)
+	textSpans := func(from, to int) []ui.Span { return markSpans(cm.Text[from:to], from, marks, emoji) }
 	first := cm.Links[0].Start
-	ui.RichText(c, textSpans(cm.Text[:first])...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).DrawObjects(draw).Selectable().Children(func() {
+	ui.RichText(c, textSpans(0, first)...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).DrawObjects(draw).Selectable().Children(func() {
 		last := first
 		for _, link := range cm.Links {
 			if last < link.Start {
-				ui.RichText(c, textSpans(cm.Text[last:link.Start])...)
+				ui.RichText(c, textSpans(last, link.Start)...)
 			}
 			label := cm.Text[link.Start:link.End]
+			var labelMarks []findMark
 			if link.Kind == dy.CommentGroupInvite {
 				label = "群聊 · " + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(label), "[群聊]"))
+			} else {
+				labelMarks = marks
 			}
 			offset += utf8.RuneCountInString(label)
 			search := link.Kind == dy.CommentSearch
-			el := ui.Link(c.Key(fmt.Sprint(link.Start)), tl(onOff(search, "", label)), "").FontSize(size).DecorationColor(ui.Color{})
+			labelSpans := markSpans(label, link.Start, labelMarks, plainSpans)
+			spanned := search || slices.ContainsFunc(labelSpans, func(sp ui.Span) bool { return sp.Background != (ui.Color{}) })
+			el := ui.Link(c.Key(fmt.Sprint(link.Start)), tl(onOff(spanned, "", label)), "").FontSize(size).DecorationColor(ui.Color{})
 			ink := hoverLinkInk(linkInk, el.Hovered())
 			el.TextColor(ink)
 			if search {
 				searchIcons[offset] = ink
 				offset++
+				labelSpans = append(labelSpans, ui.Span{Text: "\uFFFC", ObjectWidth: size * 0.95, ObjectHeight: size * 0.85, ObjectDescent: size * 0.1})
+			}
+			if spanned {
 				el.Label(tl(label)).Children(func() {
-					ui.RichText(c, ui.Span{Text: label}, ui.Span{Text: "\uFFFC", ObjectWidth: size * 0.95, ObjectHeight: size * 0.85, ObjectDescent: size * 0.1})
+					ui.RichText(c, labelSpans...)
 				})
 			}
-			if el.Clicked() {
+			if link.Kind == dy.CommentURL {
+				a.webLink(el, a.mode, link.Target)
+			} else if el.Clicked() {
 				switch link.Kind {
 				case dy.CommentMention:
 					a.openAuthor(a.cur(), strings.TrimSpace(strings.TrimPrefix(label, "@")), link.Target)
-				case dy.CommentURL:
-					switch {
-					case a.openDouyinLink(link.Target):
-					case dy.IsShortLink(link.Target):
-						a.followDouyinShort(link.Target)
-					default:
-						c.OpenURL(link.Target)
-					}
 				case dy.CommentGroupInvite:
 					a.openCommentGroup(sh, cm.ID, label, link.Target)
 				case dy.CommentSearch:
@@ -185,7 +156,7 @@ func (a *app) commentRichText(c *ui.Context, sh *sheet, cm dy.Comment, size floa
 			last = link.End
 		}
 		if last < len(cm.Text) {
-			ui.RichText(c, textSpans(cm.Text[last:])...)
+			ui.RichText(c, textSpans(last, len(cm.Text))...)
 		}
 	})
 }

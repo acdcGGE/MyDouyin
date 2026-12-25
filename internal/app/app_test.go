@@ -33,6 +33,21 @@ func stub(title string, n int) *page {
 	return p
 }
 
+func init() { diskWritesWait = true }
+
+// stopSettingsSave drops a save of the settings not yet begun, and waits for
+// one being written, which would meet the removal of the test's temp dir.
+func stopSettingsSave(a *app) {
+	a.settingsSave.cancel()
+	a.settingsSave.writeMu.Lock() // held while a save is written
+	defer a.settingsSave.writeMu.Unlock()
+}
+
+// giveUp is when a wait for an event fails its test. A wait ends as the event
+// comes, so this only has to outlast a slow machine: CI's, or one busy with
+// other work, takes seconds over what is instant alone.
+const giveUp = 30 * time.Second
+
 // withRoots gives a the roots, its first page standing for 推荐, 精选 a grid
 // of n videos, and 引力场, the 默认首页 unless the settings pick another.
 func withRoots(a *app) *app {
@@ -43,14 +58,49 @@ func withRoots(a *app) *app {
 	return a
 }
 
-var testViewMu sync.Mutex
+var testViewMu sync.RWMutex
+
+func lockTestView(a *app) func() {
+	want := a.paletteFor(a.effectiveIsDark(), a.mode)
+	testViewMu.RLock()
+	if pal.dark == want.dark && pal.accent == want.accent {
+		return testViewMu.RUnlock
+	}
+	testViewMu.RUnlock()
+	testViewMu.Lock()
+	if pal.dark != want.dark || pal.accent != want.accent {
+		pal = want
+	}
+	return testViewMu.Unlock
+}
 
 func newTesterSized(a *app, width, height int) *ui.Tester {
 	return ui.NewTester(func(c *ui.Context) {
-		testViewMu.Lock()
-		defer testViewMu.Unlock()
+		unlock := lockTestView(a)
+		defer unlock()
 		a.view(c)
 	}, width, height)
+}
+
+// An app no longer used is freed. A package-level map keyed by *app keeps each
+// one for good, and with some 2000 tests' windows the run outgrew CI's 16 GB:
+// what belongs to an app goes in its fields.
+func TestUnusedAppIsFreed(t *testing.T) {
+	t.Parallel()
+	const n = 5
+	var freed atomic.Int32
+	for range n {
+		a := withRoots(&app{pages: []*page{stub("推荐", 2)}})
+		runtime.AddCleanup(a, func(int) { freed.Add(1) }, 0)
+		newTester(a).Frame()
+	}
+	for deadline := time.Now().Add(5 * time.Second); freed.Load() < n-1 && time.Now().Before(deadline); { // the last may still be on the stack
+		runtime.GC()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := freed.Load(); got < n-1 {
+		t.Fatalf("%d of %d apps freed: something global still holds the rest", got, n)
+	}
 }
 
 func newPipTester(a *app, width, height int) *ui.Tester {
@@ -338,10 +388,12 @@ func TestUIScale(t *testing.T) {
 	step(ui.Cmd, ui.KeyMinus, 1.1)
 	step(ui.Cmd, ui.Key0, 1)
 	step(ui.Cmd, ui.KeyMinus, 0.9)
+	step(ui.Cmd, ui.KeyMinus, 0.8)
+	step(ui.Cmd, ui.KeyMinus, 0.75)
 	flushTestSettings(t, a)
 	again := withRoots(&app{pages: []*page{stub("推荐", 3)}})
 	again.loadSettings(file)
-	if got := again.zoomScale(); got != 0.9 {
+	if got := again.zoomScale(); got != 0.75 {
 		t.Fatalf("after restart scale = %v", got)
 	}
 }
@@ -1362,6 +1414,7 @@ func TestDMGroupChat(t *testing.T) {
 }
 
 func TestDMMediaAndEmojiDraft(t *testing.T) {
+	t.Parallel()
 	home := &page{title: "引力场", grid: true}
 	a := &app{home: home, pages: []*page{home}, feed: stub("推荐", 1), picks: stub("精选", 1),
 		orbit: orbitState{hidden: true}, emojiList: []dy.Emoji{{Name: "[捂脸]"}}}
@@ -1416,6 +1469,7 @@ func TestDMMediaAndEmojiDraft(t *testing.T) {
 }
 
 func TestDMChatPicture(t *testing.T) {
+	t.Parallel()
 	file, err := dy.DMFile("", samplePNG(t, 400, 250))
 	if err != nil {
 		t.Fatal(err)
@@ -1508,6 +1562,7 @@ func TestDMAttachmentsConfirmAndRetry(t *testing.T) {
 }
 
 func TestDMReplySingleAndGroup(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
 	d := &dms{open: -1, chats: []dy.Chat{
 		{ID: "group", ShortID: 10, Group: true, Peer: dy.User{Name: "羽毛球群"}, Msgs: []dy.Message{{Text: "几点"}}},
@@ -1612,6 +1667,7 @@ func TestDMReplySingleAndGroup(t *testing.T) {
 }
 
 func TestDMReplyErrorKeepsDraft(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
 	d := &dms{open: 0, chats: []dy.Chat{{ID: "single", ShortID: 1, Peer: dy.User{Name: "甲"}}}}
 	a.dms = d
@@ -1646,6 +1702,7 @@ func TestDMReplyErrorKeepsDraft(t *testing.T) {
 }
 
 func TestDMReplyPassportKeepsDraft(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
 	a.web.a = a
 	d := &dms{open: 0, chats: []dy.Chat{{ID: "single", ShortID: 1, Peer: dy.User{Name: "甲"}}}}
@@ -1671,6 +1728,7 @@ func TestDMReplyPassportKeepsDraft(t *testing.T) {
 }
 
 func TestDMReplyVerifyTriggersPromptAndRetryCallback(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
 	d := &dms{open: 0, chats: []dy.Chat{{ID: "single", ShortID: 1, Peer: dy.User{Name: "甲"}}}}
 	a.dms = d
@@ -2387,7 +2445,7 @@ func TestVideoFeedbackMenuAndSkip(t *testing.T) {
 // second has passed.
 func waitFor(t *testing.T, a *app, tt *ui.Tester, ok func() bool) {
 	t.Helper()
-	for range 100 {
+	for deadline := time.Now().Add(giveUp); time.Now().Before(deadline); {
 		select {
 		case fn := <-a.posted:
 			fn()
@@ -3291,15 +3349,18 @@ func TestHistoryLoadsAnew(t *testing.T) {
 }
 
 func TestDouyinHistoryAutoNext(t *testing.T) {
-	h := stub("观看历史", 4)
-	h.list[0].v.Live = &dy.Live{}
-	h.watchHistory, h.idx = true, 3
+	t.Parallel()
+	h := stub("观看历史", 6)
+	for _, i := range []int{0, 2, 3} { // rooms watched after every video, and between two
+		h.list[i].v.Live = &dy.Live{}
+	}
+	h.watchHistory, h.idx = true, 5
 	a := withRoots(&app{pages: []*page{h}, autoNext: true, posted: make(chan func(), 8)})
-	for _, want := range []int{2, 1, 1} {
+	for _, want := range []int{4, 1, 1} {
 		a.advanceAfterFrame(h, h.list[h.idx])
 		(<-a.posted)()
 		if h.idx != want || a.toast != "" {
-			t.Fatalf("playing index %d, toast %q, want %d without crossing into live history", h.idx, a.toast, want)
+			t.Fatalf("playing index %d, toast %q, want %d, over the live rooms", h.idx, a.toast, want)
 		}
 	}
 }
@@ -4061,6 +4122,7 @@ func TestSmallWindowFillsWithVideo(t *testing.T) {
 }
 
 func TestAccountCard(t *testing.T) {
+	t.Parallel()
 	p := stub("推荐", 1)
 	ready(t, p.list[0])
 	a := withRoots(&app{pages: []*page{p}})
@@ -4151,6 +4213,7 @@ func TestSaveVideoShowsProgress(t *testing.T) {
 }
 
 func TestVolumeWheelDoesNotStepFeed(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 3)}, volume: 0.5})
 	tt := newTester(a)
 	tt.Move(650, 300)
@@ -4194,6 +4257,8 @@ func TestVolumeHoverSlider(t *testing.T) {
 	}
 	tt.Release(x, s.Y-40)
 	tt.Move(300, 20)
+	tt.Frame()
+	tt.Advance(hoverGrace)
 	tt.Frame()
 	if a.volumeOpen {
 		t.Fatal("the slider stayed open with the pointer away")

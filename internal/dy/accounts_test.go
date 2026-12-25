@@ -3,9 +3,11 @@ package dy
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -29,6 +31,7 @@ func sessions(s Accounts) []string {
 }
 
 func TestAccountsKeepTheLoginFromBefore(t *testing.T) {
+	t.Parallel()
 	c, _ := accountsClient(t)
 	s := c.Accounts() // no accounts.json: a single login's install
 	if s.Current != "" || len(s.List) != 0 {
@@ -45,6 +48,7 @@ func TestAccountsKeepTheLoginFromBefore(t *testing.T) {
 }
 
 func TestAccountsAddWithoutOverwriting(t *testing.T) {
+	t.Parallel()
 	s := Accounts{}
 	s.Remember(User{ID: "secA", Name: "大号"})
 	s.Current = s.NewSession()
@@ -65,6 +69,7 @@ func TestAccountsAddWithoutOverwriting(t *testing.T) {
 }
 
 func TestAccountsRemove(t *testing.T) {
+	t.Parallel()
 	s := Accounts{Current: "b", List: []Account{{Session: "a", SecUID: "A"}, {Session: "b", SecUID: "B"}, {Session: "c", SecUID: "C"}}}
 	if next, ok := s.Remove("c"); ok || next != "" {
 		t.Fatalf("removing another account moved to %q", next)
@@ -79,6 +84,7 @@ func TestAccountsRemove(t *testing.T) {
 }
 
 func TestAccountsDamagedFile(t *testing.T) {
+	t.Parallel()
 	c, dir := accountsClient(t)
 	file := filepath.Join(dir, "accounts.json")
 	for _, tc := range []struct {
@@ -104,6 +110,7 @@ func TestAccountsDamagedFile(t *testing.T) {
 }
 
 func TestUseLoginSwitchesTheClient(t *testing.T) {
+	t.Parallel()
 	c, dir := accountsClient(t)
 	a := []Cookie{{Name: "sessionid", Value: "A"}, {Name: "msToken", Value: "tokA"}}
 	if err := c.SaveCookies(a); err != nil {
@@ -138,5 +145,30 @@ func TestUseLoginSwitchesTheClient(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "cookies.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cookies.json kept after switching to none: %v", err)
+	}
+}
+
+// #941: saves of the accounts at once each succeed; through one shared
+// "accounts.json.tmp" they renamed one another's file away or, on Windows,
+// were denied it.
+func TestSaveAccountsConcurrently(t *testing.T) {
+	t.Parallel()
+	c, _ := accountsClient(t)
+	const n = 16
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		s := Accounts{Current: fmt.Sprintf("s%d", i), List: []Account{{Session: fmt.Sprintf("s%d", i), SecUID: fmt.Sprintf("sec%d", i)}}}
+		wg.Go(func() { errs <- c.SaveAccounts(s) })
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("SaveAccounts: %v", err)
+		}
+	}
+	if got := c.Accounts(); len(got.List) != 1 || got.Current != got.List[0].Session {
+		t.Fatalf("accounts kept = %+v, want one save whole", got)
 	}
 }

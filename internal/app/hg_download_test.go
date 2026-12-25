@@ -159,6 +159,7 @@ func TestHGDownloadCancelLeavesNoFile(t *testing.T) {
 
 // A body shorter than it said is no file.
 func TestSaveStreamRefusesShortBody(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "10")
 		w.Write([]byte("abc"))
@@ -399,6 +400,17 @@ func TestHGDetailSingleSeasonAndWholeSeriesDownloadWithSidecars(t *testing.T) {
 		t.Fatalf("detail page missing download actions: %q", tt.Texts())
 	}
 
+	// 选集下载 offers the season's episodes (#1430).
+	if err := tt.Click("选集下载"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.epPick.open || len(a.epPick.items) != 2 || !tt.HasText("选择要下载的集数") {
+		t.Fatalf("选集下载 on the detail page: %+v", a.epPick)
+	}
+	a.epPick.open = false
+	tt.Frame()
+
 	// 1. Toggles OFF: pick single episode 1 -> writes only .mp4, no poster.jpg and no .xml.
 	if err := tt.Click("下载单集"); err != nil {
 		t.Fatalf("click 下载单集: %v", err)
@@ -450,11 +462,11 @@ func TestHGDetailSingleSeasonAndWholeSeriesDownloadWithSidecars(t *testing.T) {
 	}
 	group := hgWholeSeriesGroupKey(detailPage.seasons, detailPage.seriesID)
 	drainUntil(t, a, "whole series batch queued", func() bool {
-		_, n, running := a.dl.hgGroupBatch(group)
+		_, n, running := a.dl.groupBatch(platformHongguo, group)
 		return n == 4 && (running || !a.dl.hgWholeLoading[group])
 	})
 	drainUntil(t, a, "whole series batch finished", func() bool {
-		_, n, running := a.dl.hgGroupBatch(group)
+		_, n, running := a.dl.groupBatch(platformHongguo, group)
 		return n == 4 && !running
 	})
 

@@ -26,6 +26,35 @@ type hgTrackSnapshot struct {
 	SeenSeasonID   string    `json:"seenSeasonID,omitempty"`
 	Finished       bool      `json:"finished,omitempty"`
 	CheckedAt      time.Time `json:"checkedAt"`
+	// ListedAt is when LatestEpisodes was read from the series' own list or
+	// detail; zero for a count from elsewhere (#1472).
+	ListedAt time.Time `json:"listedAt,omitzero"`
+	// Drama is the whole drama's size, from its season list (#1167).
+	Drama hgDramaSize `json:"drama,omitzero"`
+}
+
+// hgDramaSize is a drama's released seasons and their episodes in all;
+// Episodes is 0 while a season's count is unknown.
+type hgDramaSize struct {
+	Seasons  int `json:"seasons,omitempty"`
+	Episodes int `json:"episodes,omitempty"`
+}
+
+func hgDramaSizeOf(seasons []hg.Season) hgDramaSize {
+	var d hgDramaSize
+	known := true
+	for _, s := range seasons {
+		if s.SeriesID == "" || s.IsUpcoming() {
+			continue
+		}
+		d.Seasons++
+		d.Episodes += s.EpisodeCount
+		known = known && s.EpisodeCount > 0
+	}
+	if !known {
+		d.Episodes = 0
+	}
+	return d
 }
 
 func (s hgTrackSnapshot) badge() string {
@@ -71,7 +100,28 @@ func (h *hgApp) saveTrackUpdates() {
 	}
 }
 
-func (h *hgApp) seenTrackUpdate(id string, episodes int) {
+// listedEpisodes keeps n as the episodes of series id, as its own episode
+// list or detail has just said. Hongguo's season list counts episodes it does
+// not have (92 for a season of 91), which a drama never got to the end of (#1472).
+func (h *hgApp) listedEpisodes(id string, n int) {
+	if id == "" || n <= 0 {
+		return
+	}
+	h.hist.SetListedEpisodes(id, n)
+	h.trackRev++
+	if s, ok := h.updates.byID[id]; ok {
+		s.list(n, time.Now())
+		h.updates.byID[id] = s
+		h.saveTrackUpdates()
+	}
+}
+
+func (s *hgTrackSnapshot) list(n int, at time.Time) {
+	s.LatestEpisodes, s.ListedAt = n, at
+	s.SeenEpisodes = min(s.SeenEpisodes, n)
+}
+
+func (h *hgApp) seenTrackUpdate(id string) {
 	if id == "" {
 		return
 	}
@@ -79,7 +129,6 @@ func (h *hgApp) seenTrackUpdate(id string, episodes int) {
 	for key, s := range h.updates.byID {
 		before := s
 		if key == id {
-			s.LatestEpisodes = max(s.LatestEpisodes, episodes)
 			s.SeenEpisodes = s.LatestEpisodes
 			s.SeenSeasonID = s.NewSeasonID
 		} else if s.NewSeasonID == id {
@@ -189,11 +238,12 @@ func (a *app) hgUpdateTick(c *ui.Context, manual bool) {
 }
 
 // One SDK batch. Break ties in shelf order, and give ongoing series a head
-// start over finished ones while still rotating through older seasons.
+// start over finished ones while still rotating through older seasons. One
+// part watched counts as ongoing: its count may be what keeps it so (#1472).
 func (u *hgTrackUpdates) batch(favs []hgTrackEntry, now time.Time, manual bool) []string {
 	priority := func(e hgTrackEntry) time.Time {
 		s := u.byID[e.SeriesID]
-		if s.Finished {
+		if s.Finished && (e.EpisodeIndex == 0 || hgSeriesDone(e.WatchEntry)) {
 			return s.CheckedAt.Add(6 * time.Hour)
 		}
 		return s.CheckedAt
@@ -222,7 +272,13 @@ func (h *hgApp) applyTrackUpdate(s hg.Series, seasons []hg.Season, favs []hgTrac
 	if firstUnknown {
 		snap.SeenEpisodes = s.EpisodeCount
 	}
-	snap.LatestEpisodes = max(snap.LatestEpisodes, s.EpisodeCount)
+	if s.EpisodeCount > 0 {
+		snap.list(s.EpisodeCount, time.Now())
+		h.hist.SetListedEpisodes(s.ID, s.EpisodeCount)
+	}
+	if len(seasons) > 0 {
+		snap.Drama = hgDramaSizeOf(seasons)
+	}
 	if next, ok := hgLaterSeason(seasons, s.ID); ok {
 		snap.NewSeasonID, snap.NewSeasonTitle = next.SeriesID, next.Title
 		progress, _ := hgMergedProgress(h, next.SeriesID)

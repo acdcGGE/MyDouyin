@@ -20,6 +20,7 @@ func findTestApp(t *testing.T, sh *sheet) (*app, *ui.Tester) {
 }
 
 func TestCommentFindNavigation(t *testing.T) {
+	t.Parallel()
 	sh := &sheet{done: true, items: []dy.Comment{{ID: "root", Author: "MiXeD", Replies: 1}}, threads: map[string]*thread{"root": {open: true, done: true, items: []dy.Comment{{ID: "reply", Text: "a mixed reply"}}}}}
 	for i := range 40 {
 		sh.items = append(sh.items, dy.Comment{ID: fmt.Sprint(i), Text: "other"})
@@ -39,28 +40,28 @@ func TestCommentFindNavigation(t *testing.T) {
 			t.Fatalf("missing counter %s, query=%q", want, sh.findBar.query)
 		}
 	}
-	counter("1/3")
+	counter("1/4")
 	if sh.commentRowColor(0, "root") == sh.commentRowColor(1, "reply") || sh.commentRowColor(1, "reply") == sh.commentRowColor(3, "0") {
 		t.Fatal("missing distinct highlights")
 	}
 	tt.Key(ui.Shift, ui.KeyEnter)
 	tt.Frame()
-	counter("3/3")
+	counter("4/4")
 	if first, last := sh.list.Visible(); first == 0 || last < len(sh.rows)-2 {
 		t.Fatalf("last match outside viewport %d..%d", first, last)
 	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	counter("1/3")
+	counter("1/4")
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	counter("2/3")
+	counter("2/4")
 	sh.threads["root"].open = false
 	tt.Frame()
-	counter("1/2")
+	counter("1/3")
 	tt.TypeKey(ui.Alt, ui.KeyD, "∂")
 	tt.Frame()
-	counter("1/2")
+	counter("1/3")
 	tt.Type("other")
 	tt.Frame()
 	counter("1/40")
@@ -75,7 +76,7 @@ func TestCommentFindNavigation(t *testing.T) {
 	tt.Frame()
 	tt.Type("mixed")
 	tt.Frame()
-	counter("1/2")
+	counter("1/3")
 	for _, label := range []string{"下一个匹配", "上一个匹配", "关闭评论查找"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)
@@ -83,9 +84,9 @@ func TestCommentFindNavigation(t *testing.T) {
 		tt.Frame()
 		switch label {
 		case "下一个匹配":
-			counter("2/2")
+			counter("2/3")
 		case "上一个匹配":
-			counter("1/2")
+			counter("1/3")
 		default:
 			if sh.findBar != nil {
 				t.Fatal("close button left find open")
@@ -107,6 +108,7 @@ func TestCommentFindNavigation(t *testing.T) {
 }
 
 func TestCommentFindPagination(t *testing.T) {
+	t.Parallel()
 	pages := [][]dy.Comment{{{ID: "1", Text: "first"}}, {{ID: "2", Text: "second"}}, {{ID: "3", Text: "SECOND again"}}}
 	sh := &sheet{next: func() ([]dy.Comment, error) {
 		if len(pages) == 0 {
@@ -144,6 +146,7 @@ func TestCommentFindPagination(t *testing.T) {
 }
 
 func TestCommentFindShortcutSettings(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a, _ := findTestApp(t, &sheet{done: true})
 	a.loadSettings(file)

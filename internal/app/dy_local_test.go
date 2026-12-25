@@ -2,11 +2,13 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,6 +66,7 @@ func openLocal(t *testing.T, a *app, tt *ui.Tester, n int) {
 // them, each once, leaving out hidden files, files still downloading, the
 // recycle bin and what is not a video.
 func TestLocalListsVideosOfEveryFolderOnce(t *testing.T) {
+	t.Parallel()
 	a, home := localApp(t)
 	one, two := filepath.Join(home, "下载 视频"), filepath.Join(home, "two")
 	writeVideos(t, one, "a.mp4", "B.MOV", "notes.txt", ".hidden.mp4", ".cache/x.mp4", "half.mp4.part", "子文件夹/c.mkv", "$RECYCLE.BIN/gone.mp4")
@@ -89,6 +92,7 @@ func TestLocalListsVideosOfEveryFolderOnce(t *testing.T) {
 // The least played come first, those played as often in another order
 // each time the list is read.
 func TestLocalPutsLeastPlayedFirstInAFreshOrder(t *testing.T) {
+	t.Parallel()
 	a, home := localApp(t)
 	dir := filepath.Join(home, "v")
 	writeVideos(t, dir, "new1.mp4", "new2.mp4", "new3.mp4", "new4.mp4", "once1.mp4", "once2.mp4", "often.mp4")
@@ -129,6 +133,7 @@ func allPrefixed(names []string, prefix string) bool {
 // again after another played or it looped, not while it goes on. The count
 // is kept, and nothing is told Douyin.
 func TestLocalCountsEachPlayAndKeepsIt(t *testing.T) {
+	t.Parallel()
 	a, home := localApp(t)
 	a.signedIn, a.sendWatched = true, func(string, string, int) error { return nil }
 	path, other := filepath.Join(home, "a.mp4"), filepath.Join(home, "b.mp4")
@@ -167,6 +172,7 @@ func TestLocalCountsEachPlayAndKeepsIt(t *testing.T) {
 // comments, 稍后再看 and follow keys do nothing. 总览 goes back to the
 // cards, whose 喜欢 and 收藏 show those alone.
 func TestLocalLikeAndSaveFilterTheCards(t *testing.T) {
+	t.Parallel()
 	a, home := localApp(t)
 	dir := filepath.Join(home, "v")
 	writeVideos(t, dir, "one.mp4", "two.mp4", "three.mp4")
@@ -241,6 +247,7 @@ func playLocal(t *testing.T, a *app, tt *ui.Tester, n int) *page {
 // A double click on a local video likes it, kept on disk, and tells
 // Douyin nothing; on one liked already it keeps the like (#282).
 func TestLocalDoubleClickLikes(t *testing.T) {
+	t.Parallel()
 	a, home := localApp(t)
 	dir := filepath.Join(home, "v")
 	writeVideos(t, dir, "one.mp4")
@@ -272,6 +279,7 @@ func categoriesOf(a *app, s *slot) []string { return a.lv.store.Videos[localVide
 // a category's videos; 管理分类 renames one, everywhere, and deletes one,
 // taking every video out of it.
 func TestLocalCategoriesSortWhileWatching(t *testing.T) {
+	t.Parallel()
 	a, home := localApp(t)
 	dir := filepath.Join(home, "v")
 	writeVideos(t, dir, "one.mp4", "two.mp4", "three.mp4")
@@ -359,6 +367,7 @@ func TestLocalCategoriesSortWhileWatching(t *testing.T) {
 // plays in its place. 取消 and a trash that fails leave it where it is. Over
 // a 抖音 video the key does nothing.
 func TestLocalTrashAsksThenMovesToTheTrash(t *testing.T) {
+	t.Parallel()
 	a, home := localApp(t)
 	a.pages[0].list = []*slot{{v: stub("推荐", 1).list[0].v}}
 	dir := filepath.Join(home, "v")
@@ -429,6 +438,7 @@ func TestLocalTrashAsksThenMovesToTheTrash(t *testing.T) {
 // The new keys yield to a key the user bound before they came, and ⌘⌫ is
 // saved and read back as it was.
 func TestLocalKeysYieldToEarlierBindings(t *testing.T) {
+	t.Parallel()
 	b := resolveKeys(nil)
 	if got := b[actLocalCategory].combos; !slices.Equal(got, []keyCombo{{0, ui.KeyE}}) {
 		t.Fatalf("分类 bound to %v", got)
@@ -446,6 +456,7 @@ func TestLocalKeysYieldToEarlierBindings(t *testing.T) {
 }
 
 func TestLocalCategoryDeleteFirstDoesNotPanic(t *testing.T) {
+	t.Parallel()
 	a, _ := localApp(t)
 	a.addLocalCategory("动漫")
 	a.addLocalCategory("电影")
@@ -460,5 +471,159 @@ func TestLocalCategoryDeleteFirstDoesNotPanic(t *testing.T) {
 	tt.Frame()
 	if got := a.lv.store.Categories; !slices.Equal(got, []string{"电影", "纪录片"}) {
 		t.Fatalf("categories after deleting first = %q, want [电影 纪录片]", got)
+	}
+}
+
+// localCovers is what a's cards were given to show: the frame maker writes
+// down each file asked of it, and has no picture of a bad one.
+type localCovers struct {
+	mu    sync.Mutex
+	asked []string
+}
+
+func (l *localCovers) frame(path string, _ int) ([]byte, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.asked = append(l.asked, filepath.Base(path))
+	if strings.HasPrefix(filepath.Base(path), "bad") {
+		return nil, errors.New("not a video")
+	}
+	return makeJPEG(90, 160), nil
+}
+
+func (l *localCovers) take() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	got := l.asked
+	l.asked = nil
+	slices.Sort(got)
+	return got
+}
+
+// covered is the files whose cards have a picture.
+func covered(a *app) []string {
+	var out []string
+	for _, s := range a.lv.page.list {
+		if p := a.lv.covers.m[localCoverKey(s.v)]; p != nil && p.bmp != nil {
+			out = append(out, filepath.Base(localVideoPath(s.v)))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// A card of 本地 shows a picture of its video (#1368), kept on disk until the
+// file changes. A file without one keeps its card as it was.
+func TestLocalCardsShowAPictureOfTheirVideo(t *testing.T) {
+	t.Parallel()
+	a, home := localApp(t)
+	dir, cache := filepath.Join(home, "videos"), filepath.Join(home, "cache")
+	writeVideos(t, dir, "a.mp4", "b.mp4", "bad.mp4")
+	open := func(want ...string) (*localCovers, *app) {
+		t.Helper()
+		b := withRoots(&app{pages: []*page{{title: "推荐", done: true}}, settingsFile: a.settingsFile, cacheDir: cache, posted: make(chan func(), 256)})
+		b.loadLocalVideos()
+		made := &localCovers{}
+		b.lv.frame = made.frame
+		tt := newTester(b)
+		tt.Frame()
+		b.addLocalFolders([]string{dir})
+		openLocal(t, b, tt, 3)
+		waitFor(t, b, tt, func() bool {
+			return slices.Equal(covered(b), []string{"a.mp4", "b.mp4"}) && b.lv.covers.failedAt(localCoverKey(b.lv.page.list[slices.Index(localNames(b.lv.page), "bad.mp4")].v))
+		})
+		if got := made.take(); !slices.Equal(got, want) {
+			t.Fatalf("made pictures of %q, want %q", got, want)
+		}
+		if b.toast != "" || !tt.HasText("bad") {
+			t.Fatalf("a video without a picture: toast %q, card shown %v", b.toast, tt.HasText("bad"))
+		}
+		return made, b
+	}
+	open("a.mp4", "b.mp4", "bad.mp4")
+	waitUntilFiles(t, filepath.Join(cache, "local-covers"), 2)
+	open("bad.mp4") // the next launch: the files did not change
+
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, "b.mp4"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	open("b.mp4", "bad.mp4")
+}
+
+func waitUntilFiles(t *testing.T, dir string, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(giveUp); time.Now().Before(deadline); {
+		if files, _ := filepath.Glob(filepath.Join(dir, "*.img")); len(files) == n {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("not %d pictures in %s", n, dir)
+}
+
+// Only the cards on screen have their pictures made, and none is while a
+// video plays in another window (a.awake).
+func TestLocalPicturesAreMadeForTheCardsOnScreen(t *testing.T) {
+	t.Parallel()
+	a, home := localApp(t)
+	made := &localCovers{}
+	a.lv.frame = made.frame
+	dir := filepath.Join(home, "videos")
+	var names []string
+	for i := range 300 {
+		names = append(names, fmt.Sprintf("v%03d.mp4", i))
+	}
+	writeVideos(t, dir, names...)
+	tt := newTester(a)
+	tt.Frame()
+	a.addLocalFolders([]string{dir})
+	openLocal(t, a, tt, 300)
+	waitFor(t, a, tt, func() bool { return len(covered(a)) >= 10 })
+	for range 20 { // whatever else it would ask for
+		waitFor(t, a, tt, func() bool { return true })
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := made.take(); len(got) > 40 {
+		t.Fatalf("made %d pictures of 300 videos, more than the cards on screen", len(got))
+	}
+
+	shown := covered(a)
+	i := slices.IndexFunc(a.lv.page.list, func(s *slot) bool { return a.lv.covers.m[localCoverKey(s.v)] == nil })
+	j := slices.IndexFunc(a.lv.page.list, func(s *slot) bool { return filepath.Base(localVideoPath(s.v)) == shown[0] })
+	unseen := a.lv.page.list[i].v
+	a.awake = func() {}
+	a.localCover(unseen)
+	if a.lv.covers.m[localCoverKey(unseen)] != nil {
+		t.Fatal("made a picture while a video plays")
+	}
+	if a.localCover(a.lv.page.list[j].v) == nil {
+		t.Fatal("a picture already made went away while a video plays")
+	}
+	a.awake = nil
+	a.localCover(unseen)
+	if a.lv.covers.m[localCoverKey(unseen)] == nil {
+		t.Fatal("no picture once nothing plays")
+	}
+}
+
+// The picture a download saved beside its video is the one its card shows.
+func TestLocalCardShowsTheCoverSavedBesideTheVideo(t *testing.T) {
+	t.Parallel()
+	a, home := localApp(t)
+	made := &localCovers{}
+	a.lv.frame = made.frame
+	dir := filepath.Join(home, "videos")
+	writeVideos(t, dir, "a.mp4")
+	if err := os.WriteFile(filepath.Join(dir, "a.jpg"), makeJPEG(40, 30), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tt := newTester(a)
+	tt.Frame()
+	a.addLocalFolders([]string{dir})
+	openLocal(t, a, tt, 1)
+	waitFor(t, a, tt, func() bool { return len(covered(a)) == 1 })
+	if w, h := a.lv.covers.m[localCoverKey(a.lv.page.list[0].v)].bmp.Size(); w != 40 || h != 30 || len(made.take()) != 0 {
+		t.Fatalf("shows a %dx%d picture, not a.jpg", w, h)
 	}
 }

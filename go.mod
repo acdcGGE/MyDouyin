@@ -5,15 +5,19 @@ go 1.27.3
 require (
 	github.com/MoeForge/moejs v0.1.1
 	github.com/andybalholm/brotli v1.3.0
+	github.com/andybalholm/cascadia v1.3.5
 	github.com/beilunyang/openhongguo v0.4.1
 	github.com/coder/websocket v1.8.15
+	github.com/darui3018823/opus v1.9.1
 	github.com/ebitengine/purego v0.11.1
 	github.com/egoist/mygo v0.11.1
 	github.com/gen2brain/h265 v0.2.7
+	github.com/margbug01/opendy v0.0.0-00010101000000-000000000000
 	github.com/orzogc/acfundanmu v0.0.0-20261022015900-61914a0a3099
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261202032733-168022f7de66
 	golang.org/x/image v0.46.0
+	golang.org/x/mod v0.41.0
 	golang.org/x/net v0.59.0
 	golang.org/x/sys v0.48.0
 	golang.org/x/text v0.43.0
@@ -31,6 +35,8 @@ require (
 	github.com/orzogc/fastws v1.0.5-0.20230809182400-6c9094d8c52e // indirect
 	github.com/segmentio/asm v1.2.0 // indirect
 	github.com/segmentio/encoding v0.4.0 // indirect
+	github.com/tphakala/go-aac v0.7.1 // indirect
+	github.com/tphakala/simd v1.11.0 // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	github.com/valyala/bytebufferpool v1.0.0 // indirect
 	github.com/valyala/fasthttp v1.55.0 // indirect
@@ -52,4 +58,6 @@ tool github.com/egoist/mygo/cmd/mygo
 // them.
 replace github.com/beilunyang/openhongguo => github.com/margbug01/openhongguo v0.4.2-0.20261203031615-37a904767800
 
-replace github.com/egoist/mygo => github.com/acdcGGE/mygo v0.11.2-0.20261217032325-0c9b2c602d71
+replace github.com/egoist/mygo => github.com/margbug01/mygo v0.11.2-0.20261223102513-491fcf09493b
+
+replace github.com/margbug01/opendy => ./opendy

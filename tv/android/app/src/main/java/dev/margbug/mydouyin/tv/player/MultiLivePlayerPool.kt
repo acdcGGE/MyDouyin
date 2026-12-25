@@ -13,7 +13,9 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.PlayRequest
@@ -140,11 +142,13 @@ class MultiLivePlayerPool(
                 closeSession(c, session.sessionId)
                 return@launch
             }
-            tile.player?.release()
+            releasePlayer(tile)
             tile.session = session
             tile.player = playerFor(c, session).also { p ->
                 p.addListener(object : Player.Listener {
-                    override fun onPlayerError(error: PlaybackException) = onTileError(tile)
+                    override fun onPlayerError(error: PlaybackException) {
+                        if (tile.player === p) onTileError(tile)
+                    }
                 })
             }
             applyVolumes()
@@ -165,12 +169,18 @@ class MultiLivePlayerPool(
 
     private fun releaseTile(tile: LiveTile) {
         tile.job?.cancel()
-        tile.player?.release()
-        tile.player = null
+        releasePlayer(tile)
         val id = tile.session?.sessionId
         tile.session = null
         val c = core()
         if (id != null && c != null) closeSession(c, id)
+    }
+
+    /** The tile lets go of its player first: a release that times out reports an error to it (#1054). */
+    private fun releasePlayer(tile: LiveTile) {
+        val p = tile.player ?: return
+        tile.player = null
+        p.release()
     }
 
     private fun closeSession(c: CoreClient, id: String) {
@@ -191,10 +201,17 @@ class MultiLivePlayerPool(
         /** A muted live player that never takes audio focus from the main room. */
         @OptIn(UnstableApi::class)
         fun exoPlayerFor(context: Context): (CoreClient, PlaySession) -> Player = { core, session ->
-            ExoPlayer.Builder(context)
+            val loudness = LoudnessAudioProcessor()
+            val renderers = object : DefaultRenderersFactory(context) {
+                override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enablePlaybackParams: Boolean) =
+                    DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(loudness)).build()
+            }
+            ExoPlayer.Builder(context, renderers)
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), false)
+                .waitForSlowCodecRelease(context)
                 .build()
                 .apply {
+                    loudness.follow(this)
                     volume = 0f
                     videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
                     setMediaSource(buildMediaSource(core, session))

@@ -35,10 +35,13 @@ type nowPlayingHost interface {
 	OnCommand(func(mygo.MediaCommand, time.Duration)) (off func())
 }
 
+// nowPlayingSystem is the host of an app given none: tests keep off the system's.
+var nowPlayingSystem nowPlayingHost = mygo.NowPlaying
+
 // nowPlayingShown is what the system was last told, to tell it again only
 // what changed: the track's metadata, the state, or a position that jumped.
 type nowPlayingShown struct {
-	host  nowPlayingHost // nil uses mygo.NowPlaying
+	host  nowPlayingHost // nil uses nowPlayingSystem
 	off   func()         // the command handler, while the system shows a session
 	meta  nowPlayingMeta
 	state mygo.PlaybackState
@@ -61,15 +64,27 @@ func (n *nowPlayingShown) hostOrDefault() nowPlayingHost {
 	if n.host != nil {
 		return n.host
 	}
-	return mygo.NowPlaying
+	return nowPlayingSystem
 }
 
 // syncNowPlaying tells the system what mediaSession finds, if it changed.
 // view runs it each frame; what changes playback while no frame comes, as
 // Ximalaya in the tray, runs it too.
 func (a *app) syncNowPlaying() {
+	if len(a.hostApp().windows) > 0 && a.mediaWindow() != a {
+		a.dropNowPlaying()
+		return
+	}
 	n := &a.nowPlaying
 	host := n.hostOrDefault()
+	if a.systemMediaControlsOff {
+		if n.off != nil {
+			n.off()
+			n.off = nil
+			host.Clear()
+		}
+		return
+	}
 	s, ok := a.mediaSession()
 	if !ok {
 		if n.off != nil {
@@ -129,6 +144,9 @@ func (s mediaSession) commands() mygo.MediaCommand {
 // mediaCommand does a command of the media keys or the system's controls,
 // which mygo calls on the main thread, to the session as it is now.
 func (a *app) mediaCommand(cmd mygo.MediaCommand, pos time.Duration) {
+	if a.systemMediaControlsOff {
+		return
+	}
 	s, ok := a.mediaSession()
 	if !ok {
 		return
@@ -166,9 +184,8 @@ func (a *app) mediaCommand(cmd mygo.MediaCommand, pos time.Duration) {
 }
 
 // mediaSession is the player the media keys go to, false while none is.
-// A video playing in the main pane comes first, then 番茄听书 read in
-// MyFanqie, then Ximalaya, which plays on from other modes, then a paused
-// video. 老板键 and 隐身 hide the app, from the system's controls too.
+// A video playing in the main pane comes first, then the audiobook, which
+// plays on from other modes, then a paused video. 老板键 and 隐身 hide the app, from the system's controls too.
 func (a *app) mediaSession() (mediaSession, bool) {
 	if a.quitting || a.bossHidden || a.stealth.hidMain {
 		return mediaSession{}, false
@@ -177,10 +194,7 @@ func (a *app) mediaSession() (mediaSession, bool) {
 	if ok && video.playing {
 		return video, true
 	}
-	if s, ok := a.fqTTSMediaSession(); ok {
-		return s, true
-	}
-	if s, ok := a.xmMediaSession(); ok {
+	if _, s, ok := a.bookSession(); ok {
 		return s, true
 	}
 	return video, ok
@@ -211,9 +225,17 @@ func (a *app) videoSession() (mediaSession, bool) {
 	return s, true
 }
 
+func (a *app) setSystemMediaControls(on bool) {
+	a.systemMediaControlsOff = !on
+	a.syncNowPlaying()
+}
+
 // shortVideoSession is the Douyin or TikTok video showing: the feed's, or
 // a search result playing in the single-column list (#744).
 func (a *app) shortVideoSession() (mediaSession, bool) {
+	if ms, ok := a.dyMusicSession(); ok {
+		return ms, true
+	}
 	s, inline := a.searchInline, a.searchInline != nil
 	if !inline {
 		s = a.shownVideo()

@@ -160,7 +160,8 @@ type rrPlayer struct {
 	trailerTitle   string
 	wantQuality    string // "", "SD", "HD", "AI_OD", "AI4K"
 	skippedAd      bool
-	autoRetried    bool
+	autoRetried    bool         // the backup CDN was tried since the user last picked an episode or quality
+	watch          pictureWatch // the stream playing waits for its picture (#1064)
 	pl             players
 	loading        bool
 	status         string
@@ -492,23 +493,6 @@ func (a *app) rrEnsurePlayerResumed() {
 	}
 }
 
-func (a *app) rrPlayerEscape() bool {
-	if a.rr == nil || a.rr.player == nil {
-		return false
-	}
-	rp := a.rr.player
-	if rp.skip.open || rp.qualityOpen || rp.speedOpen || rp.volumeOpen || rp.subtitleOpen || rp.dmSettingsOpen {
-		rp.qualityOpen = false
-		rp.speedOpen = false
-		rp.volumeOpen = false
-		rp.subtitleOpen = false
-		rp.dmSettingsOpen = false
-		rp.skip.open = false
-		return true
-	}
-	return false
-}
-
 func (a *app) rrCheckpoint(force bool) {
 	r := a.rr
 	if r == nil || r.player == nil {
@@ -582,8 +566,11 @@ func (a *app) rrCheckpoint(force bool) {
 	svc := r.svc
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = svc.SaveHistory(ctx, item)
+		err := svc.SaveHistory(ctx, item)
 		cancel()
+		if err == nil {
+			a.post(func() { a.rrSaves++ })
+		}
 	}()
 }
 
@@ -669,6 +656,7 @@ func (a *app) rrOpenDrama(d rr.Drama) {
 // ResolvePlay calls, while loading Intro, Secondary, Recommend, and Comments
 // in parallel.
 func (a *app) rrOpenDramaAt(d rr.Drama, epSID string, epNo int, resume time.Duration) {
+	a.stopHoverPreview()
 	if strings.TrimSpace(d.ID) == "" {
 		return
 	}
@@ -1056,6 +1044,7 @@ func (a *app) rrResolveAndPlay(rp *rrPlayer, epSID, quality string, resume time.
 	rp.errMsg = ""
 	rp.errNeedLogin = false
 	rp.status = onOff(retryAliCDN, "正在切换备用线路重试…", "正在解析播放流…")
+	noFailover := retryAliCDN || !a.dramaAutoLine()
 
 	gen := rp.loadGen
 	pauseOnOpen := a.pauseOnOpen()
@@ -1073,14 +1062,13 @@ func (a *app) rrResolveAndPlay(rp *rrPlayer, epSID, quality string, resume time.
 		rcancel()
 
 		var pl players
-		aliRetried := retryAliCDN
 		if err == nil {
 			if pb.PlayRestricted > 1 {
 				err = rr.ErrPlayRestricted
 			} else if strings.TrimSpace(pb.URL) == "" {
 				err = errors.New("未返回可播放的视频地址")
 			} else {
-				pl, pb, err = a.rrOpenStreamWithFailover(ctx, svc, openFn, native, dramaID, epSID, quality, pb, aliRetried, func(msg string) {
+				pl, pb, err = a.rrOpenStreamWithFailover(ctx, svc, openFn, native, dramaID, epSID, quality, pb, noFailover, func(msg string) {
 					a.post(func() {
 						if a.rr == r && r.player == rp && rp.loadGen == gen {
 							rp.status = msg
@@ -1120,6 +1108,7 @@ func (a *app) rrOpenPlayback(rp *rrPlayer, pb rr.Playback, resume time.Duration,
 	dramaID := rp.drama.ID
 	epSID := rrFirstNonEmpty(pb.EpisodeSID, rp.currentEpisodeSID())
 	quality := rrFirstNonEmpty(rp.wantQuality, pb.Quality)
+	skipAliRetry = skipAliRetry || !a.dramaAutoLine()
 	svc := r.svc
 	native := a.win != nil && media.NativeAvailable
 	openFn := a.openRRStream
@@ -1219,6 +1208,7 @@ func (a *app) rrFinishStreamLoad(
 	}
 	rp.pb = pb
 	rp.pl = pl
+	rp.watch = pictureWatch{}
 	rp.errMsg = ""
 	rp.errNeedLogin = false
 	rp.finished = false
@@ -1235,7 +1225,7 @@ func (a *app) rrFinishStreamLoad(
 		rp.skippedAd = true
 	}
 	startPos = a.dramaStart(&rp.skip, fresh, startPos, dur)
-	speed := a.speedOf(modeRenren)
+	speed := a.rateOf(modeRenren)
 	rp.applySpeed(speed)
 	if startPos > 0 {
 		rp.seekMedia(startPos)
@@ -1500,12 +1490,23 @@ func (a *app) rrTick(rp *rrPlayer, at, dur time.Duration) {
 	if r == nil || rp == nil || rp.pl.vp == nil {
 		return
 	}
-	if verr := rp.pl.vp.Err(); verr != nil && !errors.Is(verr, io.EOF) && !rp.loading {
-		if !rp.autoRetried && !rp.playingTrailer && rp.currentEpisodeSID() != "" {
+	// The main line failing as it plays, or playing dramaLineWait with no
+	// picture, gives way to the backup CDN once: 自动换线路 (#1064).
+	verr := rp.pl.vp.Err()
+	failed := verr != nil && !errors.Is(verr, io.EOF)
+	stalled := !rp.loading && a.dramaAutoLine() && rp.watch.stalled(a.clockNow(), rp.pl.vp, rp.paused)
+	if (failed || stalled) && !rp.loading && a.dramaAutoLine() && !rp.playingTrailer && rp.currentEpisodeSID() != "" {
+		if !rp.autoRetried {
 			rp.autoRetried = true
 			pos := rp.resume
 			rp.releasePlayer()
 			a.rrResolveAndPlay(rp, rp.currentEpisodeSID(), rp.wantQuality, pos, true)
+			rp.status = autoLineStatus("备用线路")
+			return
+		}
+		if stalled {
+			rp.releasePlayer()
+			rp.errMsg = allLinesTried(2, "都没有画面")
 			return
 		}
 	}
@@ -1890,7 +1891,7 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 		dur := rp.duration()
 		a.rrTick(rp, at, dur)
 
-		if !a.clear && !rp.playingTrailer && !a.dmHidden(modeRenren) {
+		if !rp.playingTrailer && !a.dmHidden(modeRenren) { // 清屏 leaves danmaku to 弹 (#1437)
 			top, height := a.danmakuBand(rp.pl.vp, bounds)
 			ui.Box(c.Key("rr-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, "rr-danmaku-layer", !rp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
@@ -1908,6 +1909,7 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 		a.rrStageStatusOverlay(c, rp)
 		a.boostBadge(c)
 		a.stageIndicator(c)
+		a.drawStageClock(c, a.fullScreen(), alpha)
 		subBottom := onOff(wantControls, float32(78), 28)
 		a.syncAndDrawAISubtitle(c, "rr", rp.aiSubSource(), at, rp.paused, false, subBottom, bounds.H)
 
@@ -2020,8 +2022,9 @@ func (a *app) rrStageStatusOverlay(c *ui.Context, rp *rrPlayer) {
 const (
 	rrPlayerBarDrawer = iota
 	rrPlayerBarNav
-	rrPlayerBarSplit // 分屏 (#166)
-	rrPlayerBarExt   // 外部播放 (#201)
+	rrPlayerBarSplit    // 分屏 (#166)
+	rrPlayerBarExt      // 外部播放 (#201)
+	rrPlayerBarDownload // 下载这一集 (#1082)
 	rrPlayerBarDanmaku
 	rrPlayerBarQuality
 	rrPlayerBarSkip
@@ -2056,6 +2059,7 @@ func (a *app) rrControls(c *ui.Context, r *rrApp, rp *rrPlayer, at, dur time.Dur
 		rrPlayerBarDanmakuSet: onOff(!rp.playingTrailer, float32(34), 0),
 		rrPlayerBarClear:      73,
 		rrPlayerBarRotate:     onOff(a.canShowRotateButton(), float32(rotationButtonSize+4), 0),
+		rrPlayerBarDownload:   onOff(!rp.playingTrailer, float32(36), 0),
 	})
 	col := ui.Column(c.Key("rr-controls")).Absolute().Left(0).Right(0).Bottom(0).
 		Opacity(alpha).Translate(0, (1-alpha)*8).
@@ -2121,13 +2125,16 @@ func (a *app) rrControls(c *ui.Context, r *rrApp, rp *rrPlayer, at, dur time.Dur
 				a.rrSpeedMenu(c, rp)
 			}
 			if canSkip {
-				a.dramaSkipMenu(c, show[rrPlayerBarSkip], "rr-skip", &rp.skip, at, dur, rp.pb.OpeningLength, func() { a.rrPlayerEscape() })
+				a.dramaSkipMenu(c, show[rrPlayerBarSkip], "rr-skip", &rp.skip, at, dur, rp.pb.OpeningLength)
 			}
 			a.rrVolumeButton(c, rp)
 			a.fitButton(c, "rr-fit", fit)
 
 			if show[rrPlayerBarExt] {
 				a.extPlayerButton(c, "rr-ext", a.rrHandoff)
+			}
+			if !rp.playingTrailer && show[rrPlayerBarDownload] {
+				a.rrDownloadButton(c, rp)
 			}
 			if show[rrPlayerBarSplit] {
 				a.splitButton(c)
@@ -2246,14 +2253,7 @@ func (a *app) rrSubtitleMenu(c *ui.Context, rp *rrPlayer) {
 	label := onOff(a.aiSub.on, "AI 字幕", "字幕")
 	btn := chip(c.Key("rr-subtitle"), label, a.aiSub.on)
 	btn.Label(tl("字幕：" + label))
-	if btn.Clicked() {
-		rp.subtitleOpen = !rp.subtitleOpen
-		if rp.subtitleOpen {
-			rp.qualityOpen, rp.speedOpen, rp.volumeOpen, rp.dmSettingsOpen = false, false, false, false
-			rp.skip.open = false
-		}
-	}
-	barMenu(c, "rr-subtitle-menu", btn, &rp.subtitleOpen, 184, func() {
+	a.pickerMenu(c, "rr-subtitle-menu", btn, &rp.subtitleOpen, 184, func() {
 		if choice(c, "关闭字幕", !a.aiSub.on).Clicked() {
 			rp.subtitleOpen = false
 			a.setAISubEnabled(false)
@@ -2321,14 +2321,7 @@ func (a *app) rrQualityMenu(c *ui.Context, r *rrApp, rp *rrPlayer) {
 	label := rrPlayerActiveQualityLabel(rp.pb)
 	btn := chip(c.Key("rr-quality"), label, rp.pb.Quality != "")
 	btn.Label(tl("清晰度：" + label))
-	if btn.Clicked() {
-		rp.qualityOpen = !rp.qualityOpen
-		if rp.qualityOpen {
-			rp.speedOpen, rp.volumeOpen, rp.subtitleOpen, rp.dmSettingsOpen = false, false, false, false
-			rp.skip.open = false
-		}
-	}
-	barMenu(c, "rr-quality-menu", btn, &rp.qualityOpen, 172, func() {
+	a.pickerMenu(c, "rr-quality-menu", btn, &rp.qualityOpen, 172, func() {
 		for _, opt := range rp.qualityOptions() {
 			active := opt.Code != "" && strings.EqualFold(opt.Code, rp.pb.Quality)
 			if choice(c, rrQualityText(r, opt), active).Clicked() {
@@ -2347,14 +2340,7 @@ func (a *app) rrSpeedMenu(c *ui.Context, rp *rrPlayer) {
 	}
 	btn := chip(c.Key("rr-speed"), label, math.Abs(sp-1) > 0.01)
 	btn.Label(tl("倍速：" + label))
-	if btn.Clicked() {
-		rp.speedOpen = !rp.speedOpen
-		if rp.speedOpen {
-			rp.qualityOpen, rp.volumeOpen, rp.subtitleOpen, rp.dmSettingsOpen = false, false, false, false
-			rp.skip.open = false
-		}
-	}
-	barMenu(c, "rr-speed-menu", btn, &rp.speedOpen, 84, func() {
+	a.pickerMenu(c, "rr-speed-menu", btn, &rp.speedOpen, 84, func() {
 		for _, s := range rrPlayerSpeeds {
 			name := strconv.FormatFloat(s, 'f', -1, 64) + "x"
 			if choice(c, name, math.Abs(s-sp) < 0.01).Clicked() {
@@ -2370,35 +2356,11 @@ func (a *app) rrVolumeButton(c *ui.Context, rp *rrPlayer) {
 	if a.muted || a.volume == 0 {
 		icon = iconMuted
 	}
-	btn := iconButton(c.Key("rr-volume"), icon, 17, white, "音量")
-	if btn.Clicked() {
-		rp.volumeOpen = !rp.volumeOpen
-		if rp.volumeOpen {
-			rp.qualityOpen, rp.speedOpen, rp.subtitleOpen, rp.dmSettingsOpen = false, false, false, false
-			rp.skip.open = false
-		}
-	}
-	barMenu(c, "rr-volume-menu", btn, &rp.volumeOpen, 48, func() {
-		ui.Text(c, tl(fmt.Sprint(int(math.Round(a.loudness()*100))))).FontSize(12).TextColor(vid.text).AlignSelf(ui.Center).Margin(4, 0)
-		const knob, track = 14, 4
-		v := a.volume
-		if a.muted {
-			v = 0
-		}
-		sl := ui.SliderBase(c.Key("rr-volume-slider"), &v, 0, 1).Vertical().Size(knob+12, 110).PaddingY(knob / 2).Step(0.01).
-			AlignSelf(ui.Center).FocusRing(false).Label(tl("音量大小"))
-		if sl.Changed() {
+	btn := iconButton(c.Key("rr-volume"), icon, 17, white, "音量").HandleInput(a.volumeWheel(a.nudgeVolume))
+	a.volumeMenu(c, "rr-volume-menu", btn, &rp.volumeOpen, a.nudgeVolume, func() {
+		if v, ok := a.volumeControl(c, "rr-volume", "音量大小", a.loudness(), &a.bar().held); ok {
 			a.setVolume(v, false)
 		}
-		accent := pal.accent
-		sl.Draw(func(p *ui.Painter, rect ui.Rect) {
-			top, foot := rect.Y+knob/2, rect.Y+rect.H-knob/2
-			x := rect.X + (rect.W-track)/2
-			y := foot - (foot-top)*float32(v)
-			p.Fill(ui.Rect{X: x, Y: top - track/2, W: track, H: foot - top + track}, ui.RGBA(255, 255, 255, 0.2), track/2)
-			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, accent, track/2)
-			p.Fill(ui.Rect{X: rect.X + (rect.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
-		})
 		m := iconButton(c.Key("rr-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)
 		if m.Clicked() {
 			if a.volume == 0 {
@@ -2477,26 +2439,34 @@ func (a *app) rrDrawer(c *ui.Context, r *rrApp, rp *rrPlayer, width float32) {
 			} else if rp.drawerTab == subPanelTab {
 				rp.drawerTab = rrPlayerTabComments
 			}
+			pick := func(idx int) {
+				rp.drawerTab = idx
+				switch idx {
+				case rrPlayerTabComments:
+					if rp.comments != nil && !rp.comments.loaded && !rp.comments.loading {
+						a.rrLoadComments(rp.comments, false)
+					}
+				case rrPlayerTabDanmaku:
+					if !rp.dmLoaded && !rp.dmLoading {
+						if sid := rp.currentEpisodeSID(); sid != "" {
+							a.rrLoadDanmaku(rp, sid)
+						}
+					}
+				case rrPlayerTabRecommend:
+					if !rp.recLoaded && !rp.recLoading {
+						a.rrLoadRecommend(rp)
+					}
+				}
+			}
+			ids := make([]int, len(tabs))
+			for i, tb := range tabs {
+				ids[i] = tb.idx
+			}
+			panelTabKeys(a, c, ids, rp.drawerTab, pick)
 			ui.Row(c.Key("rr-drawer-tabs")).Height(42).PaddingX(14).Gap(16).AlignItems(ui.Center).Children(func() {
 				for _, tb := range tabs {
 					if a.rrUnderlineTab(c, "rr-dtab:"+tb.key, tb.label, rp.drawerTab == tb.idx) {
-						rp.drawerTab = tb.idx
-						switch tb.idx {
-						case rrPlayerTabComments:
-							if rp.comments != nil && !rp.comments.loaded && !rp.comments.loading {
-								a.rrLoadComments(rp.comments, false)
-							}
-						case rrPlayerTabDanmaku:
-							if !rp.dmLoaded && !rp.dmLoading {
-								if sid := rp.currentEpisodeSID(); sid != "" {
-									a.rrLoadDanmaku(rp, sid)
-								}
-							}
-						case rrPlayerTabRecommend:
-							if !rp.recLoaded && !rp.recLoading {
-								a.rrLoadRecommend(rp)
-							}
-						}
+						pick(tb.idx)
 					}
 				}
 			})
@@ -2914,7 +2884,7 @@ func (a *app) rrCommentReplies(c *ui.Context, r *rrApp, f *rrCommentFeed, cm rr.
 			}
 		})
 		if open {
-			th.auto.load(c, row, len(th.items), th.hasMore && !th.loading && th.err == "", func() { a.rrLoadReplies(f, cm.ID, th) })
+			a.autoLoadReplies(c, &th.auto, row, len(th.items), th.hasMore && !th.loading && th.err == "", func() { a.rrLoadReplies(f, cm.ID, th) })
 		}
 	})
 }
@@ -2988,6 +2958,7 @@ func (a *app) rrDanmakuDrawerBody(c *ui.Context, rp *rrPlayer) {
 		}
 		return fmt.Sprintf("%d:%d", row, d.At.Milliseconds())
 	}
+	a.scrollables.addList(&rp.dmList)
 	ui.List(c.Key("rr-dm-list"), &rp.dmList, len(rp.danmaku), func(row int) {
 		d := rp.danmaku[row]
 		near := at > 0 && d.At >= at-2*time.Second && d.At <= at+3*time.Second

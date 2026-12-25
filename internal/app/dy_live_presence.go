@@ -1,6 +1,8 @@
 package app
 
 import (
+	"errors"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -134,21 +136,23 @@ func (a *app) douyinLiveHistoryVideos() []dy.Video {
 			}
 		}
 		out = append(out, dy.Video{
-			ID:       id,
-			Desc:     title,
-			Author:   it.Author,
-			AuthorID: it.UID,
-			Cover:    it.Cover,
-			Poster:   it.Cover,
-			Created:  it.WatchedAt,
-			Live:     &dy.Live{WebRID: rid, RoomID: rid},
+			ID:        id,
+			Desc:      title,
+			Author:    it.Author,
+			AuthorID:  it.UID,
+			Cover:     it.Cover,
+			Poster:    it.Cover,
+			Created:   it.WatchedAt,
+			WatchedAt: it.WatchedAt,
+			Live:      &dy.Live{WebRID: rid, RoomID: rid},
 		})
 	}
 	return out
 }
 
-// douyinHistoryPager merges locally recorded Douyin live rooms with Douyin's
-// server VOD watch history according to a.historyFilter ("", "live", "video").
+// douyinHistoryPager is Douyin's history of videos watched with this
+// machine's of live rooms, by when each was watched, or one of the two, as
+// a.historyFilter ("", "live", "video") says.
 func (a *app) douyinHistoryPager() dy.Pager[dy.Video] {
 	filter := a.historyFilter
 	var remote dy.Pager[dy.Video]
@@ -159,41 +163,20 @@ func (a *app) douyinHistoryPager() dy.Pager[dy.Video] {
 }
 
 func (a *app) douyinHistoryPagerFrom(filter string, remote dy.Pager[dy.Video]) dy.Pager[dy.Video] {
-	first := true
+	if remote == nil || filter == dyFilterLive {
+		remote = func() ([]dy.Video, error) { return nil, nil }
+	}
+	if filter != dyFilterVideo {
+		remote = dy.WithWatched(remote, a.douyinLiveHistoryVideos)
+	}
 	seen := map[string]bool{}
 	return func() ([]dy.Video, error) {
-		if filter == dyFilterLive {
-			if !first {
-				return nil, nil
-			}
-			first = false
-			return a.douyinLiveHistoryVideos(), nil
-		}
-		var out []dy.Video
-		if first && filter != dyFilterVideo {
-			for _, lv := range a.douyinLiveHistoryVideos() {
-				if !seen[lv.ID] {
-					seen[lv.ID] = true
-					out = append(out, lv)
-				}
-			}
-		}
-		wasFirst := first
-		first = false
-		if remote == nil {
-			return out, nil
-		}
 		for {
 			vs, err := remote()
-			if err != nil {
-				if wasFirst && len(out) > 0 {
-					return out, nil
-				}
+			if err != nil || len(vs) == 0 {
 				return nil, err
 			}
-			if len(vs) == 0 {
-				return out, nil
-			}
+			var out []dy.Video
 			for _, v := range vs {
 				if filter == dyFilterVideo && v.Live != nil {
 					continue
@@ -354,6 +337,146 @@ func (a *app) searchLiveRooms(p *page) []dy.Video {
 		add(v)
 	}
 	return out
+}
+
+// mergeFollowLiveUsers cross-references searched users against the latest
+// in-memory FollowLive snapshot so followed streamers who just started live
+// show on air even if they ranked outside the top search-profile probe cap.
+func (a *app) mergeFollowLiveUsers(us []dy.User) []dy.User {
+	if len(us) == 0 || len(a.followLive) == 0 {
+		return us
+	}
+	byID := make(map[string]dy.Video, len(a.followLive))
+	byUID := make(map[string]dy.Video, len(a.followLive))
+	for _, v := range a.followLive {
+		if v.Live == nil || v.Live.Ended {
+			continue
+		}
+		if v.AuthorID != "" {
+			byID[v.AuthorID] = v
+		}
+		if v.AuthorUID != "" {
+			byUID[v.AuthorUID] = v
+		}
+	}
+	out := slices.Clone(us)
+	for i := range out {
+		if out[i].Live != nil {
+			continue
+		}
+		v, ok := byID[out[i].ID]
+		if !ok && out[i].UID != "" {
+			v, ok = byUID[out[i].UID]
+		}
+		if !ok {
+			continue
+		}
+		liveCopy := *v.Live
+		v.Live = &liveCopy
+		v.Author = firstNonEmptyStr(v.Author, out[i].Name)
+		v.AuthorID = firstNonEmptyStr(v.AuthorID, out[i].ID)
+		v.AuthorUID = firstNonEmptyStr(v.AuthorUID, out[i].UID)
+		v.Avatar = firstNonEmptyStr(v.Avatar, out[i].Avatar)
+		v.AuthorFollow = max(v.AuthorFollow, out[i].FollowStatus)
+		out[i].Live = &v
+	}
+	return out
+}
+
+// loadSearchHeader fetches (or re-fetches on refresh) the search page's
+// matched accounts and live rooms, guarding against stale generations (#1301).
+func (a *app) loadSearchHeader(p *page) {
+	if p == nil || p.query == "" {
+		return
+	}
+	q := p.query
+	gen := p.gen
+	if a.isTikTok() {
+		tt := a.tt
+		if tt == nil {
+			return
+		}
+		go func() {
+			if us, err := tt.SearchUsers(q); err == nil {
+				a.post(func() {
+					if p.gen == gen {
+						p.users = us
+					}
+				})
+			}
+		}()
+		return
+	}
+	c := a.c
+	if c == nil {
+		return
+	}
+	liveTab := p.searchTab == "live" || p.isLiveOnly()
+	if liveTab {
+		p.searchLive = nil
+	}
+	go func() {
+		us, err := c.SearchUsers(q)
+		if err == nil {
+			a.post(func() {
+				if p.gen == gen {
+					p.users = a.mergeFollowLiveUsers(us)
+				}
+			})
+		}
+		// Run SearchLive sequentially after SearchUsers (only when SearchUsers
+		// did not hit verify/login and the grid itself isn't already SearchLive)
+		// so live streamers appear in desktop search without tripping Douyin's
+		// anti-bot fan-out limit (#459, #467, #1301).
+		if !liveTab && (err == nil || (!errors.Is(err, dy.ErrVerify) && !errors.Is(err, dy.ErrNeedLogin))) {
+			if rooms, lerr := c.SearchLive(q)(); lerr == nil {
+				a.post(func() {
+					if p.gen == gen {
+						p.searchLive = rooms
+					}
+				})
+			}
+		}
+	}()
+}
+
+// searchLiveTabPager wraps SearchLive for the 直播 search tab: when Douyin's
+// /aweme/v1/web/live/search/ index lags behind a newly started stream and
+// returns zero rooms on page 1, it falls back to real-time live rooms found via
+// SearchUsers (which cross-checks user profiles) (#1301).
+func (a *app) searchLiveTabPager(q string) dy.Pager[dy.Video] {
+	c := a.c
+	next := c.SearchLive(q)
+	first := true
+	return func() ([]dy.Video, error) {
+		vs, err := next()
+		if !first {
+			return vs, err
+		}
+		first = false
+		if err != nil || len(vs) > 0 {
+			return vs, err
+		}
+		users, uerr := c.SearchUsers(q)
+		if uerr != nil {
+			return nil, nil
+		}
+		var rooms []dy.Video
+		seen := map[string]bool{}
+		for _, u := range users {
+			if u.Live == nil {
+				continue
+			}
+			v := normalizeLiveCardVideo(*u.Live)
+			key := dyLiveKey(v)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			rooms = append(rooms, v)
+		}
+		return rooms, nil
+	}
 }
 
 func (a *app) searchTabLabel(p *page) string {

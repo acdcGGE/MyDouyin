@@ -18,10 +18,17 @@ internal fun AppViewModel.pinTapToPause(mode: TapToPause) {
 
 /** #868: the phone players' taps follow 设置 › 暂停手势. */
 class TapToPause868Test {
+    /** Videos without likes (红果 and others); one with likes taps as Douyin's whatever the setting (#988, below). */
     @Test fun shortFeedDoubleTapPauseTapsTheControlsAndDoubleTapPauses() {
-        for (canLike in listOf(true, false)) {
-            assertEquals(StageTap.TOGGLE_CONTROLS, shortFeedTap(double = false, TapToPause.DOUBLE, live = false, canLike))
-            assertEquals(StageTap.PLAY_PAUSE, shortFeedTap(double = true, TapToPause.DOUBLE, live = false, canLike))
+        assertEquals(StageTap.TOGGLE_CONTROLS, shortFeedTap(double = false, TapToPause.DOUBLE, live = false, canLike = false))
+        assertEquals(StageTap.PLAY_PAUSE, shortFeedTap(double = true, TapToPause.DOUBLE, live = false, canLike = false))
+    }
+
+    /** #988: on a video with likes the tap pauses and the double tap likes, under 双击暂停 too. */
+    @Test fun shortFeedVideoWithLikesPausesOnATapAndLikesOnADoubleTapWhateverTheSetting() {
+        for (mode in TapToPause.entries) {
+            assertEquals(StageTap.PLAY_PAUSE, shortFeedTap(double = false, mode, live = false, canLike = true))
+            assertEquals(StageTap.LIKE, shortFeedTap(double = true, mode, live = false, canLike = true))
         }
     }
 
@@ -47,8 +54,14 @@ class TapToPause868Test {
             assertEquals(StageTap.TOGGLE_CONTROLS, longStageTap(double = false, TapToPause.DOUBLE, side))
             assertEquals(StageTap.SEEK, longStageTap(double = true, TapToPause.DOUBLE, side))
         }
-        // Live cannot seek (delta 0): a double tap anywhere pauses.
-        assertEquals(StageTap.PLAY_PAUSE, longStageTap(double = true, TapToPause.DOUBLE, seekDelta = 0))
+    }
+
+    /** #1489: the single tap reaches a live room's options, whichever tap pauses videos. */
+    @Test fun longPlayerLiveTapsTheControlsAndPausesOnADoubleTapWhateverTheSetting() {
+        for (mode in TapToPause.entries) {
+            assertEquals(StageTap.TOGGLE_CONTROLS, longStageTap(double = false, mode, seekDelta = 0, live = true))
+            assertEquals(StageTap.PLAY_PAUSE, longStageTap(double = true, mode, seekDelta = 0, live = true))
+        }
     }
 
     @Test fun longPlayerSingleTapPausePausesAtOnceInTheMiddleAndSeeksAtTheSides() {

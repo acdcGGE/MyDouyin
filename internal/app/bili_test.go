@@ -2,10 +2,12 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"log"
 	"net/http"
@@ -87,6 +89,8 @@ type stubBiliService struct {
 	searchPGCFn     func(ctx context.Context, keyword string, page int) ([]bili.PGCSeason, bool, error)
 	searchLiveFn    func(ctx context.Context, keyword string, page int) ([]bili.LiveRoom, bool, error)
 	liveRecFn       func(ctx context.Context, page int) ([]bili.LiveRoom, bool, error)
+	liveAreasFn     func(ctx context.Context) ([]bili.LiveAreaGroup, error)
+	liveAreaRoomsFn func(ctx context.Context, groupID, areaID int64, page int) ([]bili.LiveRoom, bool, error)
 	liveFollowingFn func(ctx context.Context, page int) ([]bili.LiveRoom, bool, error)
 	liveRoomInfoFn  func(ctx context.Context, roomID int64) (bili.LiveRoom, error)
 	livePlayURLFn   func(ctx context.Context, roomID int64, qn int) (bili.LivePlayback, error)
@@ -167,7 +171,7 @@ func (s *stubBiliService) Search(ctx context.Context, keyword string, page int) 
 	return nil, false, nil
 }
 
-func (s *stubBiliService) SearchWithOrder(ctx context.Context, keyword string, page int, order bili.SearchOrder) ([]bili.Video, bool, error) {
+func (s *stubBiliService) SearchFiltered(ctx context.Context, keyword string, page int, _ bili.SearchFilter) ([]bili.Video, bool, error) {
 	return s.Search(ctx, keyword, page)
 }
 
@@ -688,6 +692,26 @@ func (s *stubBiliService) LiveRecommend(ctx context.Context, page int) ([]bili.L
 	return nil, false, nil
 }
 
+func (s *stubBiliService) LiveAreas(ctx context.Context) ([]bili.LiveAreaGroup, error) {
+	s.mu.Lock()
+	fn := s.liveAreasFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	return nil, nil
+}
+
+func (s *stubBiliService) LiveAreaRooms(ctx context.Context, groupID, areaID int64, page int) ([]bili.LiveRoom, bool, error) {
+	s.mu.Lock()
+	fn := s.liveAreaRoomsFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, groupID, areaID, page)
+	}
+	return nil, false, nil
+}
+
 func (s *stubBiliService) LiveFollowing(ctx context.Context, page int) ([]bili.LiveRoom, bool, error) {
 	s.mu.Lock()
 	fn := s.liveFollowingFn
@@ -870,9 +894,12 @@ func newBiliTestApp(t *testing.T, svc bili.Service) (*app, *ui.Tester, *biliOpen
 			return players{vp: fp}, nil
 		},
 	})
+	stubOfflineServices(a)
 	tt := newTester(a)
 	t.Cleanup(func() {
 		a.biliClose()
+		a.hgClose()
+		stopSettingsSave(a)
 	})
 	return a, tt, opened
 }
@@ -927,12 +954,16 @@ func TestBiliModeSwitchLazyInitAndPersistence(t *testing.T) {
 
 type orderedBiliSearch struct{ *stubBiliService }
 
-func (s orderedBiliSearch) SearchWithOrder(_ context.Context, keyword string, page int, order bili.SearchOrder) ([]bili.Video, bool, error) {
-	title := fmt.Sprintf("%s-%s-%d", keyword, order, page)
+func (s orderedBiliSearch) SearchFiltered(_ context.Context, keyword string, page int, f bili.SearchFilter) ([]bili.Video, bool, error) {
+	title := fmt.Sprintf("%s-%s-%d", keyword, cmp.Or(f.Order, bili.SearchDefault), page)
+	if f.TID > 0 || f.Duration > 0 {
+		title += fmt.Sprintf("-t%d-d%d", f.TID, f.Duration)
+	}
 	return []bili.Video{{BVID: title, Title: title}}, page == 1, nil
 }
 
 func TestBiliVideoSearchSort(t *testing.T) {
+	t.Parallel()
 	a, tt, _ := newBiliTestApp(t, orderedBiliSearch{&stubBiliService{}})
 	a.switchMode(modeBili)
 	a.biliSearch("猫")
@@ -959,6 +990,17 @@ func TestBiliVideoSearchSort(t *testing.T) {
 	}
 	a.biliSearch("狗")
 	waitUntil(t, a, tt, "new keyword resets order", func() bool { return tt.HasText("狗-totalrank-1") })
+
+	// 时长 and 分区 add to the order and to each other, on every page (#1470).
+	for _, step := range []struct{ label, want string }{
+		{"60分钟以上", "狗-totalrank-2-t0-d4"}, {"游戏", "狗-totalrank-2-t4-d4"}, {"最多播放", "狗-click-2-t4-d4"},
+		{"全部时长", "狗-click-2-t4-d0"}, {"全部分区", "狗-click-2"}, {"音乐", "狗-click-2-t3-d0"},
+	} {
+		click(t, tt, step.label)
+		waitUntil(t, a, tt, step.label, func() bool { return tt.HasText(step.want) })
+	}
+	a.biliSearch("鸟")
+	waitUntil(t, a, tt, "new keyword resets the filter", func() bool { return tt.HasText("鸟-totalrank-1") })
 }
 
 func TestBiliOriginalHomepagePartitionsRefreshPopularRankSearch(t *testing.T) {
@@ -1608,6 +1650,7 @@ func TestBiliPhase3DynamicMineSpacePGCAndLive(t *testing.T) {
 }
 
 func TestBiliMovieRedirectPlaysChineseEdition(t *testing.T) {
+	t.Parallel()
 	const epID, cid = 8709645, 44305089213
 	v := bili.Video{BVID: "BV1gnCizmEBU", Title: "【波斯王子：时之刃】中文版"}
 	svc := &stubBiliService{
@@ -1635,6 +1678,7 @@ func TestBiliMovieRedirectPlaysChineseEdition(t *testing.T) {
 }
 
 func TestBiliMovieRetryIgnoresArchiveCID(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	svc := &stubBiliService{
 		detailFn: func(context.Context, string) (bili.VideoDetail, error) {
@@ -1889,6 +1933,7 @@ func (landscapePlayer) Size() (int, int) { return 1920, 1080 }
 // bullet comments of a 16:9 video stay out of the black bars above and below
 // it in the tall stage.
 func TestBiliTheaterStageMovesWindowAndKeepsCommentsOnPicture(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{}
 	var texts []bili.Danmaku
 	for i := range 40 {
@@ -2182,6 +2227,63 @@ func TestBiliCommentFoldsOnlyWhenCut(t *testing.T) {
 	}
 }
 
+// #1186: a folded long comment selects by a drag, its selection drawn on
+// the lines shown, and ⌘C copies it, without 展开 first.
+func TestBiliFoldedCommentDragSelects(t *testing.T) {
+	t.Parallel()
+	text := "第一行写的是开头\n第二行接着往下写\n第三行还在继续写\n第四行\n第五行\n第六行\n第七行藏在折叠后面"
+	svc := &stubBiliService{}
+	svc.commentsFn = func(context.Context, int64, string, int) (bili.CommentPage, error) {
+		return bili.CommentPage{Items: []bili.Comment{{RPID: 5, MID: 9, Author: "徐大虾咯", Content: text}}}, nil
+	}
+	a, tt := newBiliPlayingApp(t, svc)
+	a.bili.player.drawerTab = biliDrawerTabComments
+	tt.SetSize(1275, 836)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("展开") {
+		t.Fatal("the comment should be folded")
+	}
+	node, ok := tt.Access(text)
+	if !ok {
+		t.Fatalf("comment not found: %q", tt.Texts())
+	}
+	r := node.Bounds
+	line := r.H / biliFoldLines
+	inked := func() []color.RGBA {
+		img := tt.Image()
+		var px []color.RGBA
+		for y := int(r.Y); y < int(r.Y+3*line); y++ {
+			for x := int(r.X); x < int(r.X+r.W); x++ {
+				px = append(px, img.RGBAAt(x, y))
+			}
+		}
+		return px
+	}
+	before := inked()
+	tt.Press(r.X+1, r.Y+line/2)
+	tt.Move(r.X+r.W/2, r.Y+line*1.5)
+	tt.Move(r.X+r.W-1, r.Y+line*2.5)
+	tt.Release(r.X+r.W-1, r.Y+line*2.5)
+	tt.Frame()
+	after, changed := inked(), 0
+	for i := range before {
+		if before[i] != after[i] {
+			changed++
+		}
+	}
+	if changed < len(before)/10 {
+		t.Fatalf("no selection drawn on the folded lines: %d of %d pixels changed", changed, len(before))
+	}
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := tt.Clipboard(); !strings.HasPrefix(text, got) || !strings.Contains(got, "第二行") {
+		t.Fatalf("⌘C copied %q", got)
+	}
+	if !tt.HasText("展开") {
+		t.Fatal("selecting unfolded the comment")
+	}
+}
+
 // 观看历史 lays its videos two across, as 排行榜, and a click resumes one
 // where the user left it.
 func TestBiliHistoryTwoColumnsResumes(t *testing.T) {
@@ -2295,6 +2397,55 @@ func TestBiliDescLinkOpensOnly(t *testing.T) {
 	}
 	if a.bili.player.descOpen {
 		t.Fatal("clicking the link also unfolded the 简介")
+	}
+}
+
+func TestBiliPictureWheelSetting(t *testing.T) {
+	t.Parallel()
+	svc := &stubBiliService{commentsFn: func(context.Context, int64, string, int) (bili.CommentPage, error) {
+		var page bili.CommentPage
+		for i := range 36 {
+			page.Items = append(page.Items, bili.Comment{RPID: int64(i + 1), Author: "观众", Content: fmt.Sprintf("滚轮评论 %d", i)})
+		}
+		return page, nil
+	}}
+	a, tt := newBiliPlayingApp(t, svc)
+	bp := a.bili.player
+	a.setVolume(0.5, false)
+	tt.Wheel(420, 320, 0, 40)
+	tt.Frame()
+	if a.volume != 0.4 {
+		t.Fatalf("default wheel volume = %v", a.volume)
+	}
+	a.openSettings(settingsWatch)
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "B 站播放画面滚轮调音量开关")
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	shot(t, tt, "bili-wheel.png")
+	flushTestSettings(t, a)
+	next := &app{}
+	next.loadSettings(a.settingsFile)
+	if !next.settingsSave.biliWheelVolumeOff || next.stageWheel != stageWheelVideo {
+		t.Fatal("Bilibili wheel setting was lost or changed the short-video wheel")
+	}
+	a.settingsOpen = false
+	bp.drawerOpen, bp.drawerTab = true, biliDrawerTabComments
+	bp.video.Desc = strings.Repeat("长简介\n", 60)
+	bp.descOpen = true
+	tt.Frame()
+	tt.Frame()
+	tt.Wheel(420, 320, 0, 40)
+	tt.Frame()
+	if bp.footScroll.Y <= 0 || a.volume != 0.4 {
+		t.Fatalf("description offset = %v, volume = %v", bp.footScroll.Y, a.volume)
+	}
+	bp.footScroll.Y = bp.footScroll.MaxY
+	tt.Frame()
+	tt.Scroll(420, 320, 0, 400)
+	tt.Frame()
+	if first, _ := bp.comments.list.Visible(); first == 0 || a.volume != 0.4 || a.bili.player != bp {
+		t.Fatalf("first comment = %d, volume = %v", first, a.volume)
 	}
 }
 
@@ -2600,6 +2751,7 @@ func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
 	t.Run("auto-next on end and stop at last episode", func(t *testing.T) {
 		a, tt := newSeasonApp(t, details)
 		a.autoNext = true
+		a.biliAutoNext = true // B 站 has its own 连播 (#949)
 		a.biliOpenVideo(details["BV1pS4y1H7e9"].Video)
 		waitUntil(t, a, tt, "ep1 detail loaded", func() bool {
 			return a.bili.player != nil && a.bili.player.detailLoaded && a.bili.player.video.BVID == "BV1pS4y1H7e9" && a.bili.player.pl.vp != nil && !a.bili.player.loading
@@ -2753,6 +2905,7 @@ func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
 
 		// Auto-next from the last page (P2) of BV1 crosses into BV2.
 		a.autoNext = true
+		a.biliAutoNext = true // B 站 has its own 连播 (#949)
 		a.biliPlayPart(1)
 		waitUntil(t, a, tt, "BV1 P2 stream opened", func() bool {
 			return a.bili.player.partIdx == 1 && a.bili.player.pl.vp != nil && !a.bili.player.loading

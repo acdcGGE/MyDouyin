@@ -997,6 +997,7 @@ func TestLocalPathWindowsFileURI(t *testing.T) {
 }
 
 func TestRemoteConfigRejectsLocalAndUNCReads(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	secretCfg := filepath.Join(dir, "secret.json")
 	if err := os.WriteFile(secretCfg, []byte(`{"sites":[{"key":"secret","name":"Secret","type":1,"api":"https://secret.example/api"}]}`), 0o644); err != nil {
@@ -1233,6 +1234,7 @@ func TestLoadConfigLiveMoyuY456Y(t *testing.T) {
 	if testing.Short() {
 		t.Skip("live network probe skipped under -short")
 	}
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	c := New(Config{UserAgent: DefaultUserAgent})
@@ -1245,4 +1247,29 @@ func TestLoadConfigLiveMoyuY456Y(t *testing.T) {
 	}
 	t.Logf("y456y.com parsed: totalSites=%d supported=%d skippedType3=%d lives=%d parses=%d",
 		cfg.Diag.TotalSites, cfg.Diag.SupportedSites, cfg.Diag.SkippedType3, len(cfg.Lives), len(cfg.Parses))
+}
+
+func TestStoreHistoryTimerDoesNotRecreateRemovedDir(t *testing.T) {
+	origDelay := historySaveDelay
+	historySaveDelay = 20 * time.Millisecond
+	t.Cleanup(func() { historySaveDelay = origDelay })
+
+	parent := t.TempDir()
+	root := filepath.Join(parent, "case")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(root)
+	if err := s.SaveHistory(HistoryEntry{SiteKey: "s1", VodID: "v1", Title: "剧"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("debounced TVBox history save recreated removed directory %s (stat err=%v)", root, err)
+	}
 }

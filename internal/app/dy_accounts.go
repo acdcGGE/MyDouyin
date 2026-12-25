@@ -110,7 +110,7 @@ func (a *app) resetAccount() {
 			}
 		}
 		a.pages, a.mineFrom, a.sheet, a.notes, a.dms = []*page{r}, nil, nil, nil, nil
-		for _, p := range []*page{a.feed, a.follow, a.friends, a.live, a.drama} {
+		for _, p := range []*page{a.feed, a.appFeed, a.follow, a.friends, a.live, a.drama} {
 			if p != nil {
 				a.empty(p)
 			}
@@ -121,7 +121,10 @@ func (a *app) resetAccount() {
 	}
 	a.me, a.follows, a.followMsg, a.shareFriends, a.mine, a.mineTab, a.later, a.stacks = dy.User{}, nil, "", nil, nil, "", nil, nil
 	a.followLive, a.followLiveSync = nil, syncGate{}
+	a.authorLive = authorLiveState{}
 	a.followState, a.followBusy = nil, nil
+	a.forgetMusicAccount()
+	a.guess = dyGuess{gen: a.guess.gen + 1}
 	a.videoFeedback, a.feedbackNotice = nil, nil
 	a.unread, a.rawUnread, a.notesOpened, a.notesReadSynced, a.dySync = 0, 0, false, false, accountSync{}
 	a.watched = nil // the account's, not the next one's
@@ -138,6 +141,9 @@ func (a *app) resetAccount() {
 // rememberAccount keeps me as the account of the session in use, the
 // login from before accounts the first time it loads.
 func (a *app) rememberAccount(me dy.User) {
+	if a.host != nil {
+		return // the first window did
+	}
 	for _, s := range a.accounts.Remember(me) {
 		go clearDouyinSession(s) // the same account, logged in again elsewhere
 	}
@@ -292,6 +298,19 @@ func (a *app) accountSwitcher(c *ui.Context) {
 	if b.Clicked() {
 		a.closeAccountCard()
 		a.addAccount()
+	}
+	cb := ui.ButtonBase(c.Key("acc:paste-cookie")).Row().Height(32).PaddingX(8).Gap(8).Radius(8).
+		AlignItems(ui.Center).FocusRing(false).Label(tl("Cookie 登录")).Cursor(ui.CursorPointer)
+	if cb.Hovered() {
+		cb.Background(pal.hover)
+	}
+	cb.Children(func() {
+		ui.Icon(c, iconCopy).Size(15, 15).TextColor(pal.faint)
+		ui.Text(c, tl("Cookie 登录")).FontSize(13).TextColor(pal.muted).Grow(1)
+	})
+	if cb.Clicked() {
+		a.closeAccountCard()
+		a.openDyPasteDialog()
 	}
 }
 

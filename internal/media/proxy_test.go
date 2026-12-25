@@ -22,6 +22,7 @@ import (
 )
 
 func TestStreamProxyNetdiskChunkedZeroRange(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("abcdefghijklm"), 48<<10)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "video/mp4")
@@ -72,6 +73,7 @@ func TestStreamProxyNetdiskChunkedZeroRange(t *testing.T) {
 }
 
 func TestStreamProxyNetdiskIgnoresZeroRange(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("0123456789abcdef"), 64<<10)
 	for _, mode := range []string{"seekable", "ignored", "changed", "changed-after-probe"} {
 		t.Run(mode, func(t *testing.T) {
@@ -180,9 +182,9 @@ func TestStreamProxyHeadersRangeAndCancel(t *testing.T) {
 // then waits for good, measured on Windows 11, 2026-11-28) ends, so the
 // player asks again from where it got to and gets the rest.
 func TestStreamProxyEndsAStalledStreamSoThePlayerAsksAgain(t *testing.T) {
-	old := upstreamIdle
-	upstreamIdle = 200 * time.Millisecond
-	t.Cleanup(func() { upstreamIdle = old })
+	t.Parallel()
+	old := upstreamIdle.Swap(int64(200 * time.Millisecond))
+	t.Cleanup(func() { upstreamIdle.Store(old) })
 
 	payload := bytes.Repeat([]byte("0123456789abcdef"), 64<<10) // 1 MiB
 	const stallAt = 600 << 10
@@ -1006,6 +1008,7 @@ func TestExposeCoreProxyRemuxesLiveFLVAndPassthroughsVOD(t *testing.T) {
 }
 
 func TestLoopbackLiveFLVMediaRequests(t *testing.T) {
+	t.Parallel()
 	flv := rewriteFLV(readFLVFixture(t, "hevc_aac.flv"), huyaAnnexBHEVC)
 	srv := fastLiveFLV(t, flv)
 	u, release, err := localProxy.register(t.Context(), srv.URL+"/room.flv", nil, false)
@@ -1029,6 +1032,7 @@ func TestLoopbackLiveFLVMediaRequests(t *testing.T) {
 }
 
 func TestWinSystemProxyBlocksLoopback(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		enabled               uint64
 		server, override, pac string

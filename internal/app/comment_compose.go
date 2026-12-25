@@ -531,16 +531,22 @@ func (a *app) commentComposer(c *ui.Context, sh *sheet) {
 				FontSize(13).TextColor(pal.text).Placeholder(tl(placeholder)).PlaceholderColor(pal.faint).
 				Label(tl("评论内容")).
 				OnPaste(func(pasted string) bool {
-					if !allowImage || pasted != "" || d.sending {
+					if !allowImage || d.sending {
 						return false
 					}
-					raw := readClipboardImage()
-					if len(raw) == 0 {
-						return false
-					}
-					a.attachCommentImageBytes(sh, raw, "clipboard.png", true)
-					return true
+					return a.pasteCommentImage(sh, pasted)
 				})
+			if allowImage && !d.sending && !in.Focused() && !c.FocusTakesText() {
+				wrap.OnShortcut(ui.Cmd, ui.KeyV, func() {
+					if !c.ShortcutRepeated() {
+						a.post(func() {
+							if a.sheet == sh && !d.sending && !a.quitting {
+								a.pasteCommentImage(sh, "")
+							}
+						})
+					}
+				})
+			}
 			if d.wantFocus {
 				in.Focus()
 				d.wantFocus = false
@@ -1059,8 +1065,9 @@ func (a *app) sendComment(sh *sheet) {
 				a.post(func() {
 					sh.draft.sending = false
 					if errors.Is(err, dy.ErrNeedLogin) {
-						a.signedIn = false
-						a.openLogin()
+						sh.draft.err = "评论未发送，请稍后重试"
+						a.recheckLogin("发送评论")
+						return
 					}
 					sh.draft.err = err.Error()
 				})
@@ -1165,9 +1172,8 @@ func (a *app) sendComment(sh *sheet) {
 						sh.draft.err = "验证已完成，请再点发送"
 					})
 				case errors.Is(err, dy.ErrNeedLogin):
-					a.signedIn = false
-					a.openLogin()
-					sh.draft.err = err.Error()
+					sh.draft.err = "评论未发送，请稍后重试"
+					a.recheckLogin("发送评论")
 				case errors.Is(err, dy.ErrVerify):
 					sh.draft.err = "需要完成验证，验证后请再点发送"
 					a.verify("/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id="+videoID+

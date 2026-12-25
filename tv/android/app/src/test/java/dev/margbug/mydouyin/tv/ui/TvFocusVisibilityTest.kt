@@ -80,8 +80,8 @@ class TvFocusVisibilityTest {
         assertFalse(hasBorderModifier("第一项"))
         assertFalse(hasBorderModifier("确认按钮"))
 
-        composeRule.runOnIdle { firstRequester.requestFocus() }
-        composeRule.waitForIdle()
+        composeRule.runMain { firstRequester.requestFocus() }
+        composeRule.idleMain()
 
         composeRule.onNodeWithText("第一项").assertIsFocused()
         assertTrue("focused TvSurface must draw focus border even when LocalIsTv=false", hasBorderModifier("第一项"))
@@ -89,7 +89,7 @@ class TvFocusVisibilityTest {
 
         // Move focus down with D-pad to the PillButton and press OK.
         composeRule.onNodeWithText("第一项").performKeyInput { pressKey(Key.DirectionDown) }
-        composeRule.waitForIdle()
+        composeRule.idleMain()
 
         composeRule.onNodeWithText("第一项").assertIsNotFocused()
         composeRule.onNodeWithText("确认按钮").assertIsFocused()
@@ -97,7 +97,7 @@ class TvFocusVisibilityTest {
         assertTrue("focused PillButton must draw focus border even when LocalIsTv=false", hasBorderModifier("确认按钮"))
 
         composeRule.onNodeWithText("确认按钮").performKeyInput { pressKey(Key.DirectionCenter) }
-        composeRule.waitForIdle()
+        composeRule.idleMain()
 
         assertEquals(listOf("surface", "pill"), focusedEvents)
         assertTrue("D-pad center must activate focused PillButton", clickedPill)
@@ -133,18 +133,18 @@ class TvFocusVisibilityTest {
             }
         }
 
-        composeRule.runOnIdle { firstRequester.requestFocus() }
-        composeRule.waitForIdle()
+        composeRule.runMain { firstRequester.requestFocus() }
+        composeRule.idleMain()
         composeRule.onNodeWithText("选项一").assertIsFocused()
         assertEquals("one", active)
 
         composeRule.onNodeWithText("选项一").performKeyInput { pressKey(Key.DirectionDown) }
-        composeRule.waitForIdle()
+        composeRule.idleMain()
         composeRule.onNodeWithText("选项二").assertIsFocused()
         assertEquals("two", active)
 
         composeRule.onNodeWithText("选项二").performKeyInput { pressKey(Key.DirectionCenter) }
-        composeRule.waitForIdle()
+        composeRule.idleMain()
         assertEquals("two", clicked)
     }
 
@@ -163,11 +163,8 @@ class TvFocusVisibilityTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
         try {
-            val isTvField = MainActivity::class.java.getDeclaredField("detectedTv\$delegate").apply {
-                isAccessible = true
-            }
-            @Suppress("UNCHECKED_CAST")
-            fun readIsTv(): Boolean = (isTvField.get(activity) as androidx.compose.runtime.State<Boolean>).value
+            val model = androidx.lifecycle.ViewModelProvider(activity)[AppViewModel::class.java]
+            fun readIsTv(): Boolean = model.showsTv
 
             assertFalse("AOSP box claiming touchscreen starts with isTv=false on non-api22 build", readIsTv())
 

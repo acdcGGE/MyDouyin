@@ -65,6 +65,7 @@ func TestImages(t *testing.T) {
 }
 
 func TestFeedCoversSurvivePlaybackAndTabSwitch(t *testing.T) {
+	t.Parallel()
 	const perTab = 20
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 64)})
 	a.initFeedImages()
@@ -123,6 +124,7 @@ func TestFeedCoversSurvivePlaybackAndTabSwitch(t *testing.T) {
 }
 
 func TestFeedCoverSignedURL(t *testing.T) {
+	t.Parallel()
 	const base = "https://p3-pc-sign.douyinpic.com/tos-cn/item~tplv-cover.webp?"
 	const expired = base + "x-expires=0&x-signature=expired&l=0"
 	const first = base + "x-expires=1&x-signature=old&l=1"
@@ -245,5 +247,30 @@ func TestImagesFullUsesHigherResolutionThanThumbnail(t *testing.T) {
 	}
 	if w, h := full.Size(); w != 1200 || h != 900 {
 		t.Fatalf("full size %dx%d, want 1200x900", w, h)
+	}
+}
+
+// A cover fades in the frame it arrives, and shows at once when its element
+// is built again later from the cache, as on the way back to a list.
+func TestCoverFadesOnlyAsItArrives(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 400, 500)))
+	done := make(chan func(), 4)
+	im := newImages(func(string) ([]byte, error) { return buf.Bytes(), nil }, func(fn func()) { done <- fn })
+	if im.getSized("cover", coverEdge) != nil {
+		t.Fatal("returned picture before load")
+	}
+	(<-done)()
+	im.sweep()
+	bmp := im.getSized("cover", coverEdge)
+	if bmp == nil || coverFadeFor(bmp).Duration == noFade.Duration {
+		t.Fatal("a cover that just arrived shows without fading in")
+	}
+	for range 3 {
+		im.sweep()
+	}
+	if bmp = im.getSized("cover", coverEdge); coverFadeFor(bmp).Duration != noFade.Duration {
+		t.Fatal("a cover the cache had fades in again")
 	}
 }

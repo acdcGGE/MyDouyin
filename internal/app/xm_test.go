@@ -633,11 +633,15 @@ func newXMTestApp(t *testing.T, svc *fakeXMService) (*app, *ui.Tester, *fakeXMSe
 		newXMService: func(xm.Config) xm.Service { return svc },
 		openXMAudio:  tracker.open,
 	})
+	stubOfflineServices(a)
 	a.openHubLog()
 	tt := newTester(a)
 	tt.Frame()
 	t.Cleanup(func() {
 		a.xmClose()
+		a.biliClose()
+		a.fqClose()
+		stopSettingsSave(a)
 		if a.hub != nil {
 			_ = a.hub.Flush()
 		}
@@ -647,7 +651,7 @@ func newXMTestApp(t *testing.T, svc *fakeXMService) (*app, *ui.Tester, *fakeXMSe
 
 func waitXM(t *testing.T, a *app, tt *ui.Tester, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(giveUp)
 	for time.Now().Before(deadline) {
 		drainPost(t, a)
 		tt.Frame()
@@ -660,6 +664,7 @@ func waitXM(t *testing.T, a *app, tt *ui.Tester, what string, cond func() bool) 
 }
 
 func TestMyXimalayaModeRegistrationAndTenthShortcut(t *testing.T) {
+	t.Parallel()
 	for _, alias := range []string{"ximalaya", "xmly", "xm", "myximalaya", "XIMALAYA"} {
 		if got := parseAppMode(alias); got != modeXimalaya {
 			t.Fatalf("parseAppMode(%q) = %v, want modeXimalaya", alias, got)
@@ -868,6 +873,7 @@ func TestMyXimalayaBrowseDetailPlaybackPageAdvanceAndDrawers(t *testing.T) {
 }
 
 func TestMyXimalayaRefreshEmptyRankBoards(t *testing.T) {
+	t.Parallel()
 	svc := newFakeXMService()
 	svc.boards = nil
 	a, tt, _, _ := newXMTestApp(t, svc)
@@ -890,6 +896,7 @@ func TestMyXimalayaRefreshEmptyRankBoards(t *testing.T) {
 }
 
 func TestMyXimalayaSubscriptionAuthAndHubResume(t *testing.T) {
+	t.Parallel()
 	a, tt, svc, tracker := newXMTestApp(t, nil)
 	a.switchMode(modeXimalaya)
 	waitXM(t, a, tt, "recommend feed", func() bool { return a.xm != nil && a.xm.feedLoaded })
@@ -1042,6 +1049,7 @@ func waitXMListenReports(t *testing.T, a *app, tt *ui.Tester, svc *fakeXMService
 }
 
 func TestMyXimalayaListenQuotaMetering(t *testing.T) {
+	t.Parallel()
 	quotaTrack := func() xm.PlaySource {
 		return xm.PlaySource{TrackID: "90001", URL: "https://aod.cos.tx.xmcdn.com/90001.m4a", Quality: "m4a_128", Format: "m4a", DurationSec: 600, RequiresQuota: true}
 	}
@@ -1233,6 +1241,7 @@ func drainXMPosts(a *app) {
 }
 
 func TestMyXimalayaCrossDeviceResume(t *testing.T) {
+	t.Parallel()
 	t.Run("newer cloud position for same track overrides local resume", func(t *testing.T) {
 		svc := newFakeXMService()
 		svc.mu.Lock()
@@ -1318,6 +1327,7 @@ func TestMyXimalayaCrossDeviceResume(t *testing.T) {
 }
 
 func TestMyXimalayaMineAndHistoryDockNavigation(t *testing.T) {
+	t.Parallel()
 	svc := newFakeXMService()
 	svc.mu.Lock()
 	svc.session = xm.Session{UID: "88001", Token: "88001&sec", Nickname: "听友"}

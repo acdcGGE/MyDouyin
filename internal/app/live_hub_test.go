@@ -124,12 +124,25 @@ type stubLiveBackend struct {
 	searchResults []livepkg.SearchRoom
 	searchErr     error
 	follows       []livepkg.AccountFollows
+	followsFn     func(context.Context) []livepkg.AccountFollows
+	hotFn         func(livepkg.Platform) dy.Pager[livepkg.SearchRoom]
 }
 
-func (s *stubLiveBackend) AccountFollows(context.Context) []livepkg.AccountFollows {
+func (s *stubLiveBackend) Hot(_ context.Context, p livepkg.Platform) dy.Pager[livepkg.SearchRoom] {
+	if s.hotFn != nil {
+		return s.hotFn(p)
+	}
+	return func() ([]livepkg.SearchRoom, error) { return nil, nil }
+}
+
+func (s *stubLiveBackend) AccountFollows(ctx context.Context) []livepkg.AccountFollows {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.follows)
+	fn, follows := s.followsFn, slices.Clone(s.follows)
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	return follows
 }
 
 func newStubLiveBackend() *stubLiveBackend {
@@ -392,6 +405,7 @@ func (e *myLiveTestEnv) lastPlayer() *fakeLiveVideoPlayer {
 }
 
 func TestMyLiveEightModeSettingsMigrationAndShortcut(t *testing.T) {
+	t.Parallel()
 	// 1. Backward-compatible upgrade from an 8-mode settings.json (without "live").
 	legacyJSON := `{
 		"modeOrder": ["bilibili", "douyin", "hongguo", "tiktok", "youtube", "renren", "tvbox", "fanqie"],
@@ -438,6 +452,7 @@ func TestMyLiveEightModeSettingsMigrationAndShortcut(t *testing.T) {
 }
 
 func TestMyLivePasteToWatchAutoGroupAndShelfActions(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.backend.statuses["huya:660000"] = livepkg.RoomStatus{
 		Platform:  livepkg.PlatformHuya,
@@ -535,6 +550,7 @@ func TestMyLivePasteToWatchAutoGroupAndShelfActions(t *testing.T) {
 }
 
 func TestLiveHubDanmakuIgnoresVideoClear(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	a := env.a
 	a.now = nil
@@ -583,6 +599,7 @@ func TestLiveHubDanmakuIgnoresVideoClear(t *testing.T) {
 }
 
 func TestMyLiveDanmakuSwitchesKeepChat(t *testing.T) {
+	t.Parallel()
 	for _, toggle := range []string{"本窗弹幕", "全部弹幕"} {
 		t.Run(toggle, func(t *testing.T) {
 			env := newMyLiveTestEnv(t)
@@ -633,6 +650,7 @@ func TestMyLiveDanmakuSwitchesKeepChat(t *testing.T) {
 }
 
 func TestMyLiveSuperChatOverlay(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	a := env.a
 	a.now = nil
@@ -698,6 +716,7 @@ func TestMyLiveTopDanmakuSettings(t *testing.T) {
 }
 
 func TestLiveHubCloseCellCompactsPlayingGrid(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.backend.dmFeeds["huya:104"] = []livepkg.DanmakuMsg{{Text: "第四路"}}
 	a := env.a
@@ -763,6 +782,7 @@ func TestLiveHubCloseCellCompactsPlayingGrid(t *testing.T) {
 }
 
 func TestLiveHubCloseWhileNextRoomConnects(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.backend.dmFeeds["huya:102"] = []livepkg.DanmakuMsg{{Text: "第二路"}}
 	a := env.a
@@ -782,6 +802,7 @@ func TestLiveHubCloseWhileNextRoomConnects(t *testing.T) {
 }
 
 func TestMyLiveQuadGridSoloAudioFocusMaximizeAndChat(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.backend.canSend[livepkg.PlatformBili] = true
 	env.backend.dmFeeds["bilibili:6"] = []livepkg.DanmakuMsg{
@@ -918,6 +939,7 @@ func TestMyLiveQuadGridSoloAudioFocusMaximizeAndChat(t *testing.T) {
 }
 
 func TestMyLiveDouyinChatSendsAndDropsItsPushEcho(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.a.switchMode(modeLive)
 	env.a.liveOpenRoomInSlot(0, livepkg.PlatformDouyin, "656", "", "", "", "")
@@ -962,6 +984,7 @@ func TestMyLiveDouyinChatSendsAndDropsItsPushEcho(t *testing.T) {
 }
 
 func TestMyLiveReconnectAfterHealthyPlayback(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.a.switchMode(modeLive)
 	const platform, room = livepkg.PlatformDouyin, "656"
@@ -997,6 +1020,7 @@ func TestMyLiveReconnectAfterHealthyPlayback(t *testing.T) {
 }
 
 func TestMyLiveBiliSelectedLineAndFailover(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	const hls, flv, backup = "https://a/live.m3u8", "https://b/live.flv", "https://c/live.m3u8"
 	env.backend.plans["bilibili:6"] = livepkg.StreamPlan{
@@ -1020,6 +1044,7 @@ func TestMyLiveBiliSelectedLineAndFailover(t *testing.T) {
 }
 
 func TestMyLiveCodecRequest(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	a := env.a
 	a.switchMode(modeLive)
@@ -1080,6 +1105,7 @@ func TestMyLiveWaitingPictureKeepsCover(t *testing.T) {
 }
 
 func TestMyLiveHEVCToH264AndHLSStreamFallback(t *testing.T) {
+	t.Parallel()
 	t.Run("open_failure_fallback", func(t *testing.T) {
 		env := newMyLiveTestEnv(t)
 		hevcURL := "https://tx.flv.huya.com/src/660000-codec265.flv"
@@ -1154,6 +1180,7 @@ func TestMyLiveHEVCToH264AndHLSStreamFallback(t *testing.T) {
 }
 
 func TestMyLiveChatWhileOtherRoomMaximized(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	a, tt := env.a, env.tt
 	a.switchMode(modeLive)
@@ -1188,6 +1215,7 @@ func TestMyLiveChatWhileOtherRoomMaximized(t *testing.T) {
 }
 
 func TestMyLivePauseAndOcclusionBandwidthSuspend(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.a.switchMode(modeLive)
 	env.a.liveSetLayout(liveLayout1x2)
@@ -1420,6 +1448,7 @@ func TestMyLiveWebDAVFollowsRoundTrip(t *testing.T) {
 }
 
 func TestMyLivePorcelainLogoAndMediaClientNoBodyTimeout(t *testing.T) {
+	t.Parallel()
 	img, err := png.Decode(bytes.NewReader(liveLogoPNG))
 	if err != nil {
 		t.Fatalf("decode liveLogoPNG: %v", err)
@@ -1455,6 +1484,7 @@ func TestMyLivePorcelainLogoAndMediaClientNoBodyTimeout(t *testing.T) {
 }
 
 func TestMyLiveCrossPlatformSearchAndSubscribe(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.backend.searchResults = []livepkg.SearchRoom{
 		{Platform: livepkg.PlatformHuya, RoomID: "660000", Anchor: "英雄联盟赛事", Title: "LPL 总决赛", Category: "英雄联盟", State: livepkg.StateLive, OnlineText: "180万"},
@@ -1502,6 +1532,7 @@ func TestMyLiveCrossPlatformSearchAndSubscribe(t *testing.T) {
 }
 
 func TestMyLiveDragToZoneAutoPartitioning(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.a.switchMode(modeLive)
 	env.settle()
@@ -1573,6 +1604,7 @@ func TestMyLiveDragToZoneAutoPartitioning(t *testing.T) {
 }
 
 func TestMyLiveTwoColumnQRFirstAuthDialog(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.a.switchMode(modeLive)
 	env.settle()
@@ -1612,6 +1644,7 @@ func TestMyLiveTwoColumnQRFirstAuthDialog(t *testing.T) {
 }
 
 func TestMyLiveInlineEditBoundsUnifiedFilterAndBrandMenuKeepsVideo(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.a.switchMode(modeLive)
 	env.settle()
@@ -1672,6 +1705,7 @@ func TestMyLiveInlineEditBoundsUnifiedFilterAndBrandMenuKeepsVideo(t *testing.T)
 }
 
 func TestMyLiveEnglishKeywordSearchesDouyinAndSurfacesVerifyNotice(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.backend.searchResults = []livepkg.SearchRoom{
 		{Platform: livepkg.PlatformHuya, RoomID: "31203728", Anchor: "IShowSpeed", Title: "IShowSpeed", State: livepkg.StateOffline},
@@ -1745,6 +1779,7 @@ func makeLiveStagePoster(hexBg1, hexBg2 string) ([]byte, error) {
 }
 
 func TestMyLiveQuadScreenshot(t *testing.T) {
+	t.Parallel()
 	outPath := os.Getenv("MYLIVE_SHOT")
 	if outPath == "" {
 		t.Skip("MYLIVE_SHOT not set")
@@ -2024,6 +2059,7 @@ func TestMyLiveQuadScreenshot(t *testing.T) {
 }
 
 func TestMyLiveVolumeBoost300AndNoHeadroomCut(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	// Ensure global loudness norm is ON (the default) to prove MyLive streams
 	// are never attenuated by ScalarLeveler's -6 dB metadata-less headroom cut.
@@ -2089,14 +2125,13 @@ func TestMyLiveVolumeBoost300AndNoHeadroomCut(t *testing.T) {
 		t.Fatal("expected 300% on hover")
 	}
 
-	// Lower global pane gain to 40% (0.4): at 250% cell boost, effective gain
-	// reaches full 1.0 (0.4 * 2.5 = 1.0), proving >100% slider directly boosts
-	// live streams even when global/system app volume is kept low.
+	// Lower main app volume to 40% (0.4): MyLive cell volume is decoupled from
+	// main app volume (#1276), so 250% cell boost stays at 2.5 effective gain.
 	env.a.setVolume(0.4, false)
 	env.a.ml.cells[0].volume = 2.5
 	env.a.liveApplyVolume()
-	if got := getVol(); got < 0.99 || got > 1.01 {
-		t.Fatalf("effective gain at 40%% app * 250%% cell = %v, want 1.0", got)
+	if got := getVol(); got < 2.49 || got > 2.51 {
+		t.Fatalf("effective gain at 40%% app and 250%% cell = %v, want 2.5", got)
 	}
 
 	// Mute and unmute preserves boosted volume (250%), not clobbered back to 100%.
@@ -2151,6 +2186,7 @@ func TestMyLiveVolumeBoost300AndNoHeadroomCut(t *testing.T) {
 }
 
 func TestMyLiveFullscreenSingleAndMultiRoom(t *testing.T) {
+	t.Parallel()
 	t.Run("single_huya_room_1x1", func(t *testing.T) {
 		env := newMyLiveTestEnv(t)
 		env.a.switchMode(modeLive)
@@ -2335,4 +2371,45 @@ func TestMyLiveFullscreenSingleAndMultiRoom(t *testing.T) {
 			t.Fatalf("Esc after PiP fullscreen: fs=%v max=%d", env.a.fullScreen(), l.maximizedSlot)
 		}
 	})
+}
+
+// #1092: the stream MyLive opens can ask for a fresh address of the same
+// kind, on the line and quality it plays, once its CDN refuses the one it
+// served.
+func TestMyLiveStreamRefreshesRefusedAddress(t *testing.T) {
+	t.Parallel()
+	env := newMyLiveTestEnv(t)
+	var mu sync.Mutex
+	var refresh func(context.Context) (string, error)
+	var opened string
+	origOpen := env.a.openLiveStream
+	env.a.openLiveStream = func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error) {
+		mu.Lock()
+		refresh, opened = opts.RefreshLive, rawURL
+		mu.Unlock()
+		return origOpen(ctx, rawURL, opts, native)
+	}
+	env.tt.Key(ui.Cmd, ui.Key5)
+	env.settle()
+	env.a.liveOpenRoomForCell(env.a.ml.cells[0], livepkg.PlatformHuya, "880214", "", "", "", "")
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		env.settle()
+		mu.Lock()
+		done := refresh != nil
+		mu.Unlock()
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stream opened with no way to refresh its address")
+		}
+	}
+	fresh, err := refresh(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := env.backend.lastRequest
+	if fresh == opened || !strings.HasSuffix(fresh, "/main-2.flv") || req.QualityID != "0" {
+		t.Fatalf("refreshed %q from %q with quality %q, want the main FLV of a second resolve at quality 0", fresh, opened, req.QualityID)
+	}
 }

@@ -22,8 +22,7 @@ func (a *app) modeDock(c *ui.Context, prefix string, winH float32, items []modeD
 	estH := float32(16) + float32(len(items))*(dockItemH+5) + dockItemH + 5 + 9 // 历史 and its divider
 	dock := ui.Column(c.Key(prefix)).Absolute().Left(dockLeft).Top(max(66, (winH-estH)/2)).
 		Padding(8, 7).Gap(5).Radius(22).Clip().AlignItems(ui.Stretch).
-		Background(pal.dockTint).Border(1, pal.dockBorder).
-		InsetShadow(0, 1, 0, 0, pal.dockInset).Shadow(0, 16, 38, -8, pal.dockShadow).ZIndex(35)
+		Material(glassLook()).Shadow(0, 16, 38, -8, pal.dockShadow).ZIndex(35)
 	progress := dock.AnimateTo("expand", onOff(dock.Hovered(), float32(1), 0), ui.Snappy)
 	progress = min(max(progress, 0), 1)
 	labelAlpha := min(max((progress-0.2)/0.8, 0), 1)

@@ -56,6 +56,7 @@ var enTextFanqie = map[string]string{
 	"目录加载中，请稍候":        "Loading contents, please wait",
 	"暂无可阅读的章节":         "No readable chapters",
 	"共 %d 章":           "%d chapters",
+	"下一段 %s":           "Next: %s",
 	"%d 卷 · %d 章":      "%d volumes · %d chapters",
 	"%d 章":             "%d ch.",
 	"展开全部":             "Expand all",
@@ -362,6 +363,8 @@ var enTextFanqie = map[string]string{
 	"多角色 · 经典版（很多人听）":                 "Multi-voice · Classic (Popular)",
 	"多角色 · 升级版":                       "Multi-voice · Upgraded",
 	"多角色 · 经典版":                       "Multi-voice · Classic",
+	"多角色 · 配乐版（声临其境）":                 "Multi-voice · With music (Immersive)",
+	"多角色 · 配乐版":                       "Multi-voice · With music",
 	"成熟大叔音升级版":                        "Mature Male (Upgraded)",
 	"成熟大叔音":                           "Mature Male",
 	"甜美少女音":                           "Sweet Young Female",
@@ -414,7 +417,7 @@ var enTextFanqie = map[string]string{
 	"默认 WAV 兼容性最好；MP3 占用空间更小":           "WAV is best supported by default; MP3 uses less space",
 	"听书音频格式":                            "TTS audio format",
 	"默认朗读语速":                            "Default speech speed",
-	"支持 0.5x～2.0x 变速不变调":                "0.5x–2.0x pitch-preserving playback",
+	"支持 0.5x～4.0x 变速不变调":                "0.5x–4.0x pitch-preserving playback",
 	"听书缓存上限":                            "TTS cache limit",
 	"默认存放在番茄小说数据目录下的 tts-cache":         "Stored by default under fanqie/tts-cache",
 	"已关闭听书音频缓存":                         "TTS audio cache disabled",
@@ -504,4 +507,12 @@ var enTextFanqie = map[string]string{
 	"已读完全部章节":        "Finished all chapters",
 	"下一章未解锁，已停止自动阅读": "Next chapter is locked; auto-read stopped",
 	"章节加载失败，已停止自动阅读": "Couldn't load the next chapter; auto-read stopped",
+
+	// 段评 (#946)
+	"查看第 %d 张评论图片": "View comment picture %d",
+	"评论字号 %d%%":    "Comment text size %d%%",
+	"缩小评论字号":       "Smaller comment text",
+	"放大评论字号":       "Larger comment text",
+
+	"番茄本地数据已损坏，已重置并备份为 %s": "Fanqie local data was corrupt; reset it and kept a backup as %s",
 }

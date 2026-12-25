@@ -109,6 +109,7 @@ func newTestBiliMultiAccountServer(t *testing.T) (*httptest.Server, *bili.Client
 }
 
 func TestBiliAccountPanelSwitchAddRemoveAndVIPHint(t *testing.T) {
+	t.Parallel()
 	_, client := newTestBiliMultiAccountServer(t)
 	a, tt, _ := newBiliTestApp(t, client)
 	a.mode = modeBili
@@ -315,7 +316,7 @@ func TestBiliLoginDialogCookieImportAndMultiAccount(t *testing.T) {
 	if err := tt.Click("粘贴"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	waitUntil(t, a, tt, "cookie pasted", func() bool { return biliLoginStateOf(b).cookieInput == clipVal })
 	if err := tt.Click("导入并验证"); err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +332,7 @@ func TestBiliLoginDialogCookieImportAndMultiAccount(t *testing.T) {
 	if err := tt.Click("粘贴"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	waitUntil(t, a, tt, "cookie pasted", func() bool { return biliLoginStateOf(b).cookieInput == clipVal })
 	if err := tt.Click("导入并验证"); err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +348,7 @@ func TestBiliLoginDialogCookieImportAndMultiAccount(t *testing.T) {
 	if err := tt.Click("粘贴"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	waitUntil(t, a, tt, "cookie pasted", func() bool { return biliLoginStateOf(b).cookieInput == clipVal })
 	if err := tt.Click("导入并验证"); err != nil {
 		t.Fatal(err)
 	}
@@ -380,6 +381,7 @@ func TestBiliLoginDialogCookieImportAndMultiAccount(t *testing.T) {
 }
 
 func TestBiliExtractWebCookies(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	list := []mygo.Cookie{
 		{Name: "SESSDATA", Value: "OTHER", Domain: ".example.com"},

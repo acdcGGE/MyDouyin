@@ -215,6 +215,7 @@ func TestModeXimalayaVerticalSliceAndEndpoints(t *testing.T) {
 }
 
 func TestParseOpenXimalayaLinks(t *testing.T) {
+	t.Parallel()
 	cases := map[string]openTarget{
 		"https://www.ximalaya.com/album/12580785":                {Source: ModeXimalaya, ID: "12580785", URL: "https://www.ximalaya.com/album/12580785"},
 		"听书分享 https://m.ximalaya.com/album/12580785?from=pc 快来听": {Source: ModeXimalaya, ID: "12580785", URL: "https://m.ximalaya.com/album/12580785?from=pc"},
@@ -377,6 +378,10 @@ func TestModeXimalayaListenQuotaMetering(t *testing.T) {
 		}, nil); st != http.StatusOK {
 			t.Fatalf("progress status = %d", st)
 		}
+		c.reportMu.Lock()
+		tail := c.reportTail[ModeXimalaya]
+		c.reportMu.Unlock()
+		<-tail // the mode hears of it after the answer
 	}
 	waitReports := func(n int) []int {
 		t.Helper()

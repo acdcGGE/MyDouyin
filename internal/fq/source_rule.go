@@ -18,7 +18,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
+
+	"douyin/internal/atomicfile"
 )
 
 const (
@@ -98,6 +101,11 @@ type DirectoryRule struct {
 
 // ChapterRule fetches and extracts chapter body text.
 // URL supports {book_id} and {item_id}.
+//
+// A chapter the site splits over several pages is read whole. NextPage finds
+// the link to the chapter's next page, and nothing on its last page; without
+// it, a regex rule still follows links that number the pages 5.html,
+// 5_2.html, 5_3.html.
 type ChapterRule struct {
 	URL        string `json:"url"`
 	Mode       string `json:"mode"` // "json" | "regex"
@@ -107,6 +115,7 @@ type ChapterRule struct {
 	PrevItemID string `json:"prev_item_id,omitempty"`
 	NextItemID string `json:"next_item_id,omitempty"`
 	Locked     string `json:"locked,omitempty"`
+	NextPage   string `json:"next_page,omitempty"`
 }
 
 func validateSourceURL(raw string, allowLocal bool) (*url.URL, error) {
@@ -294,7 +303,7 @@ func ValidateBookSource(src BookSource) error {
 	if !isSafeToken(id) {
 		return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "id", Reason: "invalid_token", Sentinel: ErrInvalidSource}
 	}
-	if strings.EqualFold(id, BuiltinSourceID) {
+	if strings.EqualFold(id, BuiltinSourceID) || strings.EqualFold(id, LocalSourceID) || IsExternalSource(strings.ToLower(id)) {
 		return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "id", Reason: "reserved", Sentinel: ErrInvalidSource}
 	}
 	if strings.TrimSpace(src.Name) == "" {
@@ -416,6 +425,7 @@ func ValidateBookSource(src BookSource) error {
 				{"prev_item_id", src.Chapter.PrevItemID},
 				{"next_item_id", src.Chapter.NextItemID},
 				{"locked", src.Chapter.Locked},
+				{"next_page", src.Chapter.NextPage},
 			}); err != nil {
 				return err
 			}
@@ -601,9 +611,10 @@ type sourcesDiskState struct {
 
 // SourceStore persists custom declarative BookSources to fanqie-sources.json (0600).
 type SourceStore struct {
-	mu      sync.RWMutex
-	path    string
-	sources map[string]BookSource
+	mu        sync.RWMutex
+	path      string
+	sources   map[string]BookSource
+	recovered string // where load moved a corrupt sources file aside
 }
 
 // NewSourceStore opens or initializes a SourceStore (memory-only when dir == "").
@@ -637,7 +648,12 @@ func (ss *SourceStore) load() error {
 	}
 	var st sourcesDiskState
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return fmt.Errorf("fq: parse sources: %w", err)
+		moved, qerr := quarantineCorrupt(ss.path, err, time.Now())
+		if qerr != nil {
+			return fmt.Errorf("fq: parse sources: %w", qerr)
+		}
+		ss.recovered = moved
+		return nil
 	}
 	for _, src := range st.Sources {
 		norm := normalizeBookSource(src)
@@ -667,7 +683,7 @@ func (ss *SourceStore) saveLocked() error {
 	if ss.path == "" {
 		return nil
 	}
-	return writeFileAtomic(ss.path, data, 0o600)
+	return atomicfile.Write(ss.path, data, 0o600)
 }
 
 func (ss *SourceStore) listLocked() []BookSource {

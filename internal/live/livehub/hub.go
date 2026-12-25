@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,14 +34,21 @@ type DouyinWSSigner func(ctx context.Context, realRoomID, userUniqueID, stub str
 type DouyinChatSender func(ctx context.Context, webRID, text string) (dy.LiveMessage, error)
 
 type Config struct {
-	HTTPClient   *http.Client
-	FollowsPath  string
-	HuyaCookies  func() string
-	DouyuCookies func() string
-	Bili         bili.Service
-	Douyin       *dy.Client
-	DouyinWSSign DouyinWSSigner
-	DouyinChat   DouyinChatSender
+	// Desktop injects its YouTube client so TV and IPTV never inherit desktop sessions.
+	DesktopProviders []live.Provider
+	HTTPClient       *http.Client
+	// OverseasHTTPClient reaches the overseas platforms (live.Overseas)
+	// through the overseas proxy; nil uses HTTPClient.
+	OverseasHTTPClient    *http.Client
+	FollowsPath           string
+	HuyaCookies           func() string
+	DouyuCookies          func() string
+	DouyuCookiesUpdated   func([]*http.Cookie)
+	DouyuCookiesUpdatedAt func() time.Time
+	Bili                  bili.Service
+	Douyin                *dy.Client
+	DouyinWSSign          DouyinWSSigner
+	DouyinChat            DouyinChatSender
 }
 
 type Hub struct {
@@ -57,8 +65,8 @@ type Hub struct {
 
 	providers map[live.Platform]live.Provider
 
-	twitchMu        sync.Mutex
-	twitchDownUntil time.Time // all-platform search leaves Twitch out until then (search.go)
+	reachMu   sync.Mutex
+	downUntil map[live.Platform]time.Time // lists of every platform leave these out until then (hot.go)
 }
 
 func New(cfg Config) (*Hub, error) {
@@ -74,8 +82,14 @@ func New(cfg Config) (*Hub, error) {
 			return nil, err
 		}
 	}
+	overseas := cfg.OverseasHTTPClient
+	if overseas == nil {
+		overseas = hc
+	}
 	hyProv := huya.NewProvider(hc, cfg.HuyaCookies)
 	dyuCli := douyu.NewClient(hc, cfg.DouyuCookies)
+	dyuCli.OnCookiesUpdated = cfg.DouyuCookiesUpdated
+	dyuCli.CookieUpdatedAt = cfg.DouyuCookiesUpdatedAt
 
 	h := &Hub{
 		httpClient:   hc,
@@ -83,11 +97,12 @@ func New(cfg Config) (*Hub, error) {
 		huya:         hyProv,
 		huyaCookies:  cfg.HuyaCookies,
 		douyu:        dyuCli,
-		twitch:       twitch.NewClient(hc),
+		twitch:       twitch.NewClient(overseas),
 		bili:         cfg.Bili,
 		dy:           cfg.Douyin,
 		douyinWSSign: cfg.DouyinWSSign,
 		douyinChat:   cfg.DouyinChat,
+		downUntil:    map[live.Platform]time.Time{},
 	}
 	h.providers = map[live.Platform]live.Provider{
 		live.PlatformHuya:   hyProv,
@@ -95,6 +110,11 @@ func New(cfg Config) (*Hub, error) {
 		live.PlatformBili:   &biliProvider{h: h},
 		live.PlatformDouyin: &douyinProvider{h: h},
 		live.PlatformTwitch: h.twitch,
+	}
+	for _, p := range cfg.DesktopProviders {
+		if p != nil && live.IsDesktopOnly(p.Platform()) {
+			h.providers[p.Platform()] = p
+		}
 	}
 	return h, nil
 }
@@ -121,7 +141,20 @@ func (h *Hub) Provider(p live.Platform) (live.Provider, bool) {
 }
 
 func (h *Hub) ResolveInput(ctx context.Context, raw string, fallback live.Platform) (live.ParsedInput, error) {
-	return live.ResolveInput(ctx, h.httpClient, raw, fallback)
+	parsed, err := live.ResolveInput(ctx, h.httpClient, raw, fallback)
+	if err != nil || !live.IsDesktopOnly(parsed.Platform) {
+		return parsed, err
+	}
+	p := h.providers[parsed.Platform]
+	if p == nil {
+		return live.ParsedInput{}, live.ErrInvalidInput
+	}
+	if resolver, ok := p.(interface {
+		ResolveInput(context.Context, live.ParsedInput) (live.ParsedInput, error)
+	}); ok {
+		return resolver.ResolveInput(ctx, parsed)
+	}
+	return parsed, nil
 }
 
 func (h *Hub) CheckStatus(ctx context.Context, platform live.Platform, roomID string) (live.RoomStatus, error) {
@@ -130,6 +163,76 @@ func (h *Hub) CheckStatus(ctx context.Context, platform live.Platform, roomID st
 		return live.RoomStatus{}, fmt.Errorf("livehub: unsupported platform %q", platform)
 	}
 	return pr.CheckStatus(ctx, roomID)
+}
+
+// MergeDYCookies merges valid Set-Cookie updates into a persisted []dy.Cookie
+// list without clobbering unrelated cookies or overwriting valid values with
+// empty/expired ones.
+func MergeDYCookies(existing []dy.Cookie, incoming []*http.Cookie, defaultDomain string, now time.Time) ([]dy.Cookie, bool) {
+	out := slices.Clone(existing)
+	idxByName := make(map[string]int, len(out))
+	for i, ck := range out {
+		if name := strings.TrimSpace(ck.Name); name != "" {
+			if _, exists := idxByName[name]; !exists {
+				idxByName[name] = i
+			}
+		}
+	}
+	changed := false
+	for _, ck := range incoming {
+		if ck == nil {
+			continue
+		}
+		name := strings.TrimSpace(ck.Name)
+		val := strings.Trim(strings.TrimSpace(ck.Value), `"`)
+		if name == "" || val == "" || strings.EqualFold(val, "deleted") || ck.MaxAge < 0 {
+			continue
+		}
+		if !ck.Expires.IsZero() && !ck.Expires.After(now) {
+			continue
+		}
+		var expUnix int64
+		if !ck.Expires.IsZero() {
+			expUnix = ck.Expires.Unix()
+		} else if ck.MaxAge > 0 {
+			expUnix = now.Add(time.Duration(ck.MaxAge) * time.Second).Unix()
+		}
+		dom := strings.TrimSpace(ck.Domain)
+		if dom == "" {
+			dom = defaultDomain
+		}
+		cpath := strings.TrimSpace(ck.Path)
+		if cpath == "" {
+			cpath = "/"
+		}
+		if idx, exists := idxByName[name]; exists {
+			prev := out[idx]
+			if prev.Value != val || (expUnix > 0 && expUnix > prev.Expires) {
+				prev.Value = val
+				if strings.TrimSpace(ck.Domain) != "" {
+					prev.Domain = dom
+				}
+				if strings.TrimSpace(ck.Path) != "" {
+					prev.Path = cpath
+				}
+				if expUnix > 0 {
+					prev.Expires = expUnix
+				}
+				prev.Secure = prev.Secure || ck.Secure
+				prev.HTTPOnly = prev.HTTPOnly || ck.HttpOnly
+				out[idx] = prev
+				changed = true
+			}
+			continue
+		}
+		idxByName[name] = len(out)
+		out = append(out, dy.Cookie{
+			Name: name, Value: val, Domain: dom, Path: cpath,
+			Expires: expUnix, Secure: ck.Secure, HTTPOnly: ck.HttpOnly,
+		})
+		changed = true
+	}
+	return out, changed
 }
 
 func (h *Hub) ResolveStream(ctx context.Context, req live.StreamRequest) (live.StreamPlan, error) {
@@ -242,7 +345,7 @@ func (h *Hub) CheckStatuses(ctx context.Context, channels []live.Channel) map[st
 	var biliChans []live.Channel
 	var biliIDs []int64
 	for _, ch := range channels {
-		if !live.IsLivePlatform(ch.Platform) {
+		if h.providers[ch.Platform] == nil {
 			continue
 		}
 		if ch.Platform == live.PlatformBili && h.bili != nil {
@@ -756,7 +859,12 @@ func (p *douyinProvider) ResolveStream(ctx context.Context, req live.StreamReque
 	v, err := p.h.dy.LiveRoom(ctx, webRID)
 	referer := "https://live.douyin.com/"
 	headers := map[string]string{"Referer": referer, "User-Agent": live.DesktopUA}
-	if errors.Is(err, dy.ErrLiveEnded) || v.Live == nil || v.Live.Ended {
+	// Only Douyin saying the room ended is 未开播: a request it refused or
+	// that failed says nothing of the room, and stays an error to retry (#947).
+	if err != nil && !errors.Is(err, dy.ErrLiveEnded) {
+		return live.StreamPlan{}, err
+	}
+	if err != nil || v.Live == nil || v.Live.Ended {
 		return live.StreamPlan{
 			Platform: live.PlatformDouyin,
 			RoomID:   webRID,
@@ -766,9 +874,6 @@ func (p *douyinProvider) ResolveStream(ctx context.Context, req live.StreamReque
 			Referer:  referer,
 			Headers:  headers,
 		}, nil
-	}
-	if err != nil {
-		return live.StreamPlan{}, err
 	}
 
 	streams := make([]dy.LiveStream, 0, len(v.Live.Streams))

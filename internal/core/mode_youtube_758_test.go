@@ -124,8 +124,10 @@ func TestYouTubeAccountsListSwitchAndRemove(t *testing.T) {
 	if code := call(t, c, "DELETE", "/api/v1/auth/youtube/accounts/dev-b", nil, nil); code != http.StatusNotFound {
 		t.Fatalf("remove an unknown account: HTTP %d", code)
 	}
-	if code := call(t, c, "GET", "/api/v1/auth/bili/accounts", nil, nil); code != http.StatusNotImplemented {
-		t.Fatalf("a mode without saved accounts: HTTP %d", code)
+	for _, m := range []string{"hongguo", "renren"} {
+		if code := call(t, c, "GET", "/api/v1/auth/"+m+"/accounts", nil, nil); code != http.StatusNotImplemented {
+			t.Fatalf("%s keeps no saved accounts: HTTP %d", m, code)
+		}
 	}
 }
 
@@ -153,6 +155,7 @@ func ytAudio(id, name string, original, dubbed bool) yt.Format {
 }
 
 func TestYouTubeDefaultQualityPlaysHighestAtOrBelowIt(t *testing.T) {
+	t.Parallel()
 	formats := []yt.Format{ytVideo(2160), ytVideo(1080), ytVideo(720), ytVideo(360), ytAudio("", "", false, false)}
 	for _, tc := range []struct {
 		picked    string
@@ -175,6 +178,7 @@ func TestYouTubeDefaultQualityPlaysHighestAtOrBelowIt(t *testing.T) {
 }
 
 func TestYouTubeAudioTracksPreferOriginalAndSwitch(t *testing.T) {
+	t.Parallel()
 	formats := []yt.Format{
 		ytVideo(1080),
 		ytAudio("en.4", "English (United States)", false, true),

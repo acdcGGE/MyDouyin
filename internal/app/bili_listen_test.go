@@ -15,6 +15,7 @@ import (
 )
 
 func TestBiliListenPlaylist(t *testing.T) {
+	t.Parallel()
 	videos := makeBiliTestVideos("au", 2)
 	svc := newBiliPlaylistTestService(videos, nil, map[string][]bili.Page{
 		videos[0].BVID: {{CID: videos[0].CID, Index: 1}, {CID: 3001, Index: 2}},
@@ -28,6 +29,7 @@ func TestBiliListenPlaylist(t *testing.T) {
 	a, tt, opened := newBiliTestApp(t, svc)
 	a.switchMode(modeBili)
 	a.autoNext = true
+	a.biliAutoNext = true // B 站 has its own 连播 (#949)
 	a.biliOpenPlaylist(newBiliPlaylist(biliPlaylistWatchLater, 0, "", videos, 0, biliPlayOrderSeq, false, 1))
 	tt.SetSize(1400, 860)
 	waitUntil(t, a, tt, "video", func() bool { return a.bili.player.detailLoaded && a.bili.player.pl.vp != nil })
@@ -88,6 +90,7 @@ func (s *listenService) LiveAudioURL(context.Context, int64) (bili.LivePlayback,
 }
 
 func TestBiliListenLive(t *testing.T) {
+	t.Parallel()
 	for _, available := range []bool{true, false} {
 		t.Run(fmt.Sprintf("audio=%t", available), func(t *testing.T) {
 			svc := &listenService{stubBiliService: &stubBiliService{}}

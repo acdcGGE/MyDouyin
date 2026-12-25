@@ -32,10 +32,10 @@ const (
 )
 
 type dyDownloadJob struct {
-	Platform       string // platformDouyin, platformTikTok or platformHongguo: whose client fetches it
-	ID             string // the post's, or the 红果 episode's
-	Series         string // a 红果 episode's series (hg_download.go)
-	Author         string // the author, or the 红果 series' title
+	Platform       string // platformDouyin, platformTikTok, platformHongguo, platformBili, platformRenren or platformPlugin: whose client fetches it
+	ID             string // the post's, the 红果 or 人人 episode's, or a plugin's "<plugin>/<episode token>"
+	Series         string // a 红果 episode's series (hg_download.go), a 人人 one's drama (rr_download.go), a plugin video's plugin (plugin_download.go)
+	Author         string // the author, or the 红果 series' or 人人 drama's title
 	Title          string
 	Album          bool
 	Dst            string // the file, or a 图文 post's folder
@@ -80,13 +80,17 @@ type dyDownloads struct {
 	hgWholeLoading     map[string]bool // 红果 seriesIDs currently resolving multi-season episodes
 }
 
+// dls are the downloads, which every window has together. Only whether
+// 下载列表 is open is a window's own, in a.dl.
+func (a *app) dls() *dyDownloads { return &a.hostApp().dl }
+
 // hasActiveDownloads reports whether any download job is currently running or
 // queued across Douyin/TikTok/Hongguo/Bili or YouTube (#479).
 func (a *app) hasActiveDownloads() bool {
-	if a.dl.batch != nil {
+	if a.dls().batch != nil {
 		return true
 	}
-	for _, j := range a.dl.jobs {
+	for _, j := range a.dls().jobs {
 		if j.cancel != nil || j.queued {
 			return true
 		}
@@ -169,20 +173,20 @@ func (a *app) playLocalDownloadedVideo(dst, title, author string) {
 
 func (a *app) downloadSidecarOpts() downloadSidecarOpts {
 	return downloadSidecarOpts{
-		SaveCover:      a.dl.saveCover,
-		SaveDanmakuSub: a.dl.saveDanmakuSub,
+		SaveCover:      a.dls().saveCover,
+		SaveDanmakuSub: a.dls().saveDanmakuSub,
 		SaveSubs:       a.subPanel.dlSubs,
-		DanmakuFormat:  normalizeDanmakuFormat(a.dl.danmakuFormat),
+		DanmakuFormat:  normalizeDanmakuFormat(a.dls().danmakuFormat),
 	}
 }
 
 // startBatchConvertDanmakuASS converts existing .xml danmaku files under the
 // current download directory into .ass files in a background goroutine (#473).
 func (a *app) startBatchConvertDanmakuASS() {
-	if a.dl.convertingASS {
+	if a.dls().convertingASS {
 		return
 	}
-	a.dl.convertingASS = true
+	a.dls().convertingASS = true
 	go func() {
 		dir, err := downloadsDir()
 		var converted, skipped int
@@ -190,7 +194,7 @@ func (a *app) startBatchConvertDanmakuASS() {
 			converted, skipped, err = convertDirDanmakuXMLToASS(dir)
 		}
 		a.post(func() {
-			a.dl.convertingASS = false
+			a.dls().convertingASS = false
 			switch {
 			case err != nil && converted == 0:
 				a.toast = fmt.Sprintf("弹幕转换失败：%s", err.Error())
@@ -224,7 +228,7 @@ const (
 )
 
 func (a *app) loadDyDownloads() {
-	d := &a.dl
+	d := a.dls()
 	if a.settingsFile == "" {
 		return
 	}
@@ -239,14 +243,14 @@ func (a *app) loadDyDownloads() {
 		return
 	}
 	for _, j := range jobs {
-		if j != nil && j.ID != "" && filepath.IsAbs(j.Dst) && (j.Platform == platformDouyin || j.Platform == platformTikTok || j.Platform == platformHongguo || j.Platform == platformBili) {
+		if j != nil && j.ID != "" && filepath.IsAbs(j.Dst) && (j.Platform == platformDouyin || j.Platform == platformTikTok || j.Platform == platformHongguo || j.Platform == platformBili || j.Platform == platformRenren || j.Platform == platformPlugin) {
 			d.jobs = append(d.jobs, j)
 		}
 	}
 }
 
 func (a *app) persistDownloads() {
-	d := &a.dl
+	d := a.dls()
 	if d.file == "" {
 		return
 	}
@@ -306,7 +310,7 @@ func (a *app) save(s *slot) {
 		return
 	}
 	platform := onOff(a.isTikTok(), platformTikTok, platformDouyin)
-	if j := a.dl.find(platform, s.v.ID); j != nil && (j.cancel != nil || j.queued) {
+	if j := a.dls().find(platform, s.v.ID); j != nil && (j.cancel != nil || j.queued) {
 		a.toast = "已在下载列表中"
 		return
 	}
@@ -315,7 +319,7 @@ func (a *app) save(s *slot) {
 		s.saved = "下载失败：" + err.Error()
 		return
 	}
-	j := a.dl.add(platform, s.v, dst)
+	j := a.dls().add(platform, s.v, dst)
 	j.s = s
 	a.runDownload(j)
 }
@@ -366,6 +370,14 @@ func (a *app) runDownload(j *dyDownloadJob) {
 	}
 	if j.Platform == platformBili {
 		a.biliRunDownload(j)
+		return
+	}
+	if j.Platform == platformRenren {
+		a.rrRunDownload(j)
+		return
+	}
+	if j.Platform == platformPlugin {
+		a.pluginRunDownload(j)
 		return
 	}
 	if j.cancel != nil {
@@ -469,7 +481,7 @@ func (a *app) runDownload(j *dyDownloadJob) {
 					a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl(said)})
 				}
 			}
-			if d := &a.dl; j.batch && d.batch != nil && !cancelled {
+			if d := a.dls(); j.batch && d.batch != nil && !cancelled {
 				d.fails = onOff(err == nil, 0, d.fails+1)
 				if d.fails >= batchMaxFails {
 					a.stopBatch(fmt.Sprintf("连续 %d 个下载失败，批量下载已暂停", d.fails))
@@ -493,8 +505,8 @@ func (a *app) downloadAll(from string) {
 }
 
 func (a *app) startDownloadBatch(from string, next dy.Pager[dy.Video]) {
-	d := &a.dl
-	d.open = true
+	d := a.dls()
+	a.dl.open = true
 	if d.batch != nil {
 		return
 	}
@@ -503,11 +515,78 @@ func (a *app) startDownloadBatch(from string, next dy.Pager[dy.Video]) {
 	a.pumpBatch()
 }
 
+func (d *dyDownloads) groupBatch(platform, group string) (done, n int, running bool) {
+	if group == "" {
+		return 0, 0, false
+	}
+	for _, j := range d.jobs {
+		if j.Platform != platform || j.Group != group || !j.batch {
+			continue
+		}
+		n++
+		if j.cancel != nil || j.queued {
+			running = true
+		} else {
+			done++
+		}
+	}
+	return done, n, running
+}
+
+func (a *app) finishDownloadGroup(job *dyDownloadJob, title, format string) {
+	saved, failed := 0, 0
+	for _, j := range a.dls().jobs {
+		if j.Platform != job.Platform || j.Group != job.Group || !j.batch {
+			continue
+		}
+		if j.cancel != nil || j.queued {
+			return
+		}
+		saved += onOff(j.Completed, 1, 0)
+		failed += onOff(j.Error != "", 1, 0)
+	}
+	a.toast = fmt.Sprintf(format, title, saved, failed)
+}
+
+func (a *app) cancelDownloadGroup(platform, group string) {
+	if group == "" {
+		return
+	}
+	for _, j := range a.dls().jobs {
+		if j.Platform != platform || j.Group != group || !j.batch {
+			continue
+		}
+		j.queued = false
+		if j.cancel != nil {
+			j.cancel()
+		}
+	}
+	a.persistDownloads()
+}
+
+func downloadAllPill(c *ui.Context, label string, done, n int, running bool) bool {
+	if running {
+		label = fmt.Sprintf("下载中 %d/%d · 取消", done, n)
+	}
+	b := ui.ButtonBase(c).Height(26).PaddingX(10).Gap(4).Radius(13).
+		AlignItems(ui.Center).FocusRing(false).Label(tl(label))
+	if running {
+		b.Background(pal.accent.Alpha(0.14)).Border(1, pal.accent.Alpha(0.45))
+	} else {
+		b.Background(onOff(b.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
+	}
+	b.Children(func() {
+		ui.Icon(c, iconDownload).Size(12, 12).TextColor(onOff(running, pal.accent, pal.muted))
+		ui.Text(c, tl(label)).FontSize(12).FontWeight(600).TextColor(onOff(running, pal.accent, pal.text)).SingleLine()
+	})
+	return b.Clicked()
+}
+
 // pumpBatch takes the batch's next step a gap on, unless a post of it is
 // saving or a step is already on its way: the next post waiting, else the
 // next page.
 func (a *app) pumpBatch() {
-	d := &a.dl
+	d := a.dls()
 	saving := slices.ContainsFunc(d.jobs, func(j *dyDownloadJob) bool { return j.batch && j.cancel != nil })
 	waiting := slices.ContainsFunc(d.jobs, func(j *dyDownloadJob) bool { return j.queued })
 	if d.stepping || saving || !waiting && (d.batch == nil || d.batch.fetching) {
@@ -525,7 +604,7 @@ func (a *app) pumpBatch() {
 }
 
 func (a *app) batchStep() {
-	d := &a.dl
+	d := a.dls()
 	if i := slices.IndexFunc(d.jobs, func(j *dyDownloadJob) bool { return j.queued }); i >= 0 {
 		a.runDownload(d.jobs[i])
 		return
@@ -576,7 +655,7 @@ func (a *app) batchStep() {
 // stopBatch ends the batch with note: its posts waiting leave the list,
 // the one saving goes on.
 func (a *app) stopBatch(note string) {
-	d := &a.dl
+	d := a.dls()
 	d.batch, d.note, d.fails = nil, note, 0
 	d.jobs = slices.DeleteFunc(d.jobs, func(j *dyDownloadJob) bool { return j.queued })
 	if note != "" {
@@ -605,12 +684,12 @@ var revealLabel = onOff(runtime.GOOS == "darwin", "在访达中显示", "在资�
 // downloadsDialog is 下载列表: the jobs, the latest first, each to cancel,
 // retry or show in its folder.
 func (a *app) downloadsDialog(c *ui.Context) {
-	d := &a.dl
-	if !d.open {
+	d := a.dls()
+	if !a.dl.open {
 		return
 	}
 	w, h := c.Size()
-	ui.DialogBase(c.Key("dy-downloads"), &d.open, func(back, panel ui.Element) {
+	ui.DialogBase(c.Key("dy-downloads"), &a.dl.open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.5))
 		panel.Width(min(660, w-32)).Height(min(540, h-32)).Radius(16).Padding(20).Gap(10).Background(pal.popover).Label(tl("下载列表"))
 		ui.Row(c.Key("dy-downloads-head")).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -630,7 +709,7 @@ func (a *app) downloadsDialog(c *ui.Context) {
 				a.persistDownloads()
 			}
 			if iconButton(c.Key("dy-downloads-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
-				d.open = false
+				a.dl.open = false
 			}
 		})
 		ui.Row(c.Key("dy-downloads-dir")).AlignItems(ui.Center).Gap(8).Children(func() {

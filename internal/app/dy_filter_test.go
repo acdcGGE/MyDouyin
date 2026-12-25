@@ -73,12 +73,13 @@ func TestDyFilterLegacySkipAdsStaysHardAdsOnly(t *testing.T) {
 	}
 }
 
-// Ads leave 精选 only when 同时作用于精选页 is on; the rules of 推荐流过滤与屏蔽
-// stay in 推荐, and an author's works, 喜欢 or history keep everything.
+// Ads leave 精选 only when 同时作用于精选页 is on, and 屏蔽关键词 always do
+// (#1479); the other rules of 推荐流过滤与屏蔽 stay in 推荐, and an author's
+// works, 喜欢 or history keep everything.
 func TestDyFilterScope(t *testing.T) {
 	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, skipAds: true})
-	a.dyf.rules = dyFilter{Commerce: true, Keywords: []string{"广告位"}}
+	a.dyf.rules = dyFilter{Commerce: true, Keywords: []string{"广告位"}, MinLikes: 1000}
 	tab := &page{title: "精选 · 游戏", grid: true}
 	a.tabPages = map[int]*page{7: tab}
 	overPicks := &page{title: "精选", from: a.picks}
@@ -86,6 +87,7 @@ func TestDyFilterScope(t *testing.T) {
 	liked := &page{title: "喜欢"}
 	cart := dyRuleVideo("cart", func(v *dy.Video) { v.Commerce = true })
 	word := dyRuleVideo("word", func(v *dy.Video) { v.Desc = "看这个广告位" })
+	few := dyRuleVideo("few", func(v *dy.Video) { v.Likes = 3 })
 
 	check := func(p *page, v dy.Video, want bool) {
 		t.Helper()
@@ -95,11 +97,13 @@ func TestDyFilterScope(t *testing.T) {
 	}
 	check(a.feed, cart, true)
 	check(a.feed, word, true)
+	check(a.feed, few, true)
 	check(a.picks, cart, false)
 	a.dyf.rules.AdsInPicks = true
 	for _, p := range []*page{a.picks, tab, overPicks} {
 		check(p, cart, true)
-		check(p, word, false)
+		check(p, word, true)
+		check(p, few, false)
 	}
 	for _, p := range []*page{author, liked} {
 		check(p, cart, false)
@@ -200,7 +204,7 @@ func TestDyBlockAuthorFromMoreMenu(t *testing.T) {
 	}
 }
 
-// When the rules leave out dyMaxSkipRun videos in a row, 推荐 stops
+// When the rules leave out dyDefaultSkipCap videos in a row, 推荐 stops
 // fetching on its own before maxEmptySkipBatches, and says why.
 func TestDyFilterRunawayStops(t *testing.T) {
 	t.Parallel()
@@ -218,7 +222,7 @@ func TestDyFilterRunawayStops(t *testing.T) {
 	a.dyf.rules.Keywords = []string{"#屏蔽词"}
 	a.more(feed)
 	waitPosted(t, a, func() bool { return feed.msg != "" && !feed.fetching })
-	want := int32((dyMaxSkipRun + batch - 1) / batch)
+	want := int32((dyDefaultSkipCap + batch - 1) / batch)
 	if got := fetches.Load(); got != want || got >= maxEmptySkipBatches {
 		t.Fatalf("fetched %d batches, want %d", got, want)
 	}

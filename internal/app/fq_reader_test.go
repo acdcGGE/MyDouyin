@@ -63,6 +63,7 @@ func makeFQParagraphs(n int, prefix string) []string {
 }
 
 func TestFQReaderProgressSaveCheckpointAndRestore(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000000001"
 	const ch1ID = "7200000000000000101"
 	paras := makeFQParagraphs(50, "正文")
@@ -134,6 +135,7 @@ func TestFQReaderProgressSaveCheckpointAndRestore(t *testing.T) {
 }
 
 func TestFQReaderLockedChaptersNoToastError(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000000002"
 	const svipID = "7200000000000000201"
 	const paidID = "7200000000000000202"
@@ -282,6 +284,7 @@ func TestFQReaderEnglishUIProseIntegrity(t *testing.T) {
 }
 
 func TestFQReaderSearchInChapterAndCachedBookJump(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000000004"
 	const ch1ID = "7200000000000000401"
 	const ch2ID = "7200000000000000402"
@@ -389,6 +392,7 @@ func TestFQReaderSearchInChapterAndCachedBookJump(t *testing.T) {
 }
 
 func TestFQReaderBookmarksRoundTrip(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000000005"
 	const ch1ID = "7200000000000000501"
 	const ch2ID = "7200000000000000502"
@@ -523,6 +527,7 @@ func newFQPageTurnReader(t *testing.T, mode string) (*app, *ui.Tester) {
 }
 
 func TestFQReaderFontAndPageAnimationSettings(t *testing.T) {
+	t.Parallel()
 	a, tt := newFQPageTurnReader(t, fqPageModeDouble)
 	a.settingsFile = filepath.Join(t.TempDir(), "settings.json")
 	click := func(label string) {
@@ -567,6 +572,7 @@ func TestFQReaderFontAndPageAnimationSettings(t *testing.T) {
 }
 
 func TestFQReaderPageAnimationFramesAndRapidTurns(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{fqPageModePaged, fqPageModeDouble} {
 		t.Run(mode, func(t *testing.T) {
 			a, tt := newFQPageTurnReader(t, mode)
@@ -607,6 +613,7 @@ func TestFQReaderPageAnimationFramesAndRapidTurns(t *testing.T) {
 }
 
 func TestFQReaderPagedModeNavigationAndResizeClamp(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000000006"
 	const ch1ID = "7200000000000000601"
 	const ch2ID = "7200000000000000602"
@@ -715,6 +722,7 @@ func TestFQReaderPagedModeNavigationAndResizeClamp(t *testing.T) {
 }
 
 func TestFQReaderPaperThemesAndTypographyClamping(t *testing.T) {
+	t.Parallel()
 	origLight := lightPal
 	origDark := darkPal
 
@@ -828,6 +836,7 @@ func TestFQReaderPaperThemesAndTypographyClamping(t *testing.T) {
 }
 
 func TestFQReaderEscapeLayeringAndTOCDrawerAutoLoad(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000000008"
 	const ch1ID = "7200000000000000801"
 	const ch2ID = "7200000000000000802"
@@ -925,6 +934,7 @@ func TestFQReaderEscapeLayeringAndTOCDrawerAutoLoad(t *testing.T) {
 }
 
 func TestFQReaderPrefetchSkipsLockedAndPrefetchesUnlocked(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000000009"
 	const ch1ID = "7200000000000000901"
 	const ch2ID = "7200000000000000902"
@@ -991,6 +1001,7 @@ func TestFQReaderPrefetchSkipsLockedAndPrefetchesUnlocked(t *testing.T) {
 }
 
 func TestFQReaderUnmappedFontBannerDisablesInChapterSearch(t *testing.T) {
+	t.Parallel()
 	a, tt := newFQTestApp(t, nil)
 	a.switchMode(modeFanqie)
 	a.fq.push(&fqPage{kind: fqPageReader, title: "阅读"})
@@ -1083,6 +1094,7 @@ func BenchmarkFQReaderChapterRender(b *testing.B) {
 }
 
 func TestFQSourceBadge(t *testing.T) {
+	t.Parallel()
 	rd := &fqReaderState{sourceID: fq.BuiltinSourceID}
 	cases := []struct {
 		name string
@@ -1106,6 +1118,7 @@ func TestFQSourceBadge(t *testing.T) {
 }
 
 func TestFQReaderRecoversFromStaleShelfItemIDAndFormatsDelistedBook(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000000888"
 	const staleItemID = "7200000000000088899"
 	const ch1ID = "7200000000000088801"
@@ -1225,6 +1238,7 @@ func TestFQReaderRecoversFromStaleShelfItemIDAndFormatsDelistedBook(t *testing.T
 }
 
 func TestFQReaderCurrentParagraphIndexBinarySearch(t *testing.T) {
+	t.Parallel()
 	paras := make([]string, 200)
 	paraY := make([]float32, 200)
 	for i := range paras {
@@ -1649,5 +1663,45 @@ func TestFQReaderPagedWheelTapTurnSwipeChromeHideAndEdgeButtons(t *testing.T) {
 	a.fq.reader.typoOpen = false
 	if len(missed) > 0 {
 		t.Fatalf("untranslated strings in English tap-turn UI: %v", missed)
+	}
+}
+
+// A drag from one paragraph of a chapter into the next selects across them,
+// and Copy takes the text of both.
+func TestFQReaderSelectionSpansParagraphs(t *testing.T) {
+	t.Parallel()
+	const bookID = "7200000000000000901"
+	const chID = "7200000000000000911"
+	paras := []string{"第一段写到这里为止。", "第二段从这里开始。", "第三段不在选区里。"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/reader/"+chID {
+			fmt.Fprint(w, fqReaderHTMLChapter(bookID, chID, "选区之书", "作者", "第一章 选区", "", "", paras, nil))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	a, tt := newFQTestApp(t, srv)
+	tt.SetSize(960, 640)
+	a.switchMode(modeFanqie)
+	a.fqOpenChapter(fq.BuiltinSourceID, bookID, chID, 1)
+	waitFQ(t, a, tt, func() bool { return a.fq.reader.chapter != nil }, "chapter load")
+	tt.Frame()
+	tt.Frame()
+
+	shown := func(sub string) string {
+		for _, s := range tt.Texts() {
+			if strings.Contains(s, sub) {
+				return s
+			}
+		}
+		t.Fatalf("no text with %q: %q", sub, tt.Texts())
+		return ""
+	}
+	dragSelect(t, tt, shown("第一段"), shown("第二段"))
+	got := tt.Clipboard()
+	if !strings.Contains(got, "第一段写到这里为止。") || !strings.Contains(got, "第二段从这里开始") || strings.Contains(got, "第三段") {
+		t.Fatalf("drag across paragraphs copied %q, want the first two paragraphs", got)
 	}
 }

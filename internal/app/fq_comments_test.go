@@ -22,6 +22,7 @@ import (
 )
 
 func TestFQReaderCommentsDrawerBubblesRepliesLikesAndDetailReviews(t *testing.T) {
+	t.Parallel()
 	const (
 		bookID      = "7143038691944959011"
 		ch1ID       = "7173216089122439711"
@@ -465,6 +466,7 @@ func TestFQReaderCommentsDrawerBubblesRepliesLikesAndDetailReviews(t *testing.T)
 }
 
 func TestFQCustomBookSourceGracefullyDisablesAppComments(t *testing.T) {
+	t.Parallel()
 	a, tt := newFQTestApp(t, nil)
 	tt.SetSize(960, 640)
 	a.switchMode(modeFanqie)
@@ -492,6 +494,7 @@ func TestFQCustomBookSourceGracefullyDisablesAppComments(t *testing.T) {
 }
 
 func TestFQReaderCommentSummaryDoesNotMutateParagraphTextOrLayout(t *testing.T) {
+	t.Parallel()
 	a, tt := newFQTestApp(t, nil)
 	tt.SetSize(1080, 640)
 	a.switchMode(modeFanqie)
@@ -563,13 +566,13 @@ func TestFQReaderCommentSummaryDoesNotMutateParagraphTextOrLayout(t *testing.T) 
 		t.Fatalf("paragraph bounds shifted after summary loaded: p0 %+v->%+v, p1 %+v->%+v", p0Before, p0After, p1Before, p1After)
 	}
 
-	// Visible paragraph bubble sits in the right gutter without overlapping text and is clickable.
+	// Visible paragraph bubble follows its last glyph without overlapping text (#1014) and is clickable.
 	b0, ok := tt.Find("段评 100")
 	if !ok {
 		t.Fatalf("missing visible paragraph 0 comment bubble: %q", tt.Texts())
 	}
-	if b0.X < p0After.X+p0After.W-0.5 {
-		t.Fatalf("paragraph 0 bubble overlaps text: bubble=%+v para=%+v", b0, p0After)
+	if right, _, _ := fqLastGlyph(t, a, p0Shown, p0After); b0.X < right {
+		t.Fatalf("paragraph 0 bubble overlaps text: bubble=%+v last glyph ends at %.1f", b0, right)
 	}
 	if b0.X+b0.W > 1080.5 {
 		t.Fatalf("paragraph 0 bubble overflows viewport: %+v", b0)

@@ -1,13 +1,16 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"douyin/internal/dy"
+	"douyin/internal/plugin"
 )
 
 // feedOf is a 推荐 page serving batches in turn, then nothing new.
@@ -44,6 +47,7 @@ func TestRecommendLeavesOutWhatItShowed(t *testing.T) {
 		feed, _ := feedOf(batches...)
 		a := withRoots(&app{pages: []*page{feed}, settingsFile: file, posted: make(chan func(), 64)})
 		a.accounts.Current = session
+		t.Cleanup(a.flushDiskWriters)
 		return a, feed
 	}
 
@@ -65,6 +69,7 @@ func TestRecommendLeavesOutWhatItShowed(t *testing.T) {
 		t.Fatalf("after refresh: %v", got)
 	}
 
+	a.flushDiskWriters()                          // as quitting does
 	b, feed := run("acc-a", []string{"v3", "v5"}) // the next run
 	b.more(feed)
 	settled(b, feed)
@@ -116,6 +121,7 @@ func TestRecommendForgetsTheOldestShown(t *testing.T) {
 	a := withRoots(&app{pages: []*page{feed}, settingsFile: file, posted: make(chan func(), 64)})
 	a.more(feed)
 	waitPosted(t, a, func() bool { return len(feed.list) == len(first) })
+	a.flushDiskWriters() // as quitting does
 
 	feed, _ = feedOf([]string{"v0", "v1"})
 	b := withRoots(&app{pages: []*page{feed}, settingsFile: file, posted: make(chan func(), 64)})
@@ -124,4 +130,66 @@ func TestRecommendForgetsTheOldestShown(t *testing.T) {
 	if got := ids(feed); !slices.Equal(got, []string{"v0"}) {
 		t.Fatalf("after %d more: %v", feedSeenKeep, got)
 	}
+}
+
+// A feed plugin's 推荐 (MyZhihu) leaves out what it showed before too, after
+// a refresh and a restart, turning over pages with nothing new; when all it
+// is served was shown, it shows that rather than nothing.
+func TestPluginFeedRecommendLeavesOutWhatItShowed(t *testing.T) {
+	t.Parallel()
+	env := installZhihuFooterTestPlugin(t, "zhihu_seen")
+	env.a.switchMode(pluginMode("zhihu_seen"))
+	p := env.a.activePlugin()
+	env.wait(t, "signed in and loaded", func() bool {
+		return p.authInfo.SignedIn && p.feedList("recommend").loaded
+	})
+	real := p.inst
+	t.Cleanup(func() { p.inst = real })
+	load := func(more bool, pages ...string) string {
+		t.Helper()
+		p.inst = pagedCatalog{Instance: real, pages: pages}
+		env.a.pluginFeedLoad(p, "recommend", more)
+		l := p.feedList("recommend")
+		env.wait(t, "page", func() bool { return !l.loading })
+		var got []string
+		for _, c := range l.items {
+			got = append(got, c.ID)
+		}
+		return strings.Join(got, " ")
+	}
+
+	if got := load(false, "a b", "c"); got != "a b" {
+		t.Fatalf("first load: %q", got)
+	}
+	if got := load(true, "a b", "b c"); got != "a b c" {
+		t.Fatalf("next page: %q", got)
+	}
+	if got := load(false, "a d"); got != "d" {
+		t.Fatalf("after refresh: %q", got)
+	}
+	if got := load(false, "a b", "c d", "e"); got != "e" {
+		t.Fatalf("past two pages already shown: %q", got)
+	}
+	env.a.flushDiskWriters()
+	p.feed.shown = nil // as a restart does
+	if got := load(false, "e f"); got != "f" {
+		t.Fatalf("after restart: %q", got)
+	}
+	if got := load(false, "a b"); got != "a b" {
+		t.Fatalf("nothing new: %q", got)
+	}
+}
+
+// pagedCatalog serves pages, each its cards' IDs, as every catalog.
+type pagedCatalog struct {
+	plugin.Instance
+	pages []string
+}
+
+func (c pagedCatalog) BrowseCatalog(_ context.Context, q plugin.BrowseQuery) (plugin.BrowsePage, error) {
+	res := plugin.BrowsePage{Page: q.Page, HasMore: q.Page < len(c.pages)}
+	for _, id := range strings.Fields(c.pages[q.Page-1]) {
+		res.Cards = append(res.Cards, plugin.CatalogCard{ID: id, Title: id})
+	}
+	return res, nil
 }
