@@ -58,6 +58,6 @@ tool github.com/egoist/mygo/cmd/mygo
 // them.
 replace github.com/beilunyang/openhongguo => github.com/margbug01/openhongguo v0.4.2-0.20261203031615-37a904767800
 
-replace github.com/egoist/mygo => github.com/margbug01/mygo v0.11.2-0.20261223102513-491fcf09493b
+replace github.com/egoist/mygo => github.com/acdcGGE/mygo v0.11.2-0.20261225011852-a8ecc3d5203a
 
 replace github.com/margbug01/opendy => ./opendy
