@@ -350,8 +350,15 @@ export async function resolvePlayable(episodeToken: string, preferredProviderID:
   if (preferredProviderID) {
     for (const l of lines) if (l.provider_id === preferredProviderID) chosen = l;
   }
+  // Prefer 1080p like the built-in client did, avoiding 4K unless it is all
+  // the page offers; lines are already ordered sharpest first.
   if (!chosen) {
-    for (const l of lines) if (/1080p/.test(l.label)) { chosen = l; break; }
+    for (const want of ["1080p+", "1080p", "720p", "480p"]) {
+      for (const l of lines) {
+        if (l.label.toLowerCase() === want) { chosen = l; break; }
+      }
+      if (chosen) break;
+    }
   }
   if (!chosen && lines.length) chosen = lines[0];
   const url = chosen ? chosen.url : p.url;
