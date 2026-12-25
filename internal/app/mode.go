@@ -126,7 +126,24 @@ var legacyModeNames = map[string]string{
 	"myweread": "weread", // MyWXRead's desktop face, now only the weread plugin
 }
 
+// acfunPluginID is the TS plugin that can replace the built-in modeAcfun.
+// The two share the persisted mode string "acfun" and are mutually exclusive:
+// installing the plugin swaps the built-in mode out, uninstalling restores it.
+const acfunPluginID = "acfun"
+
+func hasAcFunPlugin(reg *plugin.Registry) bool {
+	if reg == nil {
+		return false
+	}
+	_, ok := reg.Manifest(acfunPluginID)
+	return ok
+}
+
 func parseModeWith(s string, reg *plugin.Registry) appMode {
+	key := strings.ToLower(strings.TrimSpace(s))
+	if hasAcFunPlugin(reg) && (key == "acfun" || key == "myacfun" || key == "a站" || key == "ac") {
+		return pluginMode(acfunPluginID)
+	}
 	if m, ok := parseBuiltinAppMode(s); ok {
 		return m
 	}
@@ -1141,6 +1158,10 @@ type modeGroup struct {
 
 func modeGroupOf(m appMode) modeGroupID {
 	if m.isPlugin() {
+		// The AcFun plugin takes the built-in modeAcfun's place in 视频社区.
+		if m.String() == acfunPluginID {
+			return modeGroupVideo
+		}
 		return modeGroupPlugin
 	}
 	for _, def := range modeGroupDefs {
@@ -1167,8 +1188,16 @@ func (l modeLayout) manifests() []plugin.Manifest {
 
 func (l modeLayout) availableModes() []appMode {
 	pms := l.manifests()
+	pluginAcFun := slices.ContainsFunc(pms, func(pm plugin.Manifest) bool {
+		return strings.TrimSpace(pm.ID) == acfunPluginID
+	})
 	out := make([]appMode, 0, len(builtinModes)+len(pms))
-	out = append(out, builtinModes...)
+	for _, m := range builtinModes {
+		if pluginAcFun && m == modeAcfun {
+			continue
+		}
+		out = append(out, m)
+	}
 	for _, pm := range pms {
 		id := strings.TrimSpace(pm.ID)
 		if id == "" {
@@ -1184,11 +1213,25 @@ func (l modeLayout) availableModes() []appMode {
 
 func (l modeLayout) groupModes(gid modeGroupID) []appMode {
 	out := slices.Clone(modeGroupDefs[gid].modes)
+	pms := l.manifests()
+	pluginAcFun := slices.ContainsFunc(pms, func(pm plugin.Manifest) bool {
+		return strings.TrimSpace(pm.ID) == acfunPluginID
+	})
+	if gid == modeGroupVideo && pluginAcFun {
+		for i, m := range out {
+			if m == modeAcfun {
+				out[i] = pluginMode(acfunPluginID)
+				return out
+			}
+		}
+		out = append(out, pluginMode(acfunPluginID))
+		return out
+	}
 	if gid != modeGroupPlugin {
 		return out
 	}
-	for _, pm := range l.manifests() {
-		if id := strings.TrimSpace(pm.ID); id != "" {
+	for _, pm := range pms {
+		if id := strings.TrimSpace(pm.ID); id != "" && !(pluginAcFun && id == acfunPluginID) {
 			m := pluginMode(id)
 			if !slices.Contains(out, m) {
 				out = append(out, m)

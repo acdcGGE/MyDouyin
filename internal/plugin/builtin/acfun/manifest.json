@@ -1,0 +1,71 @@
+{
+  "id": "acfun",
+  "version": "0.1.0",
+  "name": "MyAcFun",
+  "label": "AcFun",
+  "aliases": ["acfun", "myacfun", "a站", "ac", "acfun.cn"],
+  "group": "video_community",
+  "accentColor": "#FD4C5D",
+  "entry": "plugin.ts",
+  "icon": "icon.svg",
+  "iconPng": "icon.png",
+  "searchHint": "搜索视频、UP 主，或粘贴 acfun.cn/v/ac... 链接直开…",
+  "network": {
+    "baseUrl": "https://www.acfun.cn",
+    "loginUrl": "https://www.acfun.cn/login/",
+    "proxyPolicy": "system",
+    "allowedHosts": [
+      "www.acfun.cn",
+      "*.acfun.cn",
+      "scan.acfun.cn",
+      "id.app.acfun.cn",
+      "api.kuaishouzt.com",
+      "kuaishouzt.com",
+      "message.acfun.cn"
+    ],
+    "imageReferer": "https://www.acfun.cn/"
+  },
+  "auth": {
+    "loginUrl": "https://www.acfun.cn/login/",
+    "warmupUrl": "https://www.acfun.cn/",
+    "clearCookies": ["acPasstoken", "acfun.midground.api_st", "acfun.api.visitor_st"]
+  },
+  "capabilities": [
+    "home",
+    "catalog",
+    "detail",
+    "search",
+    "suggest",
+    "danmaku",
+    "comments",
+    "interact",
+    "cookie_auth",
+    "web_login"
+  ],
+  "channels": [
+    { "id": "home", "title": "推荐", "kind": "shelves" },
+    {
+      "id": "rank",
+      "title": "排行榜",
+      "kind": "grid",
+      "filters": [
+        {
+          "key": "period",
+          "label": "周期",
+          "options": [
+            { "value": "day", "label": "日榜" },
+            { "value": "3d", "label": "三日榜" },
+            { "value": "week", "label": "周榜" }
+          ]
+        }
+      ]
+    },
+    { "id": "channel", "title": "分区", "kind": "grid" }
+  ],
+  "open": {
+    "urlHosts": ["acfun.cn"],
+    "idPattern": "/v/ac(\\d+)",
+    "idQueryParams": ["ac", "videoId"],
+    "searchQueryParams": ["keyword", "q", "query"]
+  }
+}

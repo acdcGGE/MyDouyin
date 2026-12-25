@@ -193,6 +193,18 @@ func SeedMarketItems() []MarketItem {
 			}
 		}
 	}
+	var acfunPNG []byte
+	var acfunCaps []string
+	acfunVer := "0.1.0"
+	if sub, err := fs.Sub(builtinFS, "builtin/acfun"); err == nil {
+		if m, merr := readManifestFromFS(sub, true, ""); merr == nil {
+			acfunPNG = m.PNGBytes
+			acfunCaps = slices.Clone(m.Capabilities)
+			if strings.TrimSpace(m.Version) != "" {
+				acfunVer = strings.TrimSpace(m.Version)
+			}
+		}
+	}
 	return []MarketItem{
 		{
 			ID:            "dongpian",
@@ -391,6 +403,23 @@ func SeedMarketItems() []MarketItem {
 			DownloadURL:   "https://raw.githubusercontent.com/margbug01/mydouyin-plugins/main/dist/jellyfin-" + jfVer + ".mdp",
 			Official:      true,
 			IconPNG:       jfPNG,
+		},
+		{
+			ID:            "acfun",
+			Name:          "MyAcFun",
+			Label:         "AcFun",
+			LabelEn:       "AcFun",
+			Version:       acfunVer,
+			Author:        "MyDouyin Official",
+			Description:   "AcFun（A站）视频社区插件：全站日榜/三日榜/周榜、分区投稿、关键词与 UP 主搜索、多码率播放、弹幕与评论互动，支持网页/Cookie 登录。安装后自动替代内置 AcFun 模式并与 B站、YouTube 并列在视频社区",
+			DescriptionEn: "AcFun video community plugin: daily/3-day/weekly rankings, channel feeds, keyword and creator search, multi-bitrate playback, danmaku and comments, and Web/Cookie sign-in. Replaces the built-in AcFun mode and sits alongside Bilibili and YouTube",
+			Group:         GroupVideoCommunity,
+			AccentColor:   "#FD4C5D",
+			Capabilities:  acfunCaps,
+			Tags:          []string{"官方精选", "AcFun", "A站", "榜单", "弹幕", "视频社区"},
+			TagsEn:        []string{"Official", "AcFun", "Rankings", "Danmaku", "Video Community"},
+			Official:      true,
+			IconPNG:       acfunPNG,
 		},
 	}
 }
