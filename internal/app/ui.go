@@ -469,8 +469,6 @@ func (a *app) view(c *ui.Context) {
 		a.mainVideo.off = !a.rrPlaying() || a.settingsOpen || a.upd.dialogOpen || a.rrModalOpen() || a.picViewer.open
 	case modeTVBox:
 		a.mainVideo.off = !(a.tvPlaying() || a.tvLivePlaying()) || a.settingsOpen || a.upd.dialogOpen || a.tvModalOpen() || a.picViewer.open
-	case modeAcfun:
-		a.mainVideo.off = !a.acfunPlaying(a.ac) || a.settingsOpen || a.upd.dialogOpen || a.acfunModalOpen() || a.picViewer.open
 	case modeFanqie:
 		a.mainVideo.off = true
 	case modeLive:
@@ -528,18 +526,17 @@ func (a *app) view(c *ui.Context) {
 	rrInputFocused := a.mode == modeRenren && a.rr != nil &&
 		(c.Focused(a.rr.searchBox) || c.Focused(a.rr.mobileBox) || c.Focused(a.rr.smsCodeBox))
 	tvInputFocused := a.mode == modeTVBox && a.tv != nil && a.tv.inputFocused(c)
-	acfunInputFocused := a.mode == modeAcfun && a.ac != nil && c.Focused(a.ac.searchBox)
 	fqInputFocused := (a.mode == modeFanqie || a.fqHosted() || (a.fqBeside() && !a.split.detached)) && a.fq != nil && a.fq.inputFocused(c)
 	mlInputFocused := a.mode == modeLive && a.ml != nil && a.ml.inputFocused(c)
 	xmInputFocused := a.mode == modeXimalaya && a.xm != nil && a.xm.inputFocused(c)
 	pluginInputFocused := a.mode.isPlugin() && a.activePlugin() != nil && a.activePlugin().inputFocused(c)
 	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
-	modalOpen := a.quitConfirmOpen || a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.webview2ModalOpen() || a.group.open || a.cmShare != nil && a.isShortVideo() || a.relations.open || a.picViewer.open || a.dyPreview.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.fqModalOpen() || a.liveModalOpen() || a.xmModalOpen() || a.acfunModalOpen() || a.pluginModalOpen() || a.hubUI.open || a.bookmarkPick.open || a.dl.open || a.lv.modalOpen() && a.isShortVideo() || a.browser.switcherOpen || a.browser.quick.open
+	modalOpen := a.quitConfirmOpen || a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.webview2ModalOpen() || a.group.open || a.cmShare != nil && a.isShortVideo() || a.relations.open || a.picViewer.open || a.dyPreview.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.fqModalOpen() || a.liveModalOpen() || a.xmModalOpen() || a.pluginModalOpen() || a.hubUI.open || a.bookmarkPick.open || a.dl.open || a.lv.modalOpen() && a.isShortVideo() || a.browser.switcherOpen || a.browser.quick.open
 	a.hoverBlocked = modalOpen || a.split.on || a.hgPlaying() || a.rrPlaying() || a.tvPlaying() || a.tvLivePlaying() || a.pluginPlaying()
 	if a.hoverBlocked {
 		a.stopHoverPreview()
 	}
-	pageSearch := c.Focused(a.searchBox) || hgSearchFocused || biliSearchFocused || ytSearchFocused || acfunInputFocused ||
+	pageSearch := c.Focused(a.searchBox) || hgSearchFocused || biliSearchFocused || ytSearchFocused ||
 		rrInputFocused && c.Focused(a.rr.searchBox) || tvInputFocused && c.Focused(a.tv.searchBox) ||
 		a.mode == modeFanqie && fqInputFocused && c.Focused(a.fq.searchBox) || mlInputFocused && c.Focused(a.ml.searchBox) ||
 		xmInputFocused && c.Focused(a.xm.searchBox) || pluginInputFocused && c.Focused(a.activePlugin().searchBox)
@@ -553,7 +550,6 @@ func (a *app) view(c *ui.Context) {
 		} else {
 			a.modeGroupKeys(c)
 		}
-		c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyA, func() { a.switchMode(modeAcfun) })
 	}
 	if !modalOpen && !textFocused {
 		a.quickModeKeys(c) // #1178
@@ -608,10 +604,6 @@ func (a *app) view(c *ui.Context) {
 	if a.tvPlaying() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.tvStepEpisode(1) })
 		onArrow(c, ui.KeyUp, true, func() { a.tvStepEpisode(-1) })
-	}
-	if a.acfunPlaying(a.ac) && !modalOpen && !textFocused {
-		onArrow(c, ui.KeyLeft, true, func() { a.acfunSkip(a.ac, -5*time.Second) })
-		onArrow(c, ui.KeyRight, true, func() { a.acfunSkip(a.ac, 5*time.Second) })
 	}
 	if a.pluginPlaying() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.pluginStepEpisode(1) })
@@ -735,10 +727,6 @@ func (a *app) view(c *ui.Context) {
 		}
 		if a.mode == modeTVBox {
 			a.tvView(c)
-			return
-		}
-		if a.mode == modeAcfun {
-			a.acfunView(c, a.ac)
 			return
 		}
 		if a.mode == modeFanqie {
@@ -1011,11 +999,6 @@ func (a *app) view(c *ui.Context) {
 	if a.mode == modeRenren {
 		a.rrLoginDialog(c)
 		a.rrAccountDialog(c)
-	}
-	if a.mode == modeAcfun {
-		a.acfunLoginDialog(c)
-		a.acfunWebPageDialog(c)
-		a.acfunAccountDialog(c)
 	}
 	if a.mode == modeTVBox {
 		a.tvSubDialog(c)

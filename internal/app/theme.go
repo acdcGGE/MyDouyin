@@ -135,7 +135,6 @@ var (
 	liveAccent          = ui.Hex("#10b981")
 	ximalayaAccent      = ui.Hex("#f86442")
 	defaultPluginAccent = ui.Hex("#6366f1")
-	acfunAccent         = ui.Hex("#fd4c5c")
 )
 
 func parsePluginAccent(raw string) ui.Color {
@@ -181,8 +180,6 @@ func paletteFor(dark bool, mode appMode) palette {
 		p.accent = renrenAccent
 	case modeTVBox:
 		p.accent = tvboxAccent
-	case modeAcfun:
-		p.accent = acfunAccent
 	case modeFanqie:
 		p.accent = fanqieAccent
 	case modeLive:

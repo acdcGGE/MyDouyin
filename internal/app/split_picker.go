@@ -296,16 +296,6 @@ func (a *app) splitFeed(m appMode) (items []hub.Item, loading bool, errText stri
 		return items, t.homeLoading, t.homeErr
 	case modeLive:
 		return a.liveSplitFeed()
-	case modeAcfun:
-		d := a.ensureAcfun()
-		if d == nil {
-			return nil, false, ""
-		}
-		a.acfunEnsureLoaded(d)
-		for _, v := range d.feed.items {
-			items = append(items, hub.Item{Source: hub.Acfun, ID: v.ID, Title: v.Title, Author: v.Author, Cover: v.Cover})
-		}
-		return items, d.feed.loading, d.feed.err
 	default:
 		if !m.isPlugin() {
 			break

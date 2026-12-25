@@ -405,8 +405,6 @@ func feedbackModeLabel(m appMode) string {
 		return "哔哩哔哩（MyBili）"
 	case modeYouTube:
 		return "YouTube（MyYouTube）"
-	case modeAcfun:
-		return "AcFun（MyAcFun）"
 	case modeRenren:
 		return "人人视频（MyRenren）"
 	case modeTVBox:

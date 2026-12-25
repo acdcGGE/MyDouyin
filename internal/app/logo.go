@@ -121,20 +121,6 @@ var tvboxLogo = func() *ui.Bitmap {
 	return b
 }()
 
-// acfun_logo.png is the MyAcFun rounded-square badge at 128 pixels.
-//
-//go:embed acfun_logo.png
-var acfunLogoPNG []byte
-
-// acfunLogo is the MyAcFun mode icon.
-var acfunLogo = func() *ui.Bitmap {
-	b, err := ui.DecodeBitmap(acfunLogoPNG)
-	if err != nil {
-		panic(err)
-	}
-	return b
-}()
-
 // fanqie_logo.png is the MyFanqie rounded-square badge at 128 pixels, drawn
 // from resources/fanqie-icon.svg.
 //

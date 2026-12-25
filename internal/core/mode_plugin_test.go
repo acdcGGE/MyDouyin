@@ -858,14 +858,14 @@ export async function resolvePlayable(token: string, _preferredProviderId: strin
 		t.Fatalf("POST /api/v1/plugins: st=%d resp=%+v", st, installResp)
 	}
 
-	// 2. GET /api/v1/modes immediately lists 12 modes including novavod.
+	// 2. GET /api/v1/modes immediately lists 14 modes including novavod.
 	var ms struct {
 		Modes []ModeInfo `json:"modes"`
 	}
-	if st := call(t, c, "GET", "/api/v1/modes", nil, &ms); st != http.StatusOK || len(ms.Modes) != 13 {
-		t.Fatalf("GET /api/v1/modes len=%d (want 13): %+v", len(ms.Modes), ms.Modes)
+	if st := call(t, c, "GET", "/api/v1/modes", nil, &ms); st != http.StatusOK || len(ms.Modes) != 14 {
+		t.Fatalf("GET /api/v1/modes len=%d (want 14): %+v", len(ms.Modes), ms.Modes)
 	}
-	novaInfo := ms.Modes[12]
+	novaInfo := ms.Modes[13]
 	if novaInfo.ID != "novavod" || novaInfo.Label != "新影视" || !novaInfo.IsPlugin || novaInfo.Group != "vod_drama" || novaInfo.IconURL != "/api/v1/modes/novavod/icon" {
 		t.Fatalf("unexpected novavod ModeInfo: %+v", novaInfo)
 	}
@@ -929,8 +929,8 @@ export async function resolvePlayable(token: string, _preferredProviderId: strin
 	if st := call(t, c, "DELETE", "/api/v1/plugins/novavod", nil, nil); st != http.StatusOK {
 		t.Fatalf("DELETE /api/v1/plugins/novavod status = %d", st)
 	}
-	if st := call(t, c, "GET", "/api/v1/modes", nil, &ms); st != http.StatusOK || len(ms.Modes) != 12 {
-		t.Fatalf("modes after uninstall len=%d, want 12", len(ms.Modes))
+	if st := call(t, c, "GET", "/api/v1/modes", nil, &ms); st != http.StatusOK || len(ms.Modes) != 13 {
+		t.Fatalf("modes after uninstall len=%d, want 13", len(ms.Modes))
 	}
 	if slices.Contains(hub.Sources(), hub.Source("novavod")) {
 		t.Fatalf("hub still contains novavod after uninstall: %v", hub.Sources())

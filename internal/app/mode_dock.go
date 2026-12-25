@@ -15,7 +15,7 @@ type modeDockItem struct {
 }
 
 // modeDock mirrors MyDouyin / MyHongguo / MyBili's floating glass left dock
-// for the short-drama and AcFun modes: history at the top, then the mode's own
+// for the short-drama modes: history at the top, then the mode's own
 // roots, labels appearing as the pointer comes over it.
 func (a *app) modeDock(c *ui.Context, prefix string, winH float32, items []modeDockItem, pick func(string)) {
 	const dockItemH = float32(42)

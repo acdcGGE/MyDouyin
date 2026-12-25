@@ -146,6 +146,7 @@ func lookupBuiltinFactory(id string) (Factory, bool) {
 // launch. Other directories under builtin/ (such as radio) serve as official
 // Plugin Market seed bundles installed on demand via SeedMarketItems/BuiltinBundle.
 var preinstalledBuiltins = map[string]bool{
+	"acfun":    true,
 	"dongpian": true,
 	"weread":   true,
 }

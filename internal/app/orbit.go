@@ -1094,8 +1094,6 @@ func (a *app) topRight(c *ui.Context) {
 					a.biliOpenLogin()
 				}
 			}
-		} else if a.mode == modeAcfun && a.ac != nil {
-			a.acfunAccountCapsule(c, nameW)
 		} else if a.mode == modeYouTube && a.yt != nil {
 			y := a.yt
 			if y.signedIn {

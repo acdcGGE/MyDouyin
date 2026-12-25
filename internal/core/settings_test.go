@@ -269,9 +269,10 @@ func TestSettingsPatchHiddenModesValidationAndDefaultFallback(t *testing.T) {
 		t.Fatalf("unknown default mode: status=%d err=%+v", st, env.Error)
 	}
 
-	// Rejects hiding all 10 modes.
-	allIDs := make([]string, len(AllModes))
-	for i, m := range AllModes {
+	// Rejects hiding every mode, built-in and preinstalled plugin alike.
+	every := append(append([]Mode{}, AllModes...), "acfun")
+	allIDs := make([]string, len(every))
+	for i, m := range every {
 		allIDs[i] = string(m)
 	}
 	if st := call(t, c, "PUT", "/api/v1/settings", map[string]any{

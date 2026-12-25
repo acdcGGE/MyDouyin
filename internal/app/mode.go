@@ -42,7 +42,6 @@ const (
 	modeFanqie
 	modeLive
 	modeXimalaya
-	modeAcfun
 	modePlugin
 )
 
@@ -57,7 +56,6 @@ var builtinModes = []appMode{
 	modeFanqie,
 	modeLive,
 	modeXimalaya,
-	modeAcfun,
 }
 
 func (m appMode) String() string {
@@ -86,8 +84,6 @@ func (m appMode) String() string {
 		return "live"
 	case modeXimalaya:
 		return "ximalaya"
-	case modeAcfun:
-		return "acfun"
 	}
 	return "douyin"
 }
@@ -114,8 +110,6 @@ func parseBuiltinAppMode(s string) (appMode, bool) {
 		return modeLive, true
 	case "ximalaya", "xmly", "xm", "myximalaya":
 		return modeXimalaya, true
-	case "acfun", "a站", "ac":
-		return modeAcfun, true
 	}
 	return modeDouyin, false
 }
@@ -126,24 +120,7 @@ var legacyModeNames = map[string]string{
 	"myweread": "weread", // MyWXRead's desktop face, now only the weread plugin
 }
 
-// acfunPluginID is the TS plugin that can replace the built-in modeAcfun.
-// The two share the persisted mode string "acfun" and are mutually exclusive:
-// installing the plugin swaps the built-in mode out, uninstalling restores it.
-const acfunPluginID = "acfun"
-
-func hasAcFunPlugin(reg *plugin.Registry) bool {
-	if reg == nil {
-		return false
-	}
-	_, ok := reg.Manifest(acfunPluginID)
-	return ok
-}
-
 func parseModeWith(s string, reg *plugin.Registry) appMode {
-	key := strings.ToLower(strings.TrimSpace(s))
-	if hasAcFunPlugin(reg) && (key == "acfun" || key == "myacfun" || key == "a站" || key == "ac") {
-		return pluginMode(acfunPluginID)
-	}
 	if m, ok := parseBuiltinAppMode(s); ok {
 		return m
 	}
@@ -222,8 +199,6 @@ func modeTitle(m appMode) string {
 		return "MyLive"
 	case modeXimalaya:
 		return "MyXimalaya"
-	case modeAcfun:
-		return "MyAcFun"
 	}
 	return "MyDouyin"
 }
@@ -261,8 +236,6 @@ func modeLogo(m appMode) *ui.Bitmap {
 		return liveLogo
 	case modeXimalaya:
 		return ximalayaLogo
-	case modeAcfun:
-		return acfunLogo
 	}
 	return logo
 }
@@ -1141,7 +1114,7 @@ type modeGroupDef struct {
 var modeGroupDefs = [modeGroupCount]modeGroupDef{
 	modeGroupShort:   {modeGroupShort, "短视频", "短视频", []appMode{modeDouyin, modeTikTok}},
 	modeGroupHongguo: {modeGroupHongguo, "红果短剧", "红果", []appMode{modeHongguo}},
-	modeGroupVideo:   {modeGroupVideo, "视频社区", "长视频", []appMode{modeBili, modeYouTube, modeAcfun}},
+	modeGroupVideo:   {modeGroupVideo, "视频社区", "长视频", []appMode{modeBili, modeYouTube}},
 	modeGroupVOD:     {modeGroupVOD, "影视剧集", "影视", []appMode{modeRenren, modeTVBox}},
 	modeGroupLive:    {modeGroupLive, "聚合直播", "聚合直播", []appMode{modeLive}},
 	modeGroupRead:    {modeGroupRead, "阅读听书", "读听", []appMode{modeFanqie, modeXimalaya}},
@@ -1158,10 +1131,6 @@ type modeGroup struct {
 
 func modeGroupOf(m appMode) modeGroupID {
 	if m.isPlugin() {
-		// The AcFun plugin takes the built-in modeAcfun's place in 视频社区.
-		if m.String() == acfunPluginID {
-			return modeGroupVideo
-		}
 		return modeGroupPlugin
 	}
 	for _, def := range modeGroupDefs {
@@ -1188,16 +1157,8 @@ func (l modeLayout) manifests() []plugin.Manifest {
 
 func (l modeLayout) availableModes() []appMode {
 	pms := l.manifests()
-	pluginAcFun := slices.ContainsFunc(pms, func(pm plugin.Manifest) bool {
-		return strings.TrimSpace(pm.ID) == acfunPluginID
-	})
 	out := make([]appMode, 0, len(builtinModes)+len(pms))
-	for _, m := range builtinModes {
-		if pluginAcFun && m == modeAcfun {
-			continue
-		}
-		out = append(out, m)
-	}
+	out = append(out, builtinModes...)
 	for _, pm := range pms {
 		id := strings.TrimSpace(pm.ID)
 		if id == "" {
@@ -1214,24 +1175,11 @@ func (l modeLayout) availableModes() []appMode {
 func (l modeLayout) groupModes(gid modeGroupID) []appMode {
 	out := slices.Clone(modeGroupDefs[gid].modes)
 	pms := l.manifests()
-	pluginAcFun := slices.ContainsFunc(pms, func(pm plugin.Manifest) bool {
-		return strings.TrimSpace(pm.ID) == acfunPluginID
-	})
-	if gid == modeGroupVideo && pluginAcFun {
-		for i, m := range out {
-			if m == modeAcfun {
-				out[i] = pluginMode(acfunPluginID)
-				return out
-			}
-		}
-		out = append(out, pluginMode(acfunPluginID))
-		return out
-	}
 	if gid != modeGroupPlugin {
 		return out
 	}
 	for _, pm := range pms {
-		if id := strings.TrimSpace(pm.ID); id != "" && !(pluginAcFun && id == acfunPluginID) {
+		if id := strings.TrimSpace(pm.ID); id != "" {
 			m := pluginMode(id)
 			if !slices.Contains(out, m) {
 				out = append(out, m)
@@ -1877,7 +1825,6 @@ var builtinModeAbout = [int(modePlugin)]modeAboutInfo{
 	modeFanqie:   {"番茄", "番茄小说 · 书架 · 阅读"},
 	modeLive:     {"聚合直播", "聚合直播 · 虎牙 · 斗鱼 · B站 · 抖音 · Twitch"},
 	modeXimalaya: {"喜马拉雅", "喜马拉雅 · 有声书 · 播客 · 榜单"},
-	modeAcfun:    {"AcFun", "AcFun · 榜单 · 搜索 · 播放"},
 }
 
 func modeAboutOf(m appMode) modeAboutInfo {

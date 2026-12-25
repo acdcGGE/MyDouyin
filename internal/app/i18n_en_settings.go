@@ -81,7 +81,6 @@ var enTextSettings = map[string]string{
 	"快速打开番茄小说":          "Quickly open Fanqie Novel",
 	"快速打开喜马拉雅":          "Quickly open Ximalaya",
 	"快速打开人人影视":          "Quickly open Renren TV",
-	"快速打开 AcFun":          "Quickly open AcFun",
 	"快速打开%s":            "Quickly open %s",
 	"快速打开 %s":           "Quickly open %s",
 	"%s（未启用）":           "%s (off)",

@@ -28,7 +28,6 @@ import (
 	"github.com/egoist/mygo/audio"
 	"github.com/egoist/mygo/ui"
 
-	"douyin/internal/acfun"
 	"douyin/internal/atomicfile"
 	"douyin/internal/bili"
 	"douyin/internal/dy"
@@ -967,23 +966,6 @@ type app struct {
 	rr               *rrApp
 	rrSaves          int // watch progress 人人视频 has been given, by any tab
 	tv               *tvApp
-	ac               *acfunApp
-
-	// acfunLater is 稍后再看, shared by MyAcFun's player and 我的.
-	acfunLater []acfun.Video
-	// acfunShows is MyAcFun's 追剧, the series followed on this machine.
-	acfunShows []acfun.Theater
-	// acfunLikeVideos and acfunLikeArticles are 我的点赞, recorded when the
-	// account likes something in MyAcFun.
-	acfunLikeVideos   []acfun.Video
-	acfunLikeArticles []acfun.Article
-	// acfunHistory is 观看历史 for what was played in MyAcFun, newest first.
-	acfunHistory []acfun.HistoryItem
-	// acfunLikeScanAt is when 我的点赞 last scanned 观看历史/收藏 for outside
-	// likes, Unix milliseconds.
-	acfunLikeScanAt int64
-	// acfunDanmakuOff is MyAcFun's 弹幕默认关闭, from 设置 → 各模式专属.
-	acfunDanmakuOff       bool
 	fq                    *fqApp
 	liveVolumes           map[int]float64
 	ml                    *liveApp
@@ -1116,7 +1098,6 @@ type app struct {
 	fqTTS                fqTTSSettings
 	openTVStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native, vod bool) (players, error)
 	openDramaStream      func(ctx context.Context, rawURL string, opts media.StreamOptions, native, vod bool) (players, error)
-	openAcfunStream      func(ctx context.Context, rawURL string, opts media.StreamOptions, native, vod bool) (players, error)
 	launchExternalPlayer func(p tvbox.ExternalPlayer, url, title string, headers map[string]string) error                     // defaults to tvbox.LaunchExternalPlayer
 	exposeStream         func(ctx context.Context, source string, opts media.StreamOptions, vod bool) (string, func(), error) // defaults to media.ExposeProxy
 	ext                  extPlayback                                                                                          // 外部播放器 for 红果 (ext_player.go)
@@ -2966,7 +2947,6 @@ func (a *app) applyRate() {
 	a.ytApplySpeed(a.rateOf(modeYouTube))
 	a.rrApplySpeed(a.rateOf(modeRenren))
 	a.tvApplySpeed(a.rateOf(modeTVBox))
-	a.acfunApplySpeed(a.rateOf(modeAcfun))
 	a.xmApplySpeed(a.rateOf(modeXimalaya))
 	a.pluginsApplySpeed()
 }
@@ -4144,10 +4124,6 @@ func (a *app) escape() {
 		if !a.tvEscape() {
 			a.refreshAtEscapeRoot()
 		}
-		return
-	}
-	if a.mode == modeAcfun {
-		a.acfunEscape(a.ac)
 		return
 	}
 	if a.mode == modeFanqie {
@@ -7141,7 +7117,6 @@ func (a *app) shutdown(source string) {
 	a.ytClose()
 	a.rrClose()
 	a.tvClose()
-	a.acfunClose(a.ac)
 	a.fqClose()
 	a.liveClose()
 	a.xmClose()
@@ -7424,9 +7399,6 @@ func Run() error {
 		case modeTVBox:
 			a.ensureTV()
 			a.tvEnsureActiveLoaded()
-		case modeAcfun:
-			a.ensureAcfun()
-			a.acfunEnsureLoaded(a.ac)
 		case modeFanqie:
 			a.ensureFQ()
 			a.fqEnsureActiveLoaded()
