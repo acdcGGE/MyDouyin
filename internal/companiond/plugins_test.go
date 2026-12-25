@@ -53,11 +53,11 @@ func TestAdminPluginsCRUDVerifyAccountsAndCompanionSync(t *testing.T) {
 	if err := json.Unmarshal(raw, &listResp); err != nil || len(listResp.Plugins) != 3 {
 		t.Fatalf("initial plugins = %+v, err=%v", listResp.Plugins, err)
 	}
-	if got := listResp.Plugins[0]; got.ID != "acfun" || !got.Builtin || got.AccentColor != "#FD4C5D" || !slices.Contains(got.Capabilities, "danmaku") {
-		t.Fatalf("unexpected builtin acfun view: %+v", got)
-	}
-	if got := listResp.Plugins[1]; got.ID != "dongpian" || !got.Builtin || got.Group != plugin.GroupVODDrama || got.AccentColor != "#6366F1" {
+	if got := listResp.Plugins[0]; got.ID != "dongpian" || !got.Builtin || got.Group != plugin.GroupVODDrama || got.AccentColor != "#6366F1" {
 		t.Fatalf("unexpected builtin dongpian view: %+v", got)
+	}
+	if got := listResp.Plugins[1]; got.ID != "myacfun" || !got.Builtin || got.AccentColor != "#FD4C5D" || !slices.Contains(got.Capabilities, "danmaku") {
+		t.Fatalf("unexpected builtin myacfun view: %+v", got)
 	}
 	if got := listResp.Plugins[2]; got.ID != "weread" || !got.Builtin || !slices.Contains(got.Capabilities, "reader") {
 		t.Fatalf("unexpected builtin weread view: %+v", got)

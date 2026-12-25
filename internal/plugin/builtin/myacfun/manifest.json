@@ -1,9 +1,12 @@
 {
-  "id": "acfun",
+  "id": "myacfun",
   "version": "0.1.0",
   "name": "MyAcFun",
-  "label": "AcFun",
-  "aliases": ["acfun", "myacfun", "a站", "ac", "acfun.cn"],
+  "label": "AcFun 插件版",
+  "aliases": [
+    "myacfun",
+    "acfun-plugin"
+  ],
   "group": "video_community",
   "accentColor": "#FD4C5D",
   "entry": "plugin.ts",
@@ -28,7 +31,11 @@
   "auth": {
     "loginUrl": "https://www.acfun.cn/login/",
     "warmupUrl": "https://www.acfun.cn/",
-    "clearCookies": ["acPasstoken", "acfun.midground.api_st", "acfun.api.visitor_st"]
+    "clearCookies": [
+      "acPasstoken",
+      "acfun.midground.api_st",
+      "acfun.api.visitor_st"
+    ]
   },
   "capabilities": [
     "home",
@@ -42,7 +49,11 @@
     "cookie_auth"
   ],
   "channels": [
-    { "id": "home", "title": "推荐", "kind": "shelves" },
+    {
+      "id": "home",
+      "title": "推荐",
+      "kind": "shelves"
+    },
     {
       "id": "rank",
       "title": "排行榜",
@@ -52,19 +63,41 @@
           "key": "period",
           "label": "周期",
           "options": [
-            { "value": "day", "label": "日榜" },
-            { "value": "3d", "label": "三日榜" },
-            { "value": "week", "label": "周榜" }
+            {
+              "value": "day",
+              "label": "日榜"
+            },
+            {
+              "value": "3d",
+              "label": "三日榜"
+            },
+            {
+              "value": "week",
+              "label": "周榜"
+            }
           ]
         }
       ]
     },
-    { "id": "channel", "title": "分区", "kind": "grid" }
+    {
+      "id": "channel",
+      "title": "分区",
+      "kind": "grid"
+    }
   ],
   "open": {
-    "urlHosts": ["acfun.cn"],
+    "urlHosts": [
+      "acfun.cn"
+    ],
     "idPattern": "/v/ac(\\d+)",
-    "idQueryParams": ["ac", "videoId"],
-    "searchQueryParams": ["keyword", "q", "query"]
+    "idQueryParams": [
+      "ac",
+      "videoId"
+    ],
+    "searchQueryParams": [
+      "keyword",
+      "q",
+      "query"
+    ]
   }
 }

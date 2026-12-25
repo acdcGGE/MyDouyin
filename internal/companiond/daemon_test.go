@@ -701,7 +701,7 @@ func TestAccountsCookieImportsLogoutAndQRFlows(t *testing.T) {
 	}
 
 	// Verify GET /admin/api/accounts lists all 10 built-in platforms + all 7 official CapCookieAuth plugins
-	// (acfun, dongpian, weread, xhs, zhihu, twitter, ins) initially logged out.
+	// (myacfun, dongpian, weread, xhs, zhihu, twitter, ins) initially logged out.
 	resp, raw := doAdminReq(t, nil, http.MethodGet, srv.AdminURL()+"/admin/api/accounts", authHdr, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET accounts status=%d body=%s", resp.StatusCode, raw)
@@ -716,7 +716,7 @@ func TestAccountsCookieImportsLogoutAndQRFlows(t *testing.T) {
 	for _, a := range listResp.Accounts {
 		havePlatforms[a.Platform] = a
 	}
-	for _, wantID := range []string{"acfun", "dongpian", "weread", "xhs", "zhihu", "twitter", "ins"} {
+	for _, wantID := range []string{"myacfun", "dongpian", "weread", "xhs", "zhihu", "twitter", "ins"} {
 		a, ok := havePlatforms[wantID]
 		if !ok || !a.SupportsCookie || a.LoggedIn {
 			t.Fatalf("expected logged-out cookie-auth plugin account %q, got %+v (ok=%v)", wantID, a, ok)

@@ -93,6 +93,10 @@ func (a *app) temporaryMuteKey() string {
 		if a.yt != nil && a.yt.player != nil {
 			key = fmt.Sprintf("youtube:%p:%s", a.yt.player, a.yt.player.video.ID)
 		}
+	case modeAcfun:
+		if a.ac != nil && a.ac.player != nil {
+			key = fmt.Sprintf("acfun:%p:%s", a.ac.player, a.ac.player.video.ID)
+		}
 	case modeHongguo:
 		if a.hg != nil && a.hg.player != nil {
 			key = fmt.Sprintf("hongguo:%p:%d:%d", a.hg.player, a.hg.player.epIdx, a.hg.player.epGroup)

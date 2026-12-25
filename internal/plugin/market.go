@@ -196,7 +196,7 @@ func SeedMarketItems() []MarketItem {
 	var acfunPNG []byte
 	var acfunCaps []string
 	acfunVer := "0.1.0"
-	if sub, err := fs.Sub(builtinFS, "builtin/acfun"); err == nil {
+	if sub, err := fs.Sub(builtinFS, "builtin/myacfun"); err == nil {
 		if m, merr := readManifestFromFS(sub, true, ""); merr == nil {
 			acfunPNG = m.PNGBytes
 			acfunCaps = slices.Clone(m.Capabilities)
@@ -405,14 +405,14 @@ func SeedMarketItems() []MarketItem {
 			IconPNG:       jfPNG,
 		},
 		{
-			ID:            "acfun",
+			ID:            "myacfun",
 			Name:          "MyAcFun",
-			Label:         "AcFun",
+			Label:         "AcFun 插件版",
 			LabelEn:       "AcFun",
 			Version:       acfunVer,
 			Author:        "MyDouyin Official",
-			Description:   "AcFun（A站）视频社区插件：全站日榜/三日榜/周榜、分区投稿、关键词与 UP 主搜索、多码率播放、弹幕与评论互动，支持网页/Cookie 登录，随包预装并显示在插件区",
-			DescriptionEn: "AcFun video community plugin: daily/3-day/weekly rankings, channel feeds, keyword and creator search, multi-bitrate playback, danmaku and comments, and Web/Cookie sign-in. Ships preinstalled in the plugin group",
+			Description:   "AcFun（A站）视频社区插件版：全站日榜/三日榜/周榜、分区投稿、关键词与 UP 主搜索、多码率播放、弹幕与评论互动，支持网页/Cookie 登录。随包预装并显示在插件区，与视频社区的内置 MyAcFun 并存",
+			DescriptionEn: "AcFun video community plugin: daily/3-day/weekly rankings, channel feeds, keyword and creator search, multi-bitrate playback, danmaku and comments, and Web/Cookie sign-in. Ships preinstalled in the plugin group alongside the built-in MyAcFun mode",
 			Group:         GroupVideoCommunity,
 			AccentColor:   "#FD4C5D",
 			Capabilities:  acfunCaps,

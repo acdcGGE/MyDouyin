@@ -18,7 +18,7 @@ import (
 
 func openTestAcFun(t *testing.T, baseURL string) (*scriptInstance, Manifest) {
 	t.Helper()
-	sub, err := fs.Sub(builtinFS, "builtin/acfun")
+	sub, err := fs.Sub(builtinFS, "builtin/myacfun")
 	if err != nil {
 		t.Fatalf("fs.Sub: %v", err)
 	}
@@ -43,9 +43,9 @@ type noCookieSession struct{}
 func (noCookieSession) Cookies(*url.URL) ([]*http.Cookie, error) { return nil, nil }
 
 func TestAcFunPluginBundleCompiles(t *testing.T) {
-	b, ok := BuiltinBundle("acfun")
+	b, ok := BuiltinBundle("myacfun")
 	if !ok {
-		t.Fatal("BuiltinBundle(acfun) missing")
+		t.Fatal("BuiltinBundle(myacfun) missing")
 	}
 	if len(b.ManifestJSON) == 0 {
 		t.Error("bundle manifest.json missing")
@@ -56,7 +56,7 @@ func TestAcFunPluginBundleCompiles(t *testing.T) {
 		}
 	}
 	inst, m := openTestAcFun(t, "https://www.acfun.cn")
-	if m.ID != "acfun" || m.Label != "AcFun" || m.Name != "MyAcFun" {
+	if m.ID != "myacfun" || m.Label != "AcFun 插件版" || m.Name != "MyAcFun" {
 		t.Fatalf("unexpected manifest identity: id=%q name=%q label=%q", m.ID, m.Name, m.Label)
 	}
 	if m.EffectiveGroup() != GroupVideoCommunity {
@@ -103,8 +103,8 @@ func TestAcFunPluginBundleCompiles(t *testing.T) {
 	if id, _, _, ok := m.MatchOpen("https://www.acfun.cn/v/ac12345678"); !ok || id != "12345678" {
 		t.Errorf("MatchOpen = (%q, %v), want (12345678, true)", id, ok)
 	}
-	if !m.MatchesAlias("myacfun") || !m.MatchesAlias("a站") {
-		t.Error("expected myacfun / a站 aliases")
+	if !m.MatchesAlias("myacfun") || !m.MatchesAlias("acfun-plugin") {
+		t.Error("expected myacfun / acfun-plugin aliases")
 	}
 }
 

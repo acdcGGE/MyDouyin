@@ -578,16 +578,16 @@ func TestModeLayoutSettings(t *testing.T) {
 		t.Fatalf("a first launch saves order %q hidden %q", s.ModeOrder, s.HiddenModes)
 	}
 	a := settingsApp(t, `{"modeOrder":["youtube","douyin","bogus","youtube"],
-		"hiddenModes":["douyin","hongguo","tiktok","bilibili","youtube","renren","tvbox","fanqie","live","ximalaya","acfun","myweread","dongpian"]}`)
-	if got, want := a.modes.ordered(), []appMode{modeYouTube, modeDouyin, modeHongguo, modeTikTok, modeBili, modeRenren, modeTVBox, modeFanqie, modeLive, modeXimalaya, pluginMode("acfun"), pluginMode("dongpian"), pluginMode("weread")}; !slices.Equal(got, want) {
+		"hiddenModes":["douyin","hongguo","tiktok","bilibili","youtube","renren","tvbox","fanqie","live","ximalaya","acfun","myweread","dongpian","myacfun"]}`)
+	if got, want := a.modes.ordered(), []appMode{modeYouTube, modeDouyin, modeHongguo, modeTikTok, modeBili, modeRenren, modeTVBox, modeFanqie, modeLive, modeXimalaya, modeAcfun, pluginMode("dongpian"), pluginMode("myacfun"), pluginMode("weread")}; !slices.Equal(got, want) {
 		t.Fatalf("order %v, want %v", got, want)
 	}
 	if got := a.modes.shown(); !slices.Equal(got, []appMode{modeYouTube}) {
 		t.Fatalf("with every mode hidden (MyWXRead under its former built-in name) the lists show %v, want the first", got)
 	}
 	s := a.current()
-	if !slices.Equal(s.ModeOrder, []string{"youtube", "douyin", "hongguo", "tiktok", "bilibili", "renren", "tvbox", "fanqie", "live", "ximalaya", "acfun", "dongpian", "weread"}) ||
-		!slices.Equal(s.HiddenModes, []string{"douyin", "hongguo", "tiktok", "bilibili", "renren", "tvbox", "fanqie", "live", "ximalaya", "acfun", "dongpian", "weread"}) {
+	if !slices.Equal(s.ModeOrder, []string{"youtube", "douyin", "hongguo", "tiktok", "bilibili", "renren", "tvbox", "fanqie", "live", "ximalaya", "acfun", "dongpian", "myacfun", "weread"}) ||
+		!slices.Equal(s.HiddenModes, []string{"douyin", "hongguo", "tiktok", "bilibili", "renren", "tvbox", "fanqie", "live", "ximalaya", "acfun", "dongpian", "myacfun", "weread"}) {
 		t.Fatalf("saved order %q hidden %q", s.ModeOrder, s.HiddenModes)
 	}
 
@@ -620,7 +620,7 @@ func TestModeLayoutSettings(t *testing.T) {
 func TestModeListsFollowLayout(t *testing.T) {
 	a, tt := allModesApp(t)
 	a.modes.move(modeHongguo, -1)
-	for _, m := range []appMode{modeTikTok, modeBili, modeYouTube, modeRenren, modeTVBox, modeFanqie, modeLive, modeXimalaya, pluginMode("acfun"), pluginMode("dongpian"), pluginMode("weread")} {
+	for _, m := range []appMode{modeTikTok, modeBili, modeYouTube, modeRenren, modeTVBox, modeFanqie, modeLive, modeXimalaya, modeAcfun, pluginMode("dongpian"), pluginMode("myacfun"), pluginMode("weread")} {
 		a.modes.hide(m, true)
 	}
 	if err := tt.Click("切换模式"); err != nil {
@@ -651,7 +651,7 @@ func TestModeSettingsPage(t *testing.T) {
 	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	tt := newTester(a)
-	for _, m := range []appMode{modeTikTok, modeBili, modeYouTube, modeRenren, modeTVBox, modeFanqie, modeLive, modeXimalaya, pluginMode("acfun"), pluginMode("dongpian"), pluginMode("weread")} {
+	for _, m := range []appMode{modeTikTok, modeBili, modeYouTube, modeRenren, modeTVBox, modeFanqie, modeLive, modeXimalaya, modeAcfun, pluginMode("dongpian"), pluginMode("myacfun"), pluginMode("weread")} {
 		a.modes.hide(m, true)
 	}
 	a.openSettings(settingsChannels)
@@ -817,11 +817,11 @@ func TestModeGroupsBrandMenuTabsAndMemory(t *testing.T) {
 	wantSuffix := map[appMode]string{
 		modeDouyin: "1", modeTikTok: "1",
 		modeHongguo: "2",
-		modeBili:    "3", modeYouTube: "3",
+		modeBili:    "3", modeYouTube: "3", modeAcfun: "3",
 		modeRenren: "4", modeTVBox: "4",
 		modeLive:   "5",
 		modeFanqie: "6", modeXimalaya: "6",
-		pluginMode("acfun"): "7", pluginMode("dongpian"): "7", pluginMode("weread"): "7",
+		pluginMode("dongpian"): "7", pluginMode("weread"): "7",
 	}
 	for m, suf := range wantSuffix {
 		if got := a.modeKeyName(m); !strings.HasSuffix(got, suf) {
@@ -943,6 +943,7 @@ func TestModeGroupShortcutRepeatTogglesSiblings(t *testing.T) {
 		{ui.Key1, modeDouyin},             // flip back to Douyin
 		{ui.Key3, modeBili},               // enter Video group primary (Bili)
 		{ui.Key3, modeYouTube},            // flip to YouTube
+		{ui.Key3, modeAcfun},              // flip to AcFun
 		{ui.Key3, modeBili},               // cycle back to Bili
 		{ui.Key4, modeRenren},             // enter VOD primary (Renren)
 		{ui.Key4, modeTVBox},              // flip to MyTV
@@ -952,9 +953,9 @@ func TestModeGroupShortcutRepeatTogglesSiblings(t *testing.T) {
 		{ui.Key6, modeFanqie},             // enter Read primary (Fanqie)
 		{ui.Key6, modeXimalaya},           // flip to Ximalaya
 		{ui.Key6, modeFanqie},             // cycle back to Fanqie
-		{ui.Key7, pluginMode("acfun")},    // enter 插件 at its first plugin
-		{ui.Key7, pluginMode("dongpian")}, // flip to the next plugin
-		{ui.Key7, pluginMode("weread")},   // and the next
+		{ui.Key7, pluginMode("dongpian")}, // enter 插件 at its first plugin
+		{ui.Key7, pluginMode("myacfun")},  // flip to the next plugin
+		{ui.Key7, pluginMode("weread")},   // flip to the next plugin
 	}
 	for i, step := range steps {
 		tt.Key(ui.Cmd, step.key)
@@ -1069,7 +1070,7 @@ func TestEdgeDockGroupedTilesAndHoverFlyoutTab(t *testing.T) {
 	tt.Frame()
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
-	dpTile, ok := tt.Find("切换到 MyAcFun")
+	dpTile, ok := tt.Find("切换到 MyDongpian")
 	if !ok {
 		t.Fatalf("插件 dock tile missing: %q", tt.Texts())
 	}
@@ -1175,22 +1176,22 @@ func TestPluginGroupCyclingAndHideByStringID(t *testing.T) {
 	a, tt := allModesApp(t)
 	registerFakeNovaPlugin(a)
 	dpMode := pluginMode("dongpian")
+	maMode := pluginMode("myacfun")
 	wrMode := pluginMode("weread")
 	novaMode := pluginMode("novavod")
 
 	// Every plugin goes to 插件, whatever group its manifest names: the built-in
 	// groups keep their own modes alone (#plugin crowding).
-	acMode := pluginMode("acfun")
 	pg, ok := a.visibleModeGroupOf(novaMode)
-	if !ok || pg.id != modeGroupPlugin || !slices.Equal(pg.modes, []appMode{acMode, dpMode, wrMode, novaMode}) {
-		t.Fatalf("插件 modes = %+v, want [acfun dongpian weread novavod]", pg.modes)
+	if !ok || pg.id != modeGroupPlugin || !slices.Equal(pg.modes, []appMode{dpMode, maMode, wrMode, novaMode}) {
+		t.Fatalf("插件 modes = %+v, want [dongpian myacfun weread novavod]", pg.modes)
 	}
 	if g, _ := a.visibleModeGroupOf(modeRenren); !slices.Equal(g.modes, []appMode{modeRenren, modeTVBox}) {
 		t.Fatalf("VOD group modes = %+v, want [renren tvbox]", g.modes)
 	}
 
 	// Cmd+7 cycles through the plugins and back.
-	for i, want := range []appMode{acMode, dpMode, wrMode, novaMode, acMode} {
+	for i, want := range []appMode{dpMode, maMode, wrMode, novaMode, dpMode} {
 		tt.Key(ui.Cmd, ui.Key7)
 		tt.Frame()
 		if a.mode != want {
@@ -1205,7 +1206,7 @@ func TestPluginGroupCyclingAndHideByStringID(t *testing.T) {
 		t.Fatalf("hiddenNames = %v, want novavod", hiddenNames)
 	}
 	pgAfter, ok := a.visibleModeGroupOf(dpMode)
-	if !ok || !slices.Equal(pgAfter.modes, []appMode{acMode, dpMode, wrMode}) {
+	if !ok || !slices.Equal(pgAfter.modes, []appMode{dpMode, maMode, wrMode}) {
 		t.Fatalf("插件 after hiding novavod = %+v", pgAfter.modes)
 	}
 }

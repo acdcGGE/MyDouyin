@@ -270,7 +270,7 @@ func TestSettingsPatchHiddenModesValidationAndDefaultFallback(t *testing.T) {
 	}
 
 	// Rejects hiding every mode, built-in and preinstalled plugin alike.
-	every := append(append([]Mode{}, AllModes...), "acfun")
+	every := append(append([]Mode{}, AllModes...), "myacfun")
 	allIDs := make([]string, len(every))
 	for i, m := range every {
 		allIDs[i] = string(m)

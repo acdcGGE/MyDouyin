@@ -42,6 +42,7 @@ const (
 	modeFanqie
 	modeLive
 	modeXimalaya
+	modeAcfun
 	modePlugin
 )
 
@@ -56,6 +57,7 @@ var builtinModes = []appMode{
 	modeFanqie,
 	modeLive,
 	modeXimalaya,
+	modeAcfun,
 }
 
 func (m appMode) String() string {
@@ -84,6 +86,8 @@ func (m appMode) String() string {
 		return "live"
 	case modeXimalaya:
 		return "ximalaya"
+	case modeAcfun:
+		return "acfun"
 	}
 	return "douyin"
 }
@@ -110,6 +114,8 @@ func parseBuiltinAppMode(s string) (appMode, bool) {
 		return modeLive, true
 	case "ximalaya", "xmly", "xm", "myximalaya":
 		return modeXimalaya, true
+	case "acfun", "a站", "ac":
+		return modeAcfun, true
 	}
 	return modeDouyin, false
 }
@@ -199,6 +205,8 @@ func modeTitle(m appMode) string {
 		return "MyLive"
 	case modeXimalaya:
 		return "MyXimalaya"
+	case modeAcfun:
+		return "MyAcFun"
 	}
 	return "MyDouyin"
 }
@@ -236,6 +244,8 @@ func modeLogo(m appMode) *ui.Bitmap {
 		return liveLogo
 	case modeXimalaya:
 		return ximalayaLogo
+	case modeAcfun:
+		return acfunLogo
 	}
 	return logo
 }
@@ -1114,7 +1124,7 @@ type modeGroupDef struct {
 var modeGroupDefs = [modeGroupCount]modeGroupDef{
 	modeGroupShort:   {modeGroupShort, "短视频", "短视频", []appMode{modeDouyin, modeTikTok}},
 	modeGroupHongguo: {modeGroupHongguo, "红果短剧", "红果", []appMode{modeHongguo}},
-	modeGroupVideo:   {modeGroupVideo, "视频社区", "长视频", []appMode{modeBili, modeYouTube}},
+	modeGroupVideo:   {modeGroupVideo, "视频社区", "长视频", []appMode{modeBili, modeYouTube, modeAcfun}},
 	modeGroupVOD:     {modeGroupVOD, "影视剧集", "影视", []appMode{modeRenren, modeTVBox}},
 	modeGroupLive:    {modeGroupLive, "聚合直播", "聚合直播", []appMode{modeLive}},
 	modeGroupRead:    {modeGroupRead, "阅读听书", "读听", []appMode{modeFanqie, modeXimalaya}},
@@ -1825,6 +1835,7 @@ var builtinModeAbout = [int(modePlugin)]modeAboutInfo{
 	modeFanqie:   {"番茄", "番茄小说 · 书架 · 阅读"},
 	modeLive:     {"聚合直播", "聚合直播 · 虎牙 · 斗鱼 · B站 · 抖音 · Twitch"},
 	modeXimalaya: {"喜马拉雅", "喜马拉雅 · 有声书 · 播客 · 榜单"},
+	modeAcfun:    {"AcFun", "AcFun · 榜单 · 搜索 · 播放"},
 }
 
 func modeAboutOf(m appMode) modeAboutInfo {

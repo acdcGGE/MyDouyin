@@ -59,6 +59,14 @@ func (a *app) refreshAtEscapeRoot() bool {
 		}
 		a.liveRefreshStatuses()
 		return true
+	case modeAcfun:
+		if a.ac == nil || a.ac.player != nil || a.ac.article != nil || a.ac.user != nil || a.ac.searching || a.ac.historyOpen || a.ac.feedOpen || a.ac.series != nil {
+			return false
+		}
+		a.ac.feed.gen++
+		a.ac.feed.loaded, a.ac.feed.err = false, ""
+		a.acfunLoadFeed(a.ac, 1)
+		return true
 	default:
 		if a.mode.isPlugin() {
 			if p := a.activePlugin(); p != nil && len(p.stack) == 0 {

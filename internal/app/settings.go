@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"douyin/internal/acfun"
 	"douyin/internal/aisub"
 	"douyin/internal/atomicfile"
 	"douyin/internal/bili"
@@ -231,6 +232,20 @@ type settings struct {
 	// keeps Danmaku, the one 弹 all modes shared before (#771).
 	DanmakuByMode map[string]bool `json:"danmakuByMode,omitempty"`
 
+	// AcfunLater is MyAcFun's 稍后再看, newest first.
+	AcfunLater []acfun.Video `json:"acfunLater,omitempty"`
+	// AcfunShows is MyAcFun's 追剧, newest first.
+	AcfunShows []acfun.Theater `json:"acfunShows,omitempty"`
+	// AcfunLikeVideos and AcfunLikeArticles are MyAcFun's 我的点赞.
+	AcfunLikeVideos   []acfun.Video   `json:"acfunLikeVideos,omitempty"`
+	AcfunLikeArticles []acfun.Article `json:"acfunLikeArticles,omitempty"`
+	// AcfunHistory is 观看历史 for what was played in MyAcFun; AcFun's own
+	// history only records browser playback, so the app keeps its own too.
+	AcfunHistory []acfun.HistoryItem `json:"acfunHistory,omitempty"`
+	// AcfunLikeScanAt is when 我的点赞 last scanned for outside likes, Unix ms.
+	AcfunLikeScanAt int64 `json:"acfunLikeScanAt,omitempty"`
+	// AcfunDanmakuOff starts MyAcFun's player with 弹幕 off.
+	AcfunDanmakuOff        bool   `json:"acfunDanmakuOff,omitempty"`
 	BiliGridDensity        string `json:"biliGridDensity,omitempty"`        // default large
 	BiliDynamicGridDensity string `json:"biliDynamicGridDensity,omitempty"` // default medium
 
@@ -530,6 +545,15 @@ func (s settings) equal(other settings) bool {
 		eqAISub(s.AISub, other.AISub) &&
 		s.AISubAuto == other.AISubAuto &&
 		s.Lang == other.Lang &&
+		slices.Equal(s.AcfunLater, other.AcfunLater) &&
+		slices.Equal(s.AcfunShows, other.AcfunShows) &&
+		slices.Equal(s.AcfunLikeVideos, other.AcfunLikeVideos) &&
+		slices.EqualFunc(s.AcfunLikeArticles, other.AcfunLikeArticles, func(x, y acfun.Article) bool {
+			return reflect.DeepEqual(x, y)
+		}) &&
+		slices.Equal(s.AcfunHistory, other.AcfunHistory) &&
+		s.AcfunLikeScanAt == other.AcfunLikeScanAt &&
+		s.AcfunDanmakuOff == other.AcfunDanmakuOff &&
 		s.BiliGridDensity == other.BiliGridDensity &&
 		s.BiliDynamicGridDensity == other.BiliDynamicGridDensity &&
 		s.BiliWatchLayout == other.BiliWatchLayout &&
@@ -1141,6 +1165,13 @@ func (a *app) applySettings(s settings, load bool, file string) {
 		a.ytQuality = s.YTQuality
 	}
 	a.ytTheater = s.YTTheater
+	a.acfunLater = s.AcfunLater
+	a.acfunShows = s.AcfunShows
+	a.acfunLikeVideos = s.AcfunLikeVideos
+	a.acfunLikeArticles = s.AcfunLikeArticles
+	a.acfunHistory = s.AcfunHistory
+	a.acfunLikeScanAt = s.AcfunLikeScanAt
+	a.acfunDanmakuOff = s.AcfunDanmakuOff
 	a.ytAnonymous.Store(s.YTAnonymousPlay)
 	var aiSub aisub.Config
 	if s.AISub != nil {
@@ -1440,6 +1471,13 @@ func (a *app) current() settings {
 		StageClockHideYear:    a.stageClockHideYear,
 		StageClockTZ:          onOff(a.stageClockTZ == "" || a.stageClockTZ == stageClockTZDefault, "", a.stageClockTZ),
 		Companion:             compMode == companionModeServer,
+		AcfunLater:            a.acfunLater,
+		AcfunShows:            a.acfunShows,
+		AcfunLikeVideos:       a.acfunLikeVideos,
+		AcfunLikeArticles:     a.acfunLikeArticles,
+		AcfunHistory:          a.acfunHistory,
+		AcfunLikeScanAt:       a.acfunLikeScanAt,
+		AcfunDanmakuOff:       a.acfunDanmakuOff,
 		CompanionMode:         onOff(compMode == companionModeOff, "", compMode),
 		UIScale:               onOff(a.uiScale == 1, 0, a.uiScale),
 		WindowBounds:          a.savedMainWindowBounds(),
@@ -3104,6 +3142,33 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 			a.bookOverlapRow(c, s.row)
 		})
 
+	case modeAcfun:
+		a.settingsModeCard(s, modeAcfun, "AcFun（MyAcFun）", isCurrent, collapsible, func() {
+			s.row("AcFun 账号", a.acfunAccountSummary(), func() {
+				if ui.Button(c.Key("acfun-manage-account"), tl("账号与登录")).Clicked() {
+					a.settingsOpen = false
+					a.switchMode(modeAcfun)
+					a.ensureAcfun()
+					if a.ac != nil {
+						a.ac.accountOpen = true
+					}
+				}
+			})
+			s.row("弹幕默认开启", "打开视频或剧场剧集时自动加载并显示弹幕", func() {
+				on := !a.acfunDanmakuOff
+				if ui.Switch(c.Key("acfunDanmaku"), &on).Label(tl("弹幕默认开关")).Changed() {
+					a.acfunDanmakuOff = on == false
+				}
+			})
+			s.row(fmt.Sprintf("本机观看历史 %d 条", len(a.acfunHistory)),
+				"MyAcFun 自己记的观看历史，也写进上面的跨模式历史；清空只影响这些记录", func() {
+					if ui.Button(c.Key("acfun-clear-history"), tl("清空")).Disabled(len(a.acfunHistory) == 0).Clicked() {
+						a.acfunHistory = nil
+						a.saveSettings()
+						a.toast = "已清空 MyAcFun 观看历史"
+					}
+				})
+		})
 	default:
 		if m.isPlugin() {
 			pm, ok := a.lookupPluginManifest(a.resolvePluginID(m))
@@ -3124,6 +3189,14 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 			})
 		}
 	}
+}
+
+// acfunAccountSummary says who MyAcFun is signed in as, for 设置.
+func (a *app) acfunAccountSummary() string {
+	if a.ac == nil || !a.ac.signedIn {
+		return "未登录，点右侧进入 MyAcFun 的账号页"
+	}
+	return "已登录：" + acfunFirstNonEmpty(a.ac.account.Name, "AcFun 账号")
 }
 
 func (a *app) settingsChannelsBody(s *settingsUI, includeAccounts bool) {
