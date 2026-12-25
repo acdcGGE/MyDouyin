@@ -108,7 +108,7 @@ func (a *app) defaultSplitSide() appMode {
 }
 
 // sideModes are the built-in modes the side pane can show, in the mode menu's order.
-var sideModes = []appMode{modeHongguo, modeBili, modeYouTube, modeRenren, modeTVBox, modeFanqie, modeLive}
+var sideModes = []appMode{modeHongguo, modeBili, modeYouTube, modeAcfun, modeRenren, modeTVBox, modeFanqie, modeLive}
 
 // sideable reports whether m can show in the side pane.
 func sideable(m appMode) bool {
@@ -644,6 +644,30 @@ func (a *app) playback(m appMode) (sidePlay, bool) {
 		return sp, true
 	case modeLive:
 		return a.liveSidePlayback()
+	case modeAcfun:
+		if a.ac == nil || a.ac.player == nil {
+			break
+		}
+		dp := a.ac.player
+		sp := sidePlay{
+			vp: dp.pl.vp, title: dp.video.Title, artist: dp.author.Name,
+			err: errText(dp.pl.vp, "", ""), paused: dp.paused, loading: dp.loading,
+			at: dp.position(), dur: dp.duration(),
+			toggle: func() { a.acfunTogglePlay(a.ac) },
+			seek:   func(t time.Duration) { a.acfunSeek(a.ac, t) },
+			tick:   func() { follow(dp.pl.vp) },
+		}
+		if len(dp.sources) > 0 {
+			labels := make([]string, 0, len(dp.sources))
+			for _, src := range dp.sources {
+				labels = append(labels, src.Label)
+			}
+			cur := max(0, slices.Index(labels, dp.quality))
+			sp.quality, sp.qualities = labels[cur], func() []sideOption {
+				return sideOptions(labels, cur, func(i int) { a.acfunSetQuality(a.ac, labels[i]) })
+			}
+		}
+		return sp, true
 	default:
 		if !m.isPlugin() {
 			break

@@ -73,6 +73,10 @@ func (a *app) subSource() (title string, cues []subCue, at time.Duration) {
 		if a.hgPlaying() && a.hg.player != nil {
 			title, at = a.hg.player.series.Title, a.hg.player.at()
 		}
+	case modeAcfun:
+		if a.acfunPlaying(a.ac) && a.ac.player != nil {
+			title, at = a.ac.player.video.Title, a.ac.player.position()
+		}
 	case modeRenren:
 		if a.rrPlaying() && a.rr.player != nil {
 			title, at = a.rr.player.drama.Title, a.rr.player.at()

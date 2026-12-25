@@ -678,6 +678,8 @@ func parseCLIModeWithRegistry(token string, reg *plugin.Registry) (appMode, bool
 		return modeBili, true
 	case "yt", "youtube":
 		return modeYouTube, true
+	case "acfun", "myacfun", "a站", "ac":
+		return modeAcfun, true
 	case "rr", "renren", "rrtv", "rrsp", "人人":
 		return modeRenren, true
 	case "tv", "mytv", "tvbox":
@@ -1035,6 +1037,11 @@ func (a *app) cliRunMode(cmd CLICommand) {
 	case modeYouTube:
 		if cmd.Query != "" {
 			a.ytSearch(cmd.Query)
+		}
+	case modeAcfun:
+		if cmd.Query != "" {
+			a.ensureAcfun()
+			a.acfunSearch(a.ac, cmd.Query)
 		}
 	case modeRenren:
 		if cmd.Query != "" {

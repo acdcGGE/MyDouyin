@@ -817,7 +817,7 @@ func TestModeGroupsBrandMenuTabsAndMemory(t *testing.T) {
 	wantSuffix := map[appMode]string{
 		modeDouyin: "1", modeTikTok: "1",
 		modeHongguo: "2",
-		modeBili:    "3", modeYouTube: "3",
+		modeBili:    "3", modeYouTube: "3", modeAcfun: "3",
 		modeRenren: "4", modeTVBox: "4",
 		modeLive:   "5",
 		modeFanqie: "6", modeXimalaya: "6",
@@ -943,7 +943,8 @@ func TestModeGroupShortcutRepeatTogglesSiblings(t *testing.T) {
 		{ui.Key1, modeDouyin},             // flip back to Douyin
 		{ui.Key3, modeBili},               // enter Video group primary (Bili)
 		{ui.Key3, modeYouTube},            // flip to YouTube
-		{ui.Key3, modeBili},               // flip back to Bili
+		{ui.Key3, modeAcfun},              // flip to AcFun
+		{ui.Key3, modeBili},               // cycle back to Bili
 		{ui.Key4, modeRenren},             // enter VOD primary (Renren)
 		{ui.Key4, modeTVBox},              // flip to MyTV
 		{ui.Key4, modeRenren},             // cycle back to Renren: plugins are 插件's

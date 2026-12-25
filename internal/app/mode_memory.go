@@ -31,6 +31,8 @@ func (a *app) canRestoreModeStage() bool {
 		return a.biliPlaying() && a.bili.player != nil || a.biliLivePlaying() && a.bili.live != nil
 	case modeYouTube:
 		return a.yt.player != nil
+	case modeAcfun:
+		return a.acfunPlaying(a.ac)
 	case modeRenren:
 		return a.rr.player != nil
 	case modeTVBox:

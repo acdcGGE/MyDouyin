@@ -160,6 +160,7 @@ const (
 	actQuickFanqie
 	actQuickXimalaya
 	actQuickRenren
+	actQuickAcfun
 	actBoostHold
 	actPanelTabNext
 	actPanelTabPrev
@@ -313,6 +314,7 @@ var keyActions = [actCount]keyAction{
 	actQuickFanqie:   {"quickFanqie", scopeWindow, "快速打开番茄小说", nil, func(a *app, _ *slot) { quickOpenModeFn(a, modeFanqie) }},
 	actQuickXimalaya: {"quickXimalaya", scopeWindow, "快速打开喜马拉雅", nil, func(a *app, _ *slot) { quickOpenModeFn(a, modeXimalaya) }},
 	actQuickRenren:   {"quickRenren", scopeWindow, "快速打开人人影视", nil, func(a *app, _ *slot) { quickOpenModeFn(a, modeRenren) }},
+	actQuickAcfun:    {"quickAcfun", scopeWindow, "快速打开 AcFun", nil, func(a *app, _ *slot) { quickOpenModeFn(a, modeAcfun) }},
 
 	actRotateVideo: {"rotateVideo", scopePlayer, "顺时针旋转画面 90°", key1(ui.KeyR), func(a *app, _ *slot) {
 		a.videoRotation.change(func(o *orientation) { o.turn(1) })
@@ -1065,6 +1067,8 @@ func (a *app) focusSearch(c *ui.Context, mode appMode) {
 		box = &a.ml.inputBox
 	case modeXimalaya:
 		box = &a.xm.searchBox
+	case modeAcfun:
+		box = &a.ac.searchBox
 	default:
 		p := a.activePlugin()
 		if p == nil || !p.hasCap(plugin.CapSearch) && !p.hasCap(plugin.CapAISearch) {
@@ -1277,6 +1281,11 @@ func (a *app) seekBy() (seek func(time.Duration), canResume, finished bool) {
 			xp := &a.xm.player
 			return a.xmSeekRelative, xp.paused && xp.audio != nil, xp.ended
 		}
+	case modeAcfun:
+		if a.acfunPlaying(a.ac) && a.ac.player != nil {
+			ap := a.ac.player
+			return func(d time.Duration) { a.acfunSkip(a.ac, d) }, ap.paused && ap.pl.vp != nil, ap.finished
+		}
 	default:
 		if a.mode.isPlugin() && a.pluginPlaying() {
 			if p := a.activePlugin(); p != nil && p.player != nil {
@@ -1327,6 +1336,10 @@ func (a *app) seekStart() {
 		a.tvSeek(a.tv.player, 0)
 	case modeXimalaya:
 		a.xmSeek(0)
+	case modeAcfun:
+		if a.ac != nil && a.ac.player != nil && a.ac.player.pl.vp != nil {
+			a.acfunSeek(a.ac, 0)
+		}
 	default:
 		p := a.activePlugin()
 		if p == nil || p.player == nil || p.player.pl.vp == nil || p.player.isLive() {
@@ -1376,7 +1389,7 @@ var quickOpenModeFn func(*app, appMode)
 
 var quickModeActionIDs = [...]keyActionID{
 	actQuickDouyin, actQuickBili, actQuickYouTube, actQuickTikTok, actQuickHongguo,
-	actQuickLive, actQuickTV, actQuickFanqie, actQuickXimalaya, actQuickRenren,
+	actQuickLive, actQuickTV, actQuickFanqie, actQuickXimalaya, actQuickRenren, actQuickAcfun,
 }
 
 func (a *app) quickModeKeys(c *ui.Context) {
