@@ -39,8 +39,7 @@
     "danmaku",
     "comments",
     "interact",
-    "cookie_auth",
-    "web_login"
+    "cookie_auth"
   ],
   "channels": [
     { "id": "home", "title": "推荐", "kind": "shelves" },

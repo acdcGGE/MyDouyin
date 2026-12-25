@@ -3,11 +3,11 @@
 // home/catalog/detail/search/suggest/danmaku/comments/interact/cookie_auth/web_login.
 
 import {
-  ACFUN, channels, rank, channelFeed, search, play, danmakus,
-  comments as apiComments, profile, importCookie as apiImportCookie,
-  logout as apiLogout, setLike, setFavorite,
+  ACFUN, UA, channels, rank, channelFeed, search, play, danmakus,
+  comments as apiComments, commentReplies as apiCommentReplies, profile,
+  importCookie as apiImportCookie, logout as apiLogout, setLike, setFavorite,
 } from "./api";
-import type { Video, Play } from "./api";
+import type { Video, Play, Comment } from "./api";
 
 declare const host: {
   config(): { baseUrl: string; proxyUrl: string; direct: boolean };
@@ -139,19 +139,32 @@ function cardOf(v: Video): CatalogCard {
   };
 }
 
-function detailCard(p: Play): CatalogCard {
+function detailCard(acID: string, p: Play): CatalogCard {
   return {
-    id: p.videoID,
-    work_id: p.videoID,
+    id: acID,
+    work_id: acID,
     title: p.title,
     content_kind: "video",
-    poster_url: "",
+    poster_url: p.cover,
     description: p.description,
     actors: p.author ? [p.author] : [],
+    remarks: p.uploadTime || undefined,
     playable: true,
+    duration_sec: p.duration,
     avatar_url: p.authorAvatar || undefined,
     author_id: p.authorID || undefined,
   };
+}
+
+function errText(e: any): string {
+  if (!e) return "未知错误";
+  return String(e.message || e);
+}
+
+// urlKind classifies a playable URL so the host picks the right media pipeline.
+// AcFun's ksPlayJson normally hands out HLS playlists (often with a query).
+function urlKind(raw: string): string {
+  return /\.m3u8(\?|$)/i.test(String(raw || "").trim()) ? "m3u8" : "mp4";
 }
 
 const PERIODS: Array<{ id: string; title: string }> = [
@@ -172,19 +185,36 @@ async function allChannels() {
   return cachedChannels;
 }
 
+interface LoadedPage {
+  items: Video[];
+  err: string;
+}
+
+async function loadPage(fn: () => Promise<{ items: Video[] }>): Promise<LoadedPage> {
+  try {
+    const pg = await fn();
+    return { items: pg.items, err: "" };
+  } catch (e) {
+    return { items: [], err: errText(e) };
+  }
+}
+
 export async function homeFeed(_cursor: string): Promise<any> {
   const sections: FeedSection[] = [];
   const chans = await allChannels();
-  const rankJobs = PERIODS.map((p) => rank(p.id, "0", "0").then((pg) => ({ p, pg })).catch(() => null));
   const firstChan = chans.length ? chans[0] : null;
-  const feedJob = firstChan
-    ? channelFeed(firstChan.children[0].id, 1, "createTime").then((pg) => pg).catch(() => null)
-    : Promise.resolve(null);
-  const results = await Promise.all([...rankJobs, feedJob]);
+  const jobs: Array<Promise<LoadedPage>> = PERIODS.map((p) => loadPage(() => rank(p.id, "0", "0")));
+  jobs.push(
+    firstChan
+      ? loadPage(() => channelFeed(firstChan.children[0].id, 1, "createTime"))
+      : Promise.resolve({ items: [], err: "" }),
+  );
+  const results = await Promise.all(jobs);
   let ok = 0;
+  const errs: string[] = [];
   for (let i = 0; i < PERIODS.length; i++) {
     const r = results[i];
-    if (r && r.pg.items.length) {
+    if (r.items.length) {
       ok++;
       sections.push({
         id: "rank-" + PERIODS[i].id,
@@ -192,12 +222,14 @@ export async function homeFeed(_cursor: string): Promise<any> {
         title: PERIODS[i].title,
         subtitle: "AcFun 全站榜单",
         more: "rank",
-        cards: r.pg.items.map(cardOf),
+        cards: r.items.map(cardOf),
       });
+    } else if (r.err) {
+      errs.push(r.err);
     }
   }
   const feed = results[PERIODS.length];
-  if (feed && feed.items.length) {
+  if (feed.items.length) {
     ok++;
     sections.push({
       id: "channel-latest",
@@ -207,8 +239,10 @@ export async function homeFeed(_cursor: string): Promise<any> {
       more: "channel",
       cards: feed.items.map(cardOf),
     });
+  } else if (feed.err) {
+    errs.push(feed.err);
   }
-  if (!ok) throw new Error("acfun: 首页加载失败");
+  if (!ok) throw new Error("acfun: 首页加载失败" + (errs.length ? "：" + errs[0] : ""));
   return { sections, next_cursor: "", has_more: false };
 }
 
@@ -221,8 +255,9 @@ export async function browseCatalog(q: BrowseQuery): Promise<BrowsePage> {
     const pg = await search(query, page);
     return { cards: pg.items.map(cardOf), page, has_more: pg.hasMore };
   }
-  const kind = q.kind || "";
   const filters = q.filters || {};
+  // A home section's 查看全部 opens its "more" list via filters.list.
+  const kind = q.kind || filters.list || "";
   if (kind === "rank") {
     const period = filters.period || q.sort || "day";
     const pg = await rank(period, filters.channel || "0", filters.subChannel || "0");
@@ -253,21 +288,28 @@ export async function suggest(prefix: string): Promise<any[]> {
 // ---------- detail / playback ----------
 
 export async function detail(variantID: string): Promise<WorkDetail> {
-  const p = await play(variantID);
-  host.kvSet("acfun:inner:" + p.videoID, variantID);
+  const acID = (variantID || "").trim();
+  const p = await play(acID);
+  host.kvSet("acfun:inner:" + p.videoID, acID);
   return {
-    card: detailCard(p),
+    card: detailCard(acID, p),
     description: p.description,
     tags: p.tags.map((t) => ({ label: t, action: "search", query: t })),
-    variants: [{ id: packToken(variantID, p.videoID), title: p.title }],
   };
 }
 
 export async function episodes(variantID: string, _offset: number, _limit: number): Promise<any> {
-  const p = await play(variantID);
-  host.kvSet("acfun:inner:" + p.videoID, variantID);
+  const acID = (variantID || "").trim();
+  const p = await play(acID);
+  host.kvSet("acfun:inner:" + p.videoID, acID);
   return {
-    episodes: [{ id: p.videoID, number: 1, title: p.title, token: packToken(variantID, p.videoID) }],
+    episodes: [{
+      id: p.videoID,
+      number: 1,
+      title: p.title,
+      token: packToken(acID, p.videoID),
+      duration_sec: p.duration,
+    }],
     offset: 0,
     limit: 1,
     total_count: 1,
@@ -283,7 +325,7 @@ export async function resolveEpisode(episodeToken: string): Promise<any> {
     provider_id: String(i),
     label: s.label,
     url: s.url,
-    url_kind: "mp4",
+    url_kind: urlKind(s.url),
   }));
   return {
     episode_id: innerID,
@@ -302,7 +344,7 @@ export async function resolvePlayable(episodeToken: string, preferredProviderID:
     provider_id: String(i),
     label: s.label,
     url: s.url,
-    url_kind: "mp4",
+    url_kind: urlKind(s.url),
   }));
   let chosen: LineOption | null = null;
   if (preferredProviderID) {
@@ -316,11 +358,14 @@ export async function resolvePlayable(episodeToken: string, preferredProviderID:
   if (!url) throw new Error("acfun: no playable stream");
   return {
     stream_url: url,
-    url_kind: "mp4",
+    url_kind: urlKind(url),
     provider_id: chosen ? chosen.provider_id : "",
     label: chosen ? chosen.label : p.quality,
     lines,
-    headers: { Referer: ACFUN + "/", "User-Agent": "Mozilla/5.0" },
+    headers: { Referer: ACFUN + "/", "User-Agent": UA },
+    episode_id: innerID,
+    episode_token: episodeToken,
+    display_name: p.title,
   };
 }
 
@@ -339,12 +384,8 @@ export async function danmaku(episodeID: string, emitBatch: (batch: DanmakuItem[
   return items;
 }
 
-export async function comments(workID: string, cursor: string, _rootCommentID: string, _replyCursor: string): Promise<any> {
-  // workID is the internal video id (EpisodeItem.ID); comments key off the ac id.
-  const acID = host.kvGet("acfun:inner:" + workID) || workID;
-  const page = Math.max(1, parseInt(cursor || "1", 10) || 1);
-  const result = await apiComments(acID, "9", page);
-  const items: CommentItem[] = result.items.map((c) => ({
+function commentItem(c: Comment): CommentItem {
+  return {
     id: c.id,
     author: c.author,
     avatar: c.avatar,
@@ -352,7 +393,31 @@ export async function comments(workID: string, cursor: string, _rootCommentID: s
     time_text: c.timeText,
     like_count: c.likeCount,
     reply_count: c.replyCount,
-  }));
+  };
+}
+
+export async function comments(workID: string, cursor: string, rootCommentID: string, replyCursor: string): Promise<any> {
+  // workID is usually the ac id; fall back through the inner→ac map for episode ids.
+  const acID = host.kvGet("acfun:inner:" + workID) || workID;
+  if (rootCommentID) {
+    const page = Math.max(1, parseInt(replyCursor || "1", 10) || 1);
+    const result = await apiCommentReplies(acID, "3", rootCommentID, page);
+    const replies = result.items.map((c) => ({
+      ...commentItem(c),
+      reply_to: c.replyToName || undefined,
+    }));
+    return {
+      comments: [],
+      root_id: rootCommentID,
+      replies,
+      reply_cursor: result.hasMore ? String(page + 1) : "",
+      reply_has_more: result.hasMore,
+    };
+  }
+  const page = Math.max(1, parseInt(cursor || "1", 10) || 1);
+  // AcFun comments on standalone videos use sourceType "3" keyed by the ac id.
+  const result = await apiComments(acID, "3", page);
+  const items: CommentItem[] = result.items.map(commentItem);
   return { comments: items, cursor: result.hasMore ? String(page + 1) : "", has_more: result.hasMore };
 }
 

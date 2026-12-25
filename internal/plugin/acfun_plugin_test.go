@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -36,6 +38,10 @@ func openTestAcFun(t *testing.T, baseURL string) (*scriptInstance, Manifest) {
 	return inst, m
 }
 
+type noCookieSession struct{}
+
+func (noCookieSession) Cookies(*url.URL) ([]*http.Cookie, error) { return nil, nil }
+
 func TestAcFunPluginBundleCompiles(t *testing.T) {
 	b, ok := BuiltinBundle("acfun")
 	if !ok {
@@ -58,11 +64,22 @@ func TestAcFunPluginBundleCompiles(t *testing.T) {
 	}
 	for _, capName := range []string{
 		CapHome, CapCatalog, CapDetail, CapSearch, CapSuggest, CapDanmaku,
-		CapComments, CapInteract, CapCookieAuth, CapWebLogin,
+		CapComments, CapInteract, CapCookieAuth,
 	} {
 		if !m.HasCapability(capName) {
 			t.Errorf("missing capability %q", capName)
 		}
+	}
+	// web_login turns every plugin fetch into a stripped same-origin GET that
+	// AcFun answers with 403; sign-in must go through cookie_auth's web login.
+	if m.HasCapability(CapWebLogin) || inst.net.webLogin {
+		t.Error("acfun must not declare web_login")
+	}
+	if LoginOrigin(m) != "" {
+		t.Errorf("LoginOrigin(acfun) = %q, want empty", LoginOrigin(m))
+	}
+	if UseWebSession(inst, noCookieSession{}) {
+		t.Error("UseWebSession must reject the acfun plugin")
 	}
 	for name, ok := range map[string]bool{
 		"homeFeed":        inst.compiled.hooks.homeFeed.ok,
@@ -92,7 +109,7 @@ func TestAcFunPluginBundleCompiles(t *testing.T) {
 }
 
 func TestAcFunPluginHooks(t *testing.T) {
-	const pageInfo = `{"dougaId":"12345","currentVideoId":"12345","title":"测试视频","description":"简介","tagList":[{"name":"动画"}],"user":{"name":"UP主","href":"/u/999","headUrl":"https://cdn.acfun.cn/a.png"},"currentVideoInfo":{"id":"998877","ksPlayJson":"{\"adaptationSet\":[{\"representation\":[{\"qualityType\":\"1080p\",\"qualityLabel\":\"1080P\",\"url\":\"https://vod.acfun.cn/video.mp4\"}]}]}"},"commentCount":3,"viewCount":12000,"danmakuCount":2,"likeCount":5,"stowCount":1,"createTime":"2026-01-01 00:00:00"}`
+	const pageInfo = `{"dougaId":"12345","currentVideoId":"12345","title":"测试视频","description":"简介","coverUrl":"https://cdn.acfun.cn/cover.jpg","durationMillis":185000,"tagList":[{"name":"动画"}],"user":{"name":"UP主","href":"/u/999","headUrl":"https://cdn.acfun.cn/a.png"},"currentVideoInfo":{"id":"998877","ksPlayJson":"{\"adaptationSet\":[{\"representation\":[{\"qualityType\":\"1080p\",\"qualityLabel\":\"1080P\",\"url\":\"https://vod.acfun.cn/video/index.m3u8?pkey=abc\"}]}]}"},"commentCount":3,"viewCount":12000,"danmakuCount":2,"likeCount":5,"stowCount":1,"createTime":"2026-01-01 00:00:00"}`
 	html := "<html><script>window.pageInfo = window.videoInfo = " + pageInfo + ";</script></html>"
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +118,12 @@ func TestAcFunPluginHooks(t *testing.T) {
 		case "/rest/pc-direct/page/queryNavigators":
 			_, _ = fmt.Fprint(w, `{"result":0,"data":[{"cid":"1","navName":"动画","children":[{"cid":"10","navName":"番剧"}]}]}`)
 		case "/rest/pc-direct/rank/channel":
+			switch r.URL.Query().Get("rankPeriod") {
+			case "DAY", "THREE_DAYS", "WEEK":
+			default:
+				_, _ = fmt.Fprint(w, `{"result":11,"error_msg":"bad rank period"}`)
+				return
+			}
 			_, _ = fmt.Fprint(w, `{"result":0,"rankList":[{"dougaId":"12345","contentTitle":"测试视频","videoCover":"https://cdn.acfun.cn/c.jpg","userName":"UP主","userId":"999","contributeTime":1767225600000,"duration":185000,"viewCount":12000}]}`)
 		case "/rest/pc-direct/channel/resource/query/match":
 			_, _ = fmt.Fprint(w, `{"result":0,"total":40,"feed":[{"dougaId":"12345","title":"测试视频","coverUrl":"https://cdn.acfun.cn/c.jpg","user":{"name":"UP主","id":"999"},"createTimeMillis":1767225600000,"durationMillis":185000}]}`)
@@ -112,7 +135,17 @@ func TestAcFunPluginHooks(t *testing.T) {
 		case "/rest/pc-direct/new-danmaku/list":
 			_, _ = fmt.Fprint(w, `{"result":0,"danmakus":[{"body":"前排","position":1200,"color":16777215,"mode":1}]}`)
 		case "/rest/pc-direct/comment/list":
-			_, _ = fmt.Fprint(w, `{"result":0,"totalCount":25,"commentList":[{"commentId":"c1","user":{"name":"路人","headUrl":"https://cdn.acfun.cn/u.png"},"content":"好玩","createTime":1767225600000,"likeCount":7,"replyCount":2,"floor":1}]}`)
+			if r.URL.Query().Get("sourceType") != "3" || r.URL.Query().Get("sourceId") != "12345" {
+				_, _ = fmt.Fprint(w, `{"result":11,"error_msg":"bad comment source"}`)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"result":0,"totalPage":2,"commentCount":25,"rootComments":[{"commentId":"c1","userName":"路人","avatarImage":"https://cdn.acfun.cn/u.png","content":"好玩","postDate":"1小时前","likeCount":7,"subCommentCount":2,"floor":1}]}`)
+		case "/rest/pc-direct/comment/sublist":
+			if r.URL.Query().Get("rootCommentId") != "c1" || r.URL.Query().Get("sourceType") != "3" {
+				_, _ = fmt.Fprint(w, `{"result":11,"error_msg":"bad reply source"}`)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"result":0,"totalPage":2,"subComments":[{"commentId":"r1","userName":"回复者","avatarImage":"https://cdn.acfun.cn/r.png","content":"回复内容","postDate":"刚刚","likeCount":1,"replyToUserName":"路人"}]}`)
 		case "/rest/pc-direct/user/personalInfo":
 			_, _ = fmt.Fprint(w, `{"result":0,"info":{"userId":"999","userName":"UP主","headUrl":"https://cdn.acfun.cn/a.png"}}`)
 		default:
@@ -127,6 +160,15 @@ func TestAcFunPluginHooks(t *testing.T) {
 	hf, err := inst.HomeFeed(ctx, "")
 	if err != nil || len(hf.Sections) == 0 {
 		t.Fatalf("HomeFeed: %v, sections=%d", err, len(hf.Sections))
+	}
+	var sectionIDs []string
+	for _, sec := range hf.Sections {
+		sectionIDs = append(sectionIDs, sec.ID)
+	}
+	for _, want := range []string{"rank-day", "rank-3d", "rank-week", "channel-latest"} {
+		if !slices.Contains(sectionIDs, want) {
+			t.Errorf("HomeFeed sections = %v, missing %s", sectionIDs, want)
+		}
 	}
 	found := false
 	for _, sec := range hf.Sections {
@@ -144,14 +186,27 @@ func TestAcFunPluginHooks(t *testing.T) {
 	if err != nil || len(bp.Cards) != 1 || bp.Cards[0].ID != "12345" {
 		t.Fatalf("BrowseCatalog: %v, cards=%+v", err, bp.Cards)
 	}
+	// A home section's 查看全部 opens the list named by More via Filters["list"].
+	for _, list := range []string{"rank", "channel"} {
+		pg, lerr := inst.BrowseCatalog(ctx, BrowseQuery{Filters: map[string]string{"list": list}})
+		if lerr != nil || len(pg.Cards) != 1 {
+			t.Errorf("BrowseCatalog(list=%s): err=%v cards=%d", list, lerr, len(pg.Cards))
+		}
+	}
 	sug, err := inst.Suggest(ctx, "测试")
 	if err != nil || len(sug) != 1 || sug[0].VariantID != "12345" {
 		t.Fatalf("Suggest: %v, sug=%+v", err, sug)
 	}
 
 	det, err := inst.Detail(ctx, "12345")
-	if err != nil || det.Card.Title != "测试视频" || det.Card.WorkID != "998877" {
+	if err != nil || det.Card.Title != "测试视频" || det.Card.ID != "12345" || det.Card.WorkID != "12345" {
 		t.Fatalf("Detail: %v, card=%+v", err, det.Card)
+	}
+	if det.Card.PosterURL != "https://cdn.acfun.cn/cover.jpg" || det.Card.DurationSec != 185 {
+		t.Fatalf("Detail cover/duration: %+v", det.Card)
+	}
+	if len(det.Variants) != 0 {
+		t.Fatalf("Detail variants should be empty, got %+v", det.Variants)
 	}
 	if len(det.Tags) != 1 || det.Tags[0].Label != "动画" {
 		t.Fatalf("Detail tags: %+v", det.Tags)
@@ -162,12 +217,18 @@ func TestAcFunPluginHooks(t *testing.T) {
 	}
 	tok := eps.Episodes[0].Token
 	ep, err := inst.ResolveEpisode(ctx, tok)
-	if err != nil || ep.EpisodeID != "998877" || len(ep.Lines) != 1 {
+	if err != nil || ep.EpisodeID != "998877" || len(ep.Lines) != 1 || ep.Lines[0].URLKind != "m3u8" {
 		t.Fatalf("ResolveEpisode: %v, ep=%+v", err, ep)
 	}
 	stream, err := inst.ResolvePlayable(ctx, tok, "")
-	if err != nil || !strings.Contains(stream.StreamURL, "vod.acfun.cn/video.mp4") {
+	if err != nil || !strings.Contains(stream.StreamURL, "vod.acfun.cn/video/index.m3u8") {
 		t.Fatalf("ResolvePlayable: %v, stream=%+v", err, stream)
+	}
+	if stream.URLKind != "m3u8" || stream.EpisodeID != "998877" || stream.EpisodeToken != tok {
+		t.Fatalf("ResolvePlayable kind/episode: %+v", stream)
+	}
+	if !strings.Contains(stream.Headers["User-Agent"], "Chrome/") || stream.Headers["Referer"] == "" {
+		t.Fatalf("ResolvePlayable headers: %+v", stream.Headers)
 	}
 	dm, err := inst.Danmaku(ctx, DanmakuRequest{EpisodeID: "998877"})
 	if err != nil || len(dm) != 1 || dm[0].Text != "前排" || dm[0].TimeMs != 1200 {
@@ -177,6 +238,13 @@ func TestAcFunPluginHooks(t *testing.T) {
 	cp, err := cm.Comments(ctx, "12345", "1", "", "")
 	if err != nil || len(cp.Comments) != 1 || cp.Comments[0].Text != "好玩" {
 		t.Fatalf("Comments: %v, cp=%+v", err, cp)
+	}
+	if !cp.HasMore || cp.Cursor != "2" || cp.Comments[0].Author != "路人" || cp.Comments[0].Avatar != "https://cdn.acfun.cn/u.png" || cp.Comments[0].ReplyCount != 2 {
+		t.Fatalf("Comments page: %+v", cp)
+	}
+	rep, err := cm.Comments(ctx, "12345", "", "c1", "")
+	if err != nil || len(rep.Comments) != 0 || len(rep.Replies) != 1 || rep.Replies[0].Text != "回复内容" || rep.Replies[0].ReplyTo != "路人" || !rep.ReplyHasMore || rep.ReplyCursor != "2" {
+		t.Fatalf("CommentReplies: %v, rep=%+v", err, rep)
 	}
 	var ia Interactor = inst
 	if err := ia.Interact(ctx, "12345", InteractLike, true); err != nil {
@@ -192,5 +260,17 @@ func TestAcFunPluginHooks(t *testing.T) {
 	raw, _ := json.Marshal(hf)
 	if !strings.Contains(string(raw), "测试视频") {
 		t.Fatalf("HomeFeed marshal: %s", raw)
+	}
+}
+
+func TestAcFunPluginHomeFeedErrorKeepsReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "blocked", http.StatusForbidden)
+	}))
+	defer srv.Close()
+	inst, _ := openTestAcFun(t, srv.URL)
+	_, err := inst.HomeFeed(context.Background(), "")
+	if err == nil || !strings.Contains(err.Error(), "首页加载失败") || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("HomeFeed error = %v, want 首页加载失败 with HTTP 403 reason", err)
 	}
 }

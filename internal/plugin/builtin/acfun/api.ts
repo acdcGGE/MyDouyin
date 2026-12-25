@@ -51,6 +51,8 @@ export interface Play {
   sources: Source[];
   title: string;
   description: string;
+  cover: string;
+  duration: number; // seconds
   tags: string[];
   author: string;
   authorID: string;
@@ -82,6 +84,7 @@ export interface Comment {
   likeCount: number;
   replyCount: number;
   floor: number;
+  replyToName?: string;
 }
 
 export interface Account {
@@ -151,9 +154,15 @@ function browserHeaders(url: string, extra?: Record<string, string>): Record<str
   return h;
 }
 
+const FETCH_TIMEOUT_MS = 15000;
+
 async function request(url: string, method: string, body?: string, extra?: Record<string, string>): Promise<string> {
   const headers = browserHeaders(url, extra);
-  const resp = await fetch(url, { method, headers, body });
+  const opts: any = { method, headers, body };
+  if (typeof AbortSignal !== "undefined" && typeof (AbortSignal as any).timeout === "function") {
+    opts.signal = (AbortSignal as any).timeout(FETCH_TIMEOUT_MS);
+  }
+  const resp = await fetch(url, opts);
   if (!resp.ok) throw new Error("acfun: HTTP " + resp.status);
   return await resp.text();
 }
@@ -189,13 +198,20 @@ export async function channels(): Promise<Array<{ id: string; name: string; chil
   return out;
 }
 
+// rankPeriod maps the plugin's short period ids to the values AcFun's rank
+// endpoint expects; an unknown period falls back to the daily ranking.
+function rankPeriod(period: string): string {
+  const p = String(period || "").trim().toLowerCase();
+  if (p === "3d" || p === "three_days") return "THREE_DAYS";
+  if (p === "week") return "WEEK";
+  return "DAY";
+}
+
 export async function rank(period: string, channelID: string, subChannelID: string): Promise<Page> {
-  let p = period;
-  if (p !== "day" && p !== "3d" && p !== "week") p = "day";
   const q: Array<[string, string]> = [
     ["channelId", channelID || "0"],
     ["subChannelId", subChannelID || "0"],
-    ["rankPeriod", p],
+    ["rankPeriod", rankPeriod(period)],
     ["rankLimit", "50"],
   ];
   const env = await getJSON("/rest/pc-direct/rank/channel", q);
@@ -320,7 +336,7 @@ function sourceRank(t: string): number {
     case "1080p+": return 5;
     case "1080p": return 4;
     case "720p": return 3;
-    case "480p": return 2;
+    case "540p": case "480p": return 2;
   }
   return 1;
 }
@@ -385,6 +401,8 @@ export async function play(acID: string): Promise<Play> {
     sources,
     title: plainText(info.title),
     description: plainText(info.description),
+    cover: cleanCover(info.coverUrl) || cleanCover(info.videoCover),
+    duration: Math.round((Number(info.durationMillis) || 0) / 1000),
     tags: (info.tagList || []).map((t: any) => plainText(t.name)),
     author: plainText(info.user && info.user.name),
     authorID: String(info.user && info.user.href || "").replace(/.*\/u\//, "").replace(/\D/g, ""),
@@ -424,6 +442,22 @@ export async function danmakus(videoID: string): Promise<Danmaku[]> {
 
 // ---------- comments ----------
 
+function mapComment(c: any): Comment {
+  const user = (c && c.user) || {};
+  const head = (c && c.userHeadImgs) || {};
+  return {
+    id: flex(c && c.commentId),
+    author: plainText(c && c.userName) || plainText(user.name),
+    avatar: cleanCover(c && c.avatarImage) || cleanCover(head.thumbnailImageCdnUrl) || cleanCover(c && c.headUrl) || cleanCover(user.headUrl),
+    text: plainText(c && c.content),
+    timeText: flex(c && c.postDate) || dateOfMillis(Number(c && c.timestamp) || 0),
+    likeCount: Number(c && c.likeCount) || 0,
+    replyCount: Number((c && (c.subCommentCount || c.replyCount)) || 0) || 0,
+    floor: Number(c && c.floor) || 0,
+    replyToName: plainText(c && c.replyToUserName) || undefined,
+  };
+}
+
 export async function comments(sourceID: string, sourceType: string, page: number): Promise<{ items: Comment[]; hasMore: boolean; page: number }> {
   const p = String(Math.max(1, page));
   const env = await getJSON("/rest/pc-direct/comment/list", [
@@ -434,22 +468,31 @@ export async function comments(sourceID: string, sourceType: string, page: numbe
     ["sortType", "1"],
     ["limit", "20"],
   ]);
-  if (env.result !== 0) throw new Error("acfun: comments failed");
+  if (env.result !== 0) throw new Error("acfun: " + (env.error_msg || "comments failed"));
+  // AcFun returns the floor list under rootComments.
+  const list = env.rootComments || env.commentList || [];
   const items: Comment[] = [];
-  for (const c of (env.commentList || [])) {
-    const user = c.user || {};
-    items.push({
-      id: flex(c.commentId),
-      author: plainText(user.name),
-      avatar: cleanCover(user.headUrl),
-      text: plainText(c.content),
-      timeText: dateOfMillis(c.createTime),
-      likeCount: Number(c.likeCount) || 0,
-      replyCount: Number(c.replyCount) || 0,
-      floor: Number(c.floor) || 0,
-    });
-  }
-  return { items, hasMore: (env.totalCount || 0) > page * 20, page };
+  for (const c of list) items.push(mapComment(c));
+  const totalPage = Number(env.totalPage) || 0;
+  const hasMore = totalPage > 0 ? page < totalPage : (Number(env.commentCount) || 0) > page * 20;
+  return { items, hasMore, page };
+}
+
+// commentReplies lists the replies under one root comment; page starts at 1.
+export async function commentReplies(sourceID: string, sourceType: string, rootCommentID: string, page: number): Promise<{ items: Comment[]; hasMore: boolean; page: number }> {
+  const p = String(Math.max(1, page));
+  const env = await getJSON("/rest/pc-direct/comment/sublist", [
+    ["sourceId", sourceID],
+    ["sourceType", sourceType],
+    ["rootCommentId", rootCommentID],
+    ["page", p],
+    ["limit", "20"],
+  ]);
+  if (env.result !== 0) throw new Error("acfun: " + (env.error_msg || "comment replies failed"));
+  const items: Comment[] = [];
+  for (const c of (env.subComments || [])) items.push(mapComment(c));
+  const totalPage = Number(env.totalPage) || 0;
+  return { items, hasMore: page < totalPage, page };
 }
 
 // ---------- auth / interaction ----------
