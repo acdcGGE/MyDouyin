@@ -1,6 +1,6 @@
 {
   "id": "myacfun",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "name": "MyAcFun",
   "label": "AcFun 插件版",
   "aliases": [
@@ -12,7 +12,7 @@
   "entry": "plugin.ts",
   "icon": "icon.svg",
   "iconPng": "icon.png",
-  "searchHint": "搜索视频、UP 主，或粘贴 acfun.cn/v/ac... 链接直开…",
+  "searchHint": "搜索视频、文章、UP 主、剧场与直播，或粘贴 acfun.cn/v/ac... 链接直开…",
   "network": {
     "baseUrl": "https://www.acfun.cn",
     "loginUrl": "https://www.acfun.cn/login/",
@@ -24,7 +24,8 @@
       "id.app.acfun.cn",
       "api.kuaishouzt.com",
       "kuaishouzt.com",
-      "message.acfun.cn"
+      "message.acfun.cn",
+      "live.acfun.cn"
     ],
     "imageReferer": "https://www.acfun.cn/"
   },
@@ -45,8 +46,11 @@
     "suggest",
     "danmaku",
     "comments",
+    "comment_post",
     "interact",
-    "cookie_auth"
+    "cookie_auth",
+    "qr_login",
+    "settings"
   ],
   "channels": [
     {
@@ -63,18 +67,28 @@
           "key": "period",
           "label": "周期",
           "options": [
-            {
-              "value": "day",
-              "label": "日榜"
-            },
-            {
-              "value": "3d",
-              "label": "三日榜"
-            },
-            {
-              "value": "week",
-              "label": "周榜"
-            }
+            { "value": "all", "label": "全部" },
+            { "value": "day", "label": "日榜" },
+            { "value": "3d", "label": "三日榜" },
+            { "value": "week", "label": "周榜" }
+          ]
+        },
+        {
+          "key": "channel",
+          "label": "分区",
+          "options": [
+            { "value": "0", "label": "全站综合" },
+            { "value": "1", "label": "动画" },
+            { "value": "60", "label": "娱乐" },
+            { "value": "201", "label": "生活" },
+            { "value": "58", "label": "音乐" },
+            { "value": "123", "label": "舞蹈·偶像" },
+            { "value": "59", "label": "游戏" },
+            { "value": "70", "label": "科技" },
+            { "value": "68", "label": "影视" },
+            { "value": "69", "label": "体育" },
+            { "value": "125", "label": "鱼塘" },
+            { "value": "63", "label": "文章" }
           ]
         }
       ]
@@ -82,7 +96,228 @@
     {
       "id": "channel",
       "title": "分区",
+      "kind": "grid",
+      "filters": [
+        {
+          "key": "period",
+          "label": "周期",
+          "options": [
+            { "value": "all", "label": "全部" },
+            { "value": "day", "label": "日榜" },
+            { "value": "3d", "label": "三日榜" },
+            { "value": "week", "label": "周榜" }
+          ]
+        },
+        {
+          "key": "channel",
+          "label": "分区",
+          "options": [
+            { "value": "0", "label": "全站综合" },
+            { "value": "1", "label": "动画" },
+            { "value": "60", "label": "娱乐" },
+            { "value": "201", "label": "生活" },
+            { "value": "58", "label": "音乐" },
+            { "value": "123", "label": "舞蹈·偶像" },
+            { "value": "59", "label": "游戏" },
+            { "value": "70", "label": "科技" },
+            { "value": "68", "label": "影视" },
+            { "value": "69", "label": "体育" },
+            { "value": "125", "label": "鱼塘" },
+            { "value": "63", "label": "文章" }
+          ]
+        },
+        {
+          "key": "sort",
+          "label": "排序",
+          "options": [
+            { "value": "createTime", "label": "最新" },
+            { "value": "viewCount", "label": "最多播放" },
+            { "value": "commentCount", "label": "最多评论" },
+            { "value": "danmakuCount", "label": "最多弹幕" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dynamic",
+      "title": "动态",
       "kind": "grid"
+    },
+    {
+      "id": "live",
+      "title": "直播",
+      "kind": "grid",
+      "filters": [
+        {
+          "key": "liveTab",
+          "label": "直播",
+          "options": [
+            { "value": "all", "label": "全部直播" },
+            { "value": "follow", "label": "关注直播" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "theater",
+      "title": "剧场",
+      "kind": "grid",
+      "filters": [
+        {
+          "key": "theaterKind",
+          "label": "类型",
+          "options": [
+            { "value": "60", "label": "全部" },
+            { "value": "61", "label": "番剧" },
+            { "value": "62", "label": "电视剧" },
+            { "value": "63", "label": "真人短剧" },
+            { "value": "64", "label": "漫剧" },
+            { "value": "65", "label": "AI剧" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "article",
+      "title": "文章",
+      "kind": "grid"
+    },
+    {
+      "id": "monkey",
+      "title": "猴子推荐",
+      "kind": "grid",
+      "filters": [
+        {
+          "key": "monkeyTab",
+          "label": "推荐",
+          "options": [
+            { "value": "daily", "label": "每日推荐" },
+            { "value": "banana", "label": "视频香蕉榜" },
+            { "value": "banana_article", "label": "文章香蕉榜" }
+          ]
+        },
+        {
+          "key": "period",
+          "label": "周期",
+          "options": [
+            { "value": "day", "label": "日榜" },
+            { "value": "3d", "label": "三日榜" },
+            { "value": "week", "label": "周榜" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mine",
+      "title": "我的",
+      "kind": "grid",
+      "filters": [
+        {
+          "key": "mineTab",
+          "label": "我的",
+          "options": [
+            { "value": "history", "label": "观看历史" },
+            { "value": "favorites", "label": "我的收藏" },
+            { "value": "favfolders", "label": "收藏夹" },
+            { "value": "shows", "label": "我的追剧" },
+            { "value": "notices", "label": "我的消息" }
+          ]
+        },
+        {
+          "key": "noticesKind",
+          "label": "消息类型",
+          "options": [
+            { "value": "comments", "label": "评论" },
+            { "value": "mentions", "label": "@我的" },
+            { "value": "likes", "label": "赞" },
+            { "value": "notices", "label": "公告" }
+          ]
+        }
+      ]
+    }
+  ],
+  "catalogFilters": [
+    {
+      "key": "kind",
+      "label": "版块",
+      "options": [
+        { "value": "all", "label": "全部视频" },
+        { "value": "rank", "label": "排行榜" },
+        { "value": "channel", "label": "分区" },
+        { "value": "dynamic", "label": "关注动态" },
+        { "value": "live", "label": "直播" },
+        { "value": "live_follow", "label": "关注直播" },
+        { "value": "theater", "label": "剧场" },
+        { "value": "article", "label": "文章" },
+        { "value": "monkey", "label": "猴子推荐" },
+        { "value": "monkey_banana", "label": "视频香蕉榜" },
+        { "value": "monkey_banana_article", "label": "文章香蕉榜" },
+        { "value": "mine_history", "label": "观看历史" },
+        { "value": "mine_favorites", "label": "我的收藏" },
+        { "value": "mine_favfolders", "label": "收藏夹" },
+        { "value": "mine_shows", "label": "我的追剧" },
+        { "value": "mine_notices", "label": "我的消息" }
+      ]
+    },
+    {
+      "key": "period",
+      "label": "周期",
+      "options": [
+        { "value": "all", "label": "全部" },
+        { "value": "day", "label": "日榜" },
+        { "value": "3d", "label": "三日榜" },
+        { "value": "week", "label": "周榜" }
+      ]
+    },
+    {
+      "key": "channel",
+      "label": "分区",
+      "options": [
+        { "value": "0", "label": "全站综合" },
+        { "value": "1", "label": "动画" },
+        { "value": "60", "label": "娱乐" },
+        { "value": "201", "label": "生活" },
+        { "value": "58", "label": "音乐" },
+        { "value": "123", "label": "舞蹈·偶像" },
+        { "value": "59", "label": "游戏" },
+        { "value": "70", "label": "科技" },
+        { "value": "68", "label": "影视" },
+        { "value": "69", "label": "体育" },
+        { "value": "125", "label": "鱼塘" },
+        { "value": "63", "label": "文章" }
+      ]
+    },
+    {
+      "key": "sort",
+      "label": "排序",
+      "options": [
+        { "value": "createTime", "label": "最新" },
+        { "value": "viewCount", "label": "最多播放" },
+        { "value": "commentCount", "label": "最多评论" },
+        { "value": "danmakuCount", "label": "最多弹幕" }
+      ]
+    },
+    {
+      "key": "theaterKind",
+      "label": "剧场类型",
+      "options": [
+        { "value": "60", "label": "全部" },
+        { "value": "61", "label": "番剧" },
+        { "value": "62", "label": "电视剧" },
+        { "value": "63", "label": "真人短剧" },
+        { "value": "64", "label": "漫剧" },
+        { "value": "65", "label": "AI剧" }
+      ]
+    },
+    {
+      "key": "noticesKind",
+      "label": "消息类型",
+      "options": [
+        { "value": "comments", "label": "评论" },
+        { "value": "mentions", "label": "@我的" },
+        { "value": "likes", "label": "赞" },
+        { "value": "notices", "label": "公告" }
+      ]
     }
   ],
   "open": {

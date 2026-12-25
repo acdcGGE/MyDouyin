@@ -1,6 +1,23 @@
-// api.ts — AcFun Web API client for the MyAcFun plugin.
+// api.ts — AcFun Web API client core for the MyAcFun plugin.
 // Endpoints mirror internal/acfun/client.go: JSON REST under /rest/pc-direct,
 // pageInfo/ksPlayJson embedded in /v/ac<id> HTML, JSON danmaku, cookie auth.
+// Feature modules: api-user.ts, api-mine.ts, api-live.ts, api-theater.ts.
+
+import {
+  ACFUN, UA, LIVE_ORIGIN, apiBase, externalOrigin, flex, plainText, cleanCover, countOf,
+  dateOfMillis, parseClock, formEncode, browserHeaders, request, getJSON,
+  postForm, resultError, extractJSONObject, parsePageInfo, streamSources,
+  pickStream, trimMediaURL,
+} from "./core";
+import type { Source } from "./core";
+
+export {
+  ACFUN, UA, LIVE_ORIGIN, apiBase, externalOrigin, flex, plainText, cleanCover, countOf,
+  dateOfMillis, parseClock, formEncode, browserHeaders, request, getJSON,
+  postForm, getText, resultError, extractJSONObject, parsePageInfo,
+  streamSources, pickStream, trimMediaURL,
+} from "./core";
+export type { Source } from "./core";
 
 declare const host: {
   config(): { baseUrl: string; proxyUrl: string; direct: boolean };
@@ -9,16 +26,6 @@ declare const host: {
   clearCookies(): void;
   nowMillis(): number;
 };
-
-export const ACFUN = "https://www.acfun.cn";
-export const UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
-
-export function apiBase(): string {
-  const b = (host.config().baseUrl || "").trim().replace(/\/+$/, "");
-  if (!b || b === ACFUN) return ACFUN;
-  return b;
-}
 
 // ---------- shared types ----------
 
@@ -37,12 +44,6 @@ export interface Page {
   items: Video[];
   hasMore: boolean;
   page: number;
-}
-
-export interface Source {
-  label: string;
-  type: string;
-  url: string;
 }
 
 export interface Play {
@@ -66,6 +67,9 @@ export interface Play {
   likeCount: number;
   favoriteCount: number;
   uploadTime: string;
+  isBangumi?: boolean;
+  bangumiID?: string;
+  mkey?: string;
 }
 
 export interface Danmaku {
@@ -85,6 +89,7 @@ export interface Comment {
   replyCount: number;
   floor: number;
   replyToName?: string;
+  userId?: string;
 }
 
 export interface Account {
@@ -92,92 +97,8 @@ export interface Account {
   userID: string;
   name: string;
   avatar: string;
-}
-
-// ---------- helpers ----------
-
-function flex(v: any): string {
-  if (v === null || v === undefined) return "";
-  if (typeof v === "string") return v.trim();
-  if (typeof v === "number" || typeof v === "boolean") return String(v);
-  return "";
-}
-
-function plainText(s: string): string {
-  return String(s || "").replace(/<[^>]*>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').trim();
-}
-
-function cleanCover(s: string): string {
-  const u = String(s || "").replace(/^https?:/, "https:").trim();
-  if (!/^https?:\/\//.test(u)) return "";
-  return u;
-}
-
-function countOf(v: any): number {
-  const s = flex(v).replace(/,/g, "");
-  if (/^\d+$/.test(s)) return parseInt(s, 10);
-  const m = s.match(/(\d+(?:\.\d+)?)\s*([万千亿])/);
-  if (!m) return 0;
-  const mult: Record<string, number> = { 万: 10000, 千: 1000, 亿: 100000000 };
-  return Math.round(parseFloat(m[1]) * (mult[m[2]] || 1));
-}
-
-function dateOfMillis(ms: number): string {
-  if (!ms || ms <= 0) return "";
-  const d = new Date(ms > 1e12 ? ms : ms * 1000);
-  if (isNaN(d.getTime())) return "";
-  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-}
-
-function parseClock(s: string): number {
-  const parts = String(s || "").split(":").map((x) => parseInt(x, 10) || 0);
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
-  return 0;
-}
-
-function formEncode(pairs: Array<[string, string]>): string {
-  return pairs.map(([k, v]) => encodeURIComponent(k) + "=" + encodeURIComponent(v)).join("&");
-}
-
-function browserHeaders(url: string, extra?: Record<string, string>): Record<string, string> {
-  const origin = new URL(url).origin;
-  const h: Record<string, string> = {
-    "User-Agent": UA,
-    Accept: "application/json, text/plain, */*",
-    Referer: ACFUN + "/",
-    Origin: origin,
-  };
-  const ck = host.getCookieHeader(url);
-  if (ck) h["Cookie"] = ck;
-  if (extra) for (const k in extra) h[k] = extra[k];
-  return h;
-}
-
-const FETCH_TIMEOUT_MS = 15000;
-
-async function request(url: string, method: string, body?: string, extra?: Record<string, string>): Promise<string> {
-  const headers = browserHeaders(url, extra);
-  const opts: any = { method, headers, body };
-  if (typeof AbortSignal !== "undefined" && typeof (AbortSignal as any).timeout === "function") {
-    opts.signal = (AbortSignal as any).timeout(FETCH_TIMEOUT_MS);
-  }
-  const resp = await fetch(url, opts);
-  if (!resp.ok) throw new Error("acfun: HTTP " + resp.status);
-  return await resp.text();
-}
-
-async function getJSON(path: string, params?: Array<[string, string]>): Promise<any> {
-  let url = apiBase() + path;
-  if (params && params.length) url += "?" + formEncode(params);
-  return JSON.parse(await request(url, "GET"));
-}
-
-async function postForm(path: string, form: Array<[string, string]>, absolute?: string): Promise<any> {
-  const url = (absolute || apiBase()) + path;
-  return JSON.parse(await request(url, "POST", formEncode(form), {
-    "Content-Type": "application/x-www-form-urlencoded",
-  }));
+  checkedIn?: boolean;
+  bananas?: number;
 }
 
 // ---------- channels / rank / feed ----------
@@ -186,10 +107,10 @@ export async function channels(): Promise<Array<{ id: string; name: string; chil
   const env = await getJSON("/rest/pc-direct/page/queryNavigators");
   if (env.result !== 0) throw new Error("acfun: channels failed");
   const out: Array<{ id: string; name: string; children: Array<{ id: string; name: string }> }> = [];
-  for (const n of (env.data || [])) {
+  for (const n of env.data || []) {
     const id = flex(n.cid);
     const children: Array<{ id: string; name: string }> = [];
-    for (const c of (n.children || [])) {
+    for (const c of n.children || []) {
       const kid = flex(c.cid);
       if (kid && kid !== "0") children.push({ id: kid, name: plainText(c.navName) });
     }
@@ -200,7 +121,7 @@ export async function channels(): Promise<Array<{ id: string; name: string; chil
 
 // rankPeriod maps the plugin's short period ids to the values AcFun's rank
 // endpoint expects; an unknown period falls back to the daily ranking.
-function rankPeriod(period: string): string {
+export function rankPeriod(period: string): string {
   const p = String(period || "").trim().toLowerCase();
   if (p === "3d" || p === "three_days") return "THREE_DAYS";
   if (p === "week") return "WEEK";
@@ -218,22 +139,28 @@ export async function rank(period: string, channelID: string, subChannelID: stri
   if (env.result !== 0) throw new Error("acfun: rank failed");
   const seen: Record<string, boolean> = {};
   const items: Video[] = [];
-  for (const it of (env.rankList || [])) {
-    const id = flex(it.dougaId);
-    const title = plainText(it.contentTitle) || plainText(it.title);
-    const cover = cleanCover(it.videoCover) || cleanCover(it.coverUrl);
-    if (!id || !title || !cover || seen[id]) continue;
-    seen[id] = true;
-    items.push({
-      id, title, cover,
-      author: plainText(it.userName),
-      authorID: flex(it.userId),
-      date: dateOfMillis(it.contributeTime),
-      duration: Math.round((it.duration || 0) / 1000),
-      views: countOf(it.viewCount) ? String(countOf(it.viewCount)) : "",
-    });
+  for (const it of env.rankList || []) {
+    const video = mapRankVideo(it);
+    if (!video || seen[video.id]) continue;
+    seen[video.id] = true;
+    items.push(video);
   }
   return { items, hasMore: false, page: 1 };
+}
+
+export function mapRankVideo(it: any): Video | null {
+  const id = flex(it.dougaId);
+  const title = plainText(it.contentTitle) || plainText(it.title);
+  const cover = cleanCover(it.videoCover) || cleanCover(it.coverUrl);
+  if (!id || !title || !cover) return null;
+  return {
+    id, title, cover,
+    author: plainText(it.userName),
+    authorID: flex(it.userId),
+    date: dateOfMillis(it.contributeTime),
+    duration: Math.round((it.duration || 0) / 1000),
+    views: countOf(it.viewCount) ? String(countOf(it.viewCount)) : "",
+  };
 }
 
 export async function channelFeed(channelID: string, page: number, sortField: string): Promise<Page> {
@@ -246,7 +173,7 @@ export async function channelFeed(channelID: string, page: number, sortField: st
   if (env.result !== 0) throw new Error("acfun: channel videos failed");
   const seen: Record<string, boolean> = {};
   const items: Video[] = [];
-  for (const it of (env.feed || [])) {
+  for (const it of env.feed || []) {
     const id = flex(it.dougaId);
     const title = plainText(it.title);
     const cover = cleanCover(it.coverUrl);
@@ -270,7 +197,7 @@ export async function search(keyword: string, page: number): Promise<Page> {
   if (env.result !== 0) throw new Error("acfun: search failed");
   const seen: Record<string, boolean> = {};
   const items: Video[] = [];
-  for (const it of (env.videoList || [])) {
+  for (const it of env.videoList || []) {
     // contentId is the ac id of the /v/ac<id> page; videoId is the internal stream id.
     const id = flex(it.contentId) || flex(it.videoId);
     const title = plainText(it.title) || plainText(it.emTitle);
@@ -292,95 +219,8 @@ export async function search(keyword: string, page: number): Promise<Page> {
 
 // ---------- pageInfo + playable stream ----------
 
-const PAGE_INFO_PREFIXES = [
-  "window.pageInfo = window.videoInfo = ",
-  "window.pageInfo = window.bangumiData = ",
-];
-
-// extractJSONObject scans a balanced JSON object, ignoring braces inside strings.
-export function extractJSONObject(text: string, start: number): any {
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  let end = -1;
-  for (let j = start; j < text.length; j++) {
-    const ch = text.charAt(j);
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') inString = true;
-    else if (ch === "{") depth++;
-    else if (ch === "}") {
-      depth--;
-      if (depth === 0) { end = j + 1; break; }
-    }
-  }
-  if (end < 0) throw new Error("acfun: truncated page data");
-  return JSON.parse(text.slice(start, end));
-}
-
-export function parsePageInfo(html: string): any {
-  for (const p of PAGE_INFO_PREFIXES) {
-    const i = html.indexOf(p);
-    if (i >= 0) return extractJSONObject(html, i + p.length);
-  }
-  throw new Error("acfun: no page data");
-}
-
-function sourceRank(t: string): number {
-  switch (String(t || "").toLowerCase()) {
-    case "4k": case "2160p": return 6;
-    case "1080p+": return 5;
-    case "1080p": return 4;
-    case "720p": return 3;
-    case "540p": case "480p": return 2;
-  }
-  return 1;
-}
-
-function streamSources(ks: any): Source[] {
-  const out: Source[] = [];
-  const seen: Record<string, boolean> = {};
-  for (const set of (ks.adaptationSet || [])) {
-    for (const r of (set.representation || [])) {
-      const u = trimMediaURL(r.url);
-      if (!u || seen[u]) continue;
-      seen[u] = true;
-      const typ = String(r.qualityType || "").trim();
-      const label = String(r.qualityLabel || "").trim() || typ.toUpperCase() || "默认";
-      out.push({ label, type: typ, url: u });
-    }
-  }
-  out.sort((a, b) => sourceRank(b.type) - sourceRank(a.type));
-  return out;
-}
-
-function trimMediaURL(raw: string): string {
-  const u = String(raw || "").trim();
-  try {
-    const p = new URL(u);
-    if (p.protocol !== "https:" || !p.host) return "";
-    return u;
-  } catch (_) {
-    return "";
-  }
-}
-
-function pickStream(sources: Source[]): { url: string; quality: string } {
-  for (const want of ["1080p+", "1080p", "720p", "480p"]) {
-    for (const s of sources) {
-      if (s.type.toLowerCase() === want && s.url) return { url: s.url, quality: s.label };
-    }
-  }
-  if (sources.length) return { url: sources[0].url, quality: sources[0].label };
-  return { url: "", quality: "" };
-}
-
 export async function play(acID: string): Promise<Play> {
-  const html = await request(apiBase() + "/v/ac" + acID, "GET");
+  const html = await request(apiBase() + "/v/ac" + acID, "GET", undefined, undefined, true);
   const info = parsePageInfo(html);
   const dougaMatches = flex(info.dougaId) === acID;
   const currentMatches = flex(info.currentVideoId) === acID;
@@ -405,7 +245,7 @@ export async function play(acID: string): Promise<Play> {
     duration: Math.round((Number(info.durationMillis) || 0) / 1000),
     tags: (info.tagList || []).map((t: any) => plainText(t.name)),
     author: plainText(info.user && info.user.name),
-    authorID: String(info.user && info.user.href || "").replace(/.*\/u\//, "").replace(/\D/g, ""),
+    authorID: String((info.user && info.user.href) || "").replace(/.*\/u\//, "").replace(/\D/g, ""),
     authorAvatar: cleanCover(info.user && info.user.headUrl),
     // Danmaku keys off the internal video id, not the ac id in the page URL.
     videoID: flex(cvi.id) || flex(info.dougaId) || flex(info.currentVideoId) || acID,
@@ -432,7 +272,7 @@ export async function danmakus(videoID: string): Promise<Danmaku[]> {
   ]);
   if (env.result !== 0) throw new Error("acfun: danmaku failed");
   const out: Danmaku[] = [];
-  for (const it of (env.danmakus || [])) {
+  for (const it of env.danmakus || []) {
     const body = String(it.body || "").trim();
     if (!body) continue;
     out.push({ body, position: Number(it.position) || 0, color: Number(it.color) || 0, mode: Number(it.mode) || 1 });
@@ -442,7 +282,7 @@ export async function danmakus(videoID: string): Promise<Danmaku[]> {
 
 // ---------- comments ----------
 
-function mapComment(c: any): Comment {
+export function mapComment(c: any): Comment {
   const user = (c && c.user) || {};
   const head = (c && c.userHeadImgs) || {};
   return {
@@ -455,6 +295,7 @@ function mapComment(c: any): Comment {
     replyCount: Number((c && (c.subCommentCount || c.replyCount)) || 0) || 0,
     floor: Number(c && c.floor) || 0,
     replyToName: plainText(c && c.replyToUserName) || undefined,
+    userId: flex(c && c.userId),
   };
 }
 
@@ -490,7 +331,7 @@ export async function commentReplies(sourceID: string, sourceType: string, rootC
   ]);
   if (env.result !== 0) throw new Error("acfun: " + (env.error_msg || "comment replies failed"));
   const items: Comment[] = [];
-  for (const c of (env.subComments || [])) items.push(mapComment(c));
+  for (const c of env.subComments || []) items.push(mapComment(c));
   const totalPage = Number(env.totalPage) || 0;
   return { items, hasMore: page < totalPage, page };
 }
@@ -507,6 +348,8 @@ export async function profile(): Promise<Account> {
     userID: flex(info.userId) || flex(uinfo.userId),
     name: plainText(info.userName) || plainText(uinfo.userName) || "AcFun 账号",
     avatar: cleanCover(info.headUrl) || cleanCover(info.userImg) || cleanCover(uinfo.userImg),
+    checkedIn: !!info.signIn,
+    bananas: countOf(info.banana),
   };
 }
 
@@ -518,8 +361,8 @@ export function logout(): void {
   host.clearCookies();
 }
 
-async function interactToken(): Promise<{ userID: string; token: string }> {
-  const env = await postForm("/rest/web/token/get", [["sid", "acfun.midground.api"]], "https://id.app.acfun.cn");
+export async function interactToken(): Promise<{ userID: string; token: string }> {
+  const env = await postForm("/rest/web/token/get", [["sid", "acfun.midground.api"]], externalOrigin("https://id.app.acfun.cn"));
   if (env.result !== 0 || !env["acfun.midground.api_st"]) {
     throw new Error("acfun: " + (env.error_msg || "请先登录"));
   }
@@ -537,7 +380,7 @@ export async function setLike(videoID: string, like: boolean): Promise<void> {
     ["kpf", "PC_WEB"],
     ["subBiz", "mainApp"],
     ["interactType", "1"],
-  ], "https://kuaishouzt.com");
+  ], externalOrigin("https://kuaishouzt.com"));
   if (env.result !== 1) throw new Error("acfun: " + (env.error_msg || "点赞失败"));
 }
 
@@ -548,4 +391,137 @@ export async function setFavorite(videoID: string, favorite: boolean): Promise<v
     : [["resourceIds", videoID], ["resourceType", "9"]];
   const env = await postForm(path, form);
   if (env.result !== 0) throw new Error("acfun: " + (env.error_msg || "收藏失败"));
+}
+
+// ---------- partition videos / site-wide 全部 feed ----------
+
+export const VideoSortNewest = "createTime";
+export const VideoSortViews = "viewCount";
+export const VideoSortComments = "commentCount";
+export const VideoSortDanmaku = "danmakuCount";
+
+export function normalizeVideoSort(sort: string): string {
+  const s = String(sort || "").trim();
+  if (s === VideoSortViews || s === VideoSortComments || s === VideoSortDanmaku) return s;
+  return VideoSortNewest;
+}
+
+interface ChannelVideo {
+  video: Video;
+  created: number;
+  views: number;
+  comments: number;
+  danmaku: number;
+}
+
+async function channelFeedItems(channelID: string, page: number, sortField: string): Promise<{ items: ChannelVideo[]; hasMore: boolean }> {
+  const form: Array<[string, string]> = [
+    ["sortField", normalizeVideoSort(sortField)],
+    ["channelId", channelID],
+    ["page", String(Math.max(1, page))],
+  ];
+  const env = await postForm("/rest/pc-direct/channel/resource/query/match", form);
+  if (env.result !== 0) throw new Error("acfun: channel videos failed");
+  const seen: Record<string, boolean> = {};
+  const items: ChannelVideo[] = [];
+  for (const it of env.feed || []) {
+    const id = flex(it.dougaId);
+    const title = plainText(it.title);
+    const cover = cleanCover(it.coverUrl);
+    if (!/^\d+$/.test(id) || !title || !cover || seen[id]) continue;
+    seen[id] = true;
+    const viewCount = Number(it.viewCount) || 0;
+    items.push({
+      video: {
+        id, title, cover,
+        author: plainText(it.user && it.user.name),
+        authorID: flex(it.user && it.user.id),
+        date: dateOfMillis(it.createTimeMillis),
+        duration: Math.round((it.durationMillis || 0) / 1000),
+        views: String(it.viewCountShow || "") || String(viewCount),
+      },
+      created: Number(it.createTimeMillis) || 0,
+      views: viewCount,
+      comments: Number(it.commentCount) || 0,
+      danmaku: Number(it.danmakuCount) || 0,
+    });
+  }
+  return { items, hasMore: (env.total || 0) > 0 && page * 30 < env.total };
+}
+
+function sortChannelVideos(all: ChannelVideo[], order: string): ChannelVideo[] {
+  const metric = (v: ChannelVideo): number => {
+    if (order === VideoSortViews) return v.views;
+    if (order === VideoSortComments) return v.comments;
+    if (order === VideoSortDanmaku) return v.danmaku;
+    return 0;
+  };
+  return all.slice().sort((a, b) => {
+    if (order !== VideoSortNewest) {
+      const d = metric(b) - metric(a);
+      if (d !== 0) return d;
+    }
+    if (a.created !== b.created) return b.created - a.created;
+    return a.video.id < b.video.id ? -1 : a.video.id > b.video.id ? 1 : 0;
+  });
+}
+
+async function allVideos(page: number, sort: string): Promise<Page> {
+  sort = normalizeVideoSort(sort);
+  const chans = await channels();
+  const ids: string[] = [];
+  for (const ch of chans) if (ch.id && ch.id !== "0" && /^\d+$/.test(ch.id)) ids.push(ch.id);
+  if (!ids.length) throw new Error("acfun: no channels");
+  if (page < 1) page = 1;
+  if (page > 100) throw new Error("acfun: page too deep");
+  const jobs: Array<{ id: string; p: number }> = [];
+  for (let p = 1; p <= page; p++) for (const id of ids) jobs.push({ id, p });
+  const results: Array<{ items: ChannelVideo[]; hasMore: boolean } | null> = new Array(jobs.length).fill(null);
+  let failed = 0;
+  let next = 0;
+  const worker = async () => {
+    while (next < jobs.length) {
+      const idx = next++;
+      const job = jobs[idx];
+      try {
+        results[idx] = await channelFeedItems(job.id, job.p, sort);
+      } catch (_) {
+        failed++;
+        results[idx] = null;
+      }
+    }
+  };
+  const workers: Array<Promise<void>> = [];
+  for (let w = 0; w < Math.min(6, jobs.length); w++) workers.push(worker());
+  await Promise.all(workers);
+  if (failed === jobs.length) throw new Error("acfun: all videos failed");
+  const seen: Record<string, boolean> = {};
+  let all: ChannelVideo[] = [];
+  for (const r of results) {
+    if (!r) continue;
+    for (const it of r.items) {
+      if (seen[it.video.id]) continue;
+      seen[it.video.id] = true;
+      all.push(it);
+    }
+  }
+  all = sortChannelVideos(all, sort);
+  const start = Math.min((page - 1) * 30, all.length);
+  const end = Math.min(start + 30, all.length);
+  return { items: all.slice(start, end).map((it) => it.video), hasMore: end < all.length, page };
+}
+
+export async function channelVideos(channelID: string, subChannelID: string, page: number, sort: string): Promise<Page> {
+  sort = normalizeVideoSort(sort);
+  let cid = String(channelID || "").trim();
+  if (!/^\d+$/.test(cid)) cid = "0";
+  let sub = String(subChannelID || "").trim();
+  if (!/^\d+$/.test(sub)) sub = "0";
+  if (page < 1) page = 1;
+  if (cid === "0") return await allVideos(page, sort);
+  // Sub-sections are channels of their own: the feed filters by passing the
+  // sub-section id as channelId (a separate subChannelId is ignored).
+  const feedChannel = sub !== "0" ? sub : cid;
+  const r = await channelFeedItems(feedChannel, page, sort);
+  return { items: r.items.map((it) => it.video), hasMore: r.hasMore, page };
 }

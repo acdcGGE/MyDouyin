@@ -50,7 +50,11 @@ func TestAcFunPluginBundleCompiles(t *testing.T) {
 	if len(b.ManifestJSON) == 0 {
 		t.Error("bundle manifest.json missing")
 	}
-	for _, name := range []string{"plugin.ts", "api.ts", "icon.png", "icon.svg"} {
+	for _, name := range []string{
+		"plugin.ts", "core.ts", "api.ts", "api-user.ts", "api-mine.ts",
+		"api-live.ts", "api-theater.ts", "api-extra.ts", "qrlogin.ts",
+		"icon.png", "icon.svg",
+	} {
 		if len(b.Files[name]) == 0 {
 			t.Errorf("bundle file %s missing or empty", name)
 		}
@@ -64,7 +68,7 @@ func TestAcFunPluginBundleCompiles(t *testing.T) {
 	}
 	for _, capName := range []string{
 		CapHome, CapCatalog, CapDetail, CapSearch, CapSuggest, CapDanmaku,
-		CapComments, CapInteract, CapCookieAuth,
+		CapComments, CapCommentPost, CapInteract, CapCookieAuth, CapQRLogin, CapSettings,
 	} {
 		if !m.HasCapability(capName) {
 			t.Errorf("missing capability %q", capName)
@@ -87,17 +91,38 @@ func TestAcFunPluginBundleCompiles(t *testing.T) {
 		"suggest":         inst.compiled.hooks.suggest.ok,
 		"detail":          inst.compiled.hooks.detail.ok,
 		"episodes":        inst.compiled.hooks.episodes.ok,
+		"allEpisodes":     inst.compiled.hooks.allEpisodes.ok,
 		"resolveEpisode":  inst.compiled.hooks.resolveEpisode.ok,
 		"resolvePlayable": inst.compiled.hooks.resolvePlayable.ok,
 		"danmaku":         inst.compiled.hooks.danmaku.ok,
 		"comments":        inst.compiled.hooks.comments.ok,
+		"postComment":     inst.compiled.hooks.postComment.ok,
 		"interact":        inst.compiled.hooks.interact.ok,
+		"userProfile":     inst.compiled.hooks.userProfile.ok,
+		"emojis":          inst.compiled.hooks.emojis.ok,
 		"authStatus":      inst.compiled.hooks.authStatus.ok,
 		"importCookie":    inst.compiled.hooks.importCookie.ok,
 		"logout":          inst.compiled.hooks.logout.ok,
+		"qrStart":         inst.compiled.hooks.qrStart.ok,
+		"qrPoll":          inst.compiled.hooks.qrPoll.ok,
+		"settingsSchema":  inst.compiled.hooks.settingsSchema.ok,
+		"callAction":      inst.compiled.hooks.callAction.ok,
 	} {
 		if !ok {
 			t.Errorf("hook %q not resolved", name)
+		}
+	}
+	// The manifest keeps the built-in MyAcFun's channels alongside 推荐.
+	var channelIDs []string
+	for _, ch := range m.Channels {
+		channelIDs = append(channelIDs, ch.ID)
+	}
+	for _, want := range []string{
+		"home", "rank", "channel", "dynamic", "live", "theater",
+		"article", "monkey", "mine",
+	} {
+		if !slices.Contains(channelIDs, want) {
+			t.Errorf("manifest channels = %v, missing %s", channelIDs, want)
 		}
 	}
 	if id, _, _, ok := m.MatchOpen("https://www.acfun.cn/v/ac12345678"); !ok || id != "12345678" {
