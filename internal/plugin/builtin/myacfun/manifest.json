@@ -238,15 +238,12 @@
   ],
   "catalogFilters": [
     {
-      "key": "kind",
-      "label": "版块",
+      "key": "monkeyTab",
+      "label": "猴子推荐",
       "options": [
-        { "value": "all", "label": "全部视频" },
-        { "value": "rank", "label": "排行榜" },
-        { "value": "channel", "label": "分区" },
-        { "value": "monkey", "label": "猴子推荐" },
-        { "value": "monkey_banana", "label": "视频香蕉榜" },
-        { "value": "monkey_banana_article", "label": "文章香蕉榜" }
+        { "value": "daily", "label": "每日推荐" },
+        { "value": "banana", "label": "视频香蕉榜" },
+        { "value": "banana_article", "label": "文章香蕉榜" }
       ]
     },
     {
@@ -335,7 +332,7 @@
       "title": "视频",
       "icon": "video",
       "filters": { "kind": "all" },
-      "showFilters": ["kind", "period", "channel", "sort"]
+      "showFilters": ["period", "channel", "sort"]
     },
     {
       "id": "article",
@@ -356,6 +353,13 @@
       "icon": "theater",
       "filters": { "kind": "theater" },
       "showFilters": ["theaterKind"]
+    },
+    {
+      "id": "monkey",
+      "title": "猴子推荐",
+      "icon": "monkey",
+      "filters": { "kind": "monkey", "monkeyTab": "daily", "period": "day" },
+      "showFilters": ["monkeyTab", "period"]
     },
     {
       "id": "mine",
