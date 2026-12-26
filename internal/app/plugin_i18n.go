@@ -502,6 +502,8 @@ func init() {
 	enText["点赞"] = "Like"
 	enText["投蕉"] = "Give banana"
 	enText["鼓励"] = "Encourage"
+	enText["已鼓励 UP 主"] = "Encouraged the creator"
+	enText["投蕉成功，喂了 1 根香蕉"] = "Gave the video 1 banana"
 	enText["正在关注"] = "Following"
 	enText["帖子"] = "Posts"
 	enText["媒体"] = "Media"

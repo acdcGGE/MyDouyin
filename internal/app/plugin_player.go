@@ -2781,6 +2781,11 @@ func (a *app) pluginPlayerInteract(p *pluginApp, pl *pluginPlayer, action string
 				a.toast = onOff(wantOn, "点赞成功", "已取消点赞")
 			case plugin.InteractCollect:
 				s.Collected = wantOn
+				if wantOn {
+					s.Collects++
+				} else if s.Collects > 0 {
+					s.Collects--
+				}
 				if pl.card.Social != nil {
 					pl.card.Social.Collected = wantOn
 				}
@@ -2828,8 +2833,12 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 			a.localBookmarkPill(c, prefix+"-head-local-fav", pluginPlayerBookmarkItem(p, pl), 26, false)
 			if showInteract {
 				collected := (pl.detail.Social != nil && pl.detail.Social.Collected) || (pl.card.Social != nil && pl.card.Social.Collected)
+				var collects int64
+				if pl.detail.Social != nil {
+					collects = pl.detail.Social.Collects
+				}
 				colLbl := onOff(collected, "已收藏", "收藏")
-				colBtn := ui.ButtonBase(c.Key(prefix + "-head-collect")).Height(24).PaddingX(10).Radius(6).
+				colBtn := ui.ButtonBase(c.Key(prefix + "-head-collect")).Height(24).PaddingX(10).Gap(4).Radius(6).
 					AlignItems(ui.Center).FocusRing(false).Disabled(pl.interactBusy[plugin.InteractCollect]).Label(tl(colLbl))
 				if collected {
 					colBtn.Background(pal.accent.Alpha(0.16)).Border(1, pal.accent.Alpha(0.45))
@@ -2838,6 +2847,9 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 				}
 				colBtn.Children(func() {
 					ui.Text(c, tl(colLbl)).FontSize(11.5).FontWeight(600).TextColor(onOff(collected, pal.accent, pal.text)).SingleLine()
+					if collects > 0 {
+						ui.Text(c, tl(biliCount(collects))).FontSize(10.5).FontWeight(600).TextColor(onOff(collected, pal.accent, pal.muted)).SingleLine()
+					}
 				})
 				if colBtn.Clicked() {
 					a.pluginPlayerInteract(p, pl, plugin.InteractCollect)
@@ -3278,17 +3290,22 @@ func (a *app) pluginVideoDrawerTabs(c *ui.Context, p *pluginApp, pl *pluginPlaye
 			a.pluginAvatar(c, p, card.AvatarURL, authorName, 36)
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 				rawText(c, authorName).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine()
-				uid := "UID " + authorID
 				if authorID == "" {
-					uid = tl("载入中…")
+					ui.Text(c, tl("载入中…")).FontSize(11).TextColor(pal.faint).SingleLine()
+				} else {
+					ui.Text(c, fmt.Sprintf("UID %s", authorID)).FontSize(11).TextColor(pal.faint).SingleLine()
 				}
-				ui.Text(c, uid).FontSize(11).TextColor(pal.faint).SingleLine()
 			})
 			if _, canInteract := p.inst.(plugin.Interactor); canInteract && p.hasCap(plugin.CapInteract) {
 				social := pl.detail.Social
 				liked := social != nil && social.Liked
 				bananaed := social != nil && social.Bananaed
-				headAction := func(key, label string, icon *ui.SVG, on, busy bool, click func()) {
+				var likeCount, bananaCount int64
+				if social != nil {
+					likeCount = social.Likes
+					bananaCount = social.Bananas
+				}
+				headAction := func(key, label string, icon *ui.SVG, count int64, on, busy bool, click func()) {
 					b := ui.ButtonBase(c.Key(prefix + key)).Height(24).PaddingX(7).Gap(3).Radius(6).
 						AlignItems(ui.Center).FocusRing(false).Disabled(busy).Label(tl(label))
 					if on {
@@ -3302,17 +3319,21 @@ func (a *app) pluginVideoDrawerTabs(c *ui.Context, p *pluginApp, pl *pluginPlaye
 							ui.Icon(c, icon).Size(12, 12).TextColor(tc)
 						}
 						ui.Text(c, tl(label)).FontSize(11).FontWeight(600).TextColor(tc).SingleLine()
+						if count > 0 {
+							ui.Text(c, tl(biliCount(count))).FontSize(10.5).FontWeight(600).
+								TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
+						}
 					})
 					if b.Clicked() {
 						click()
 					}
 				}
 				ui.Row(c.Key(prefix + "-up-actions")).Gap(5).Shrink(0).AlignItems(ui.Center).Children(func() {
-					headAction("-up-like", "点赞", onOff(liked, iconHeartFill, iconHeart), liked,
+					headAction("-up-like", "点赞", onOff(liked, iconHeartFill, iconHeart), likeCount, liked,
 						pl.interactBusy[plugin.InteractLike], func() { a.pluginPlayerInteract(p, pl, plugin.InteractLike) })
-					headAction("-up-banana", "投蕉", iconBanana, bananaed,
+					headAction("-up-banana", "投蕉", iconBanana, bananaCount, bananaed,
 						pl.interactBusy[plugin.InteractBanana], func() { a.pluginPlayerInteract(p, pl, plugin.InteractBanana) })
-					headAction("-up-encourage", "鼓励", nil, false,
+					headAction("-up-encourage", "鼓励", nil, 0, false,
 						pl.interactBusy[plugin.InteractEncourage], func() { a.pluginPlayerInteract(p, pl, plugin.InteractEncourage) })
 				})
 			}
@@ -3320,9 +3341,8 @@ func (a *app) pluginVideoDrawerTabs(c *ui.Context, p *pluginApp, pl *pluginPlaye
 		ui.Row(c.Key(prefix + "-side-tabs")).Height(40).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
 			for _, t := range tabs {
 				on := t.id == tab
-				label := tl(t.label)
 				b := ui.ButtonBase(c.Key(prefix + "-side-tab:" + t.id)).Grow(1).Basis(0).Height(30).
-					Radius(8).FocusRing(false).Label(label)
+					Radius(8).FocusRing(false).Label(tl(t.label))
 				switch {
 				case on:
 					b.Background(pal.accent.Alpha(0.1))
@@ -3330,7 +3350,7 @@ func (a *app) pluginVideoDrawerTabs(c *ui.Context, p *pluginApp, pl *pluginPlaye
 					b.Background(pal.hover)
 				}
 				b.Children(func() {
-					ui.Text(c, label).FontSize(13).FontWeight(onOff(on, 700, 500)).
+					ui.Text(c, tl(t.label)).FontSize(13).FontWeight(onOff(on, 700, 500)).
 						TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
 				})
 				if b.Clicked() {
@@ -3412,7 +3432,7 @@ func (a *app) pluginSideVideoRow(c *ui.Context, p *pluginApp, key string, card p
 			if card.DurationSec > 0 {
 				ui.Box(c).Absolute().Right(4).Bottom(4).Padding(0, 4).Radius(3).
 					Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
-					ui.Text(c, clock(pluginSecDuration(card.DurationSec))).FontSize(10.5).
+					ui.Text(c, tl(clock(pluginSecDuration(card.DurationSec)))).FontSize(10.5).
 						FontWeight(600).TextColor(white).SingleLine()
 				})
 			}

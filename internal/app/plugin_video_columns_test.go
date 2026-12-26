@@ -48,7 +48,7 @@ func (f *fakeVideoColumnsPlugin) Detail(_ context.Context, variantID string) (pl
 			AuthorID:    f.authorID,
 			AvatarURL:   "https://cdn.example.com/avatar.png",
 		},
-		Social:            &plugin.NoteSocial{Likes: 7, Bananas: 2},
+		Social:            &plugin.NoteSocial{Likes: 31, Bananas: 22, Collects: 11},
 		TotalEpisodeCount: f.episodes,
 	}, nil
 }
@@ -294,14 +294,31 @@ func TestPluginVideoSideColumnsUpActions(t *testing.T) {
 		}
 		return calls[len(calls)-1]
 	}
+	shows := func(want string) bool {
+		for _, s := range env.tt.Texts() {
+			if s == want {
+				return true
+			}
+		}
+		return false
+	}
+	// The counters sit next to their buttons: 31 likes, 22 bananas and 11 collects.
+	for _, want := range []string{"31", "22", "11"} {
+		if !shows(want) {
+			t.Fatalf("header counters missing %q: %q", want, env.tt.Texts())
+		}
+	}
 
 	// 点赞 toggles the video's like and moves its count.
 	if err := env.tt.Click("点赞"); err != nil {
 		t.Fatalf("click 点赞: %v", err)
 	}
 	env.wait(t, "like on", func() bool {
-		return pl.detail.Social != nil && pl.detail.Social.Liked && pl.detail.Social.Likes == 8
+		return pl.detail.Social != nil && pl.detail.Social.Liked && pl.detail.Social.Likes == 32
 	})
+	if !shows("32") || shows("31") {
+		t.Errorf("like counter did not move to 32: %q", env.tt.Texts())
+	}
 	if got := lastCall(); got != (fakeVideoInteractCall{workID: "ac12345", action: plugin.InteractLike, on: true}) {
 		t.Errorf("like interact = %+v", got)
 	}
@@ -310,7 +327,7 @@ func TestPluginVideoSideColumnsUpActions(t *testing.T) {
 		t.Fatalf("click 标记已看: %v", err)
 	}
 	env.wait(t, "watched marked without touching the like", func() bool {
-		return pl.detail.Card.Watched && pl.detail.Social.Liked && pl.detail.Social.Likes == 8
+		return pl.detail.Card.Watched && pl.detail.Social.Liked && pl.detail.Social.Likes == 32
 	})
 	if got := lastCall(); got.action != plugin.InteractWatched || !got.on {
 		t.Errorf("watched interact = %+v", got)
@@ -319,10 +336,33 @@ func TestPluginVideoSideColumnsUpActions(t *testing.T) {
 		t.Fatalf("click 点赞 again: %v", err)
 	}
 	env.wait(t, "like off", func() bool {
-		return pl.detail.Social != nil && !pl.detail.Social.Liked && pl.detail.Social.Likes == 7
+		return pl.detail.Social != nil && !pl.detail.Social.Liked && pl.detail.Social.Likes == 31
 	})
 	if got := lastCall(); got.action != plugin.InteractLike || got.on {
 		t.Errorf("unlike interact = %+v", got)
+	}
+
+	// 收藏 toggles the favorite and moves its count too.
+	if err := env.tt.Click("收藏"); err != nil {
+		t.Fatalf("click 收藏: %v", err)
+	}
+	env.wait(t, "collect on", func() bool {
+		return pl.detail.Social != nil && pl.detail.Social.Collected && pl.detail.Social.Collects == 12
+	})
+	if !shows("12") || shows("11") {
+		t.Errorf("collect counter did not move to 12: %q", env.tt.Texts())
+	}
+	if got := lastCall(); got != (fakeVideoInteractCall{workID: "ac12345", action: plugin.InteractCollect, on: true}) {
+		t.Errorf("collect interact = %+v", got)
+	}
+	if err := env.tt.Click("已收藏"); err != nil {
+		t.Fatalf("click 已收藏: %v", err)
+	}
+	env.wait(t, "collect off", func() bool {
+		return pl.detail.Social != nil && !pl.detail.Social.Collected && pl.detail.Social.Collects == 11
+	})
+	if got := lastCall(); got.action != plugin.InteractCollect || got.on {
+		t.Errorf("uncollect interact = %+v", got)
 	}
 
 	// 投蕉 and 鼓励 each hand the video one banana, up to 5 a session.
@@ -330,8 +370,11 @@ func TestPluginVideoSideColumnsUpActions(t *testing.T) {
 		t.Fatalf("click 投蕉: %v", err)
 	}
 	env.wait(t, "banana thrown", func() bool {
-		return pl.detail.Social != nil && pl.detail.Social.Bananaed && pl.detail.Social.Bananas == 3
+		return pl.detail.Social != nil && pl.detail.Social.Bananaed && pl.detail.Social.Bananas == 23
 	})
+	if !shows("23") || shows("22") {
+		t.Errorf("banana counter did not move to 23: %q", env.tt.Texts())
+	}
 	if got := lastCall(); got != (fakeVideoInteractCall{workID: "ac12345", action: plugin.InteractBanana, on: true}) {
 		t.Errorf("banana interact = %+v", got)
 	}
@@ -342,8 +385,11 @@ func TestPluginVideoSideColumnsUpActions(t *testing.T) {
 		t.Fatalf("click 鼓励: %v", err)
 	}
 	env.wait(t, "encouraged", func() bool {
-		return pl.detail.Social != nil && pl.detail.Social.Bananas == 4
+		return pl.detail.Social != nil && pl.detail.Social.Bananas == 24
 	})
+	if !shows("24") {
+		t.Errorf("encourage did not add to the banana counter: %q", env.tt.Texts())
+	}
 	if got := lastCall(); got != (fakeVideoInteractCall{workID: "ac12345", action: plugin.InteractEncourage, on: true}) {
 		t.Errorf("encourage interact = %+v", got)
 	}
