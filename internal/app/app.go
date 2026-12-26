@@ -1095,6 +1095,7 @@ type app struct {
 	newXMService         func(xm.Config) xm.Service
 	openXMAudio          func(ctx context.Context, rawURL string, opts media.StreamOptions) (xmAudioPlayer, error)
 	openPluginStream     func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
+	pluginLiveChatOpen   func(ctx context.Context, uid int64, emit func(pluginLiveChatEvent), setState func(connected bool, errText string)) error
 	fqFontSize           int    // default 18 (13..32)
 	fqCommentScalePct    int    // 评论字号, one of fqCommentScales; 0 is 100 (#946)
 	fqLineHeightPct      int    // default 175 (130..240 -> 1.30..2.40)

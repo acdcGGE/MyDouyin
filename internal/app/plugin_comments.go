@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -38,14 +39,26 @@ type pluginComments struct {
 	// live marks a live room's chat: the list and composer speak of 弹幕
 	// instead of 评论.
 	live bool
+	// liveSeq numbers a live room's chat lines, local and streamed, for stable
+	// keys; livePending holds lines just sent that the live feed will echo back.
+	liveSeq     int
+	livePending []pluginLivePending
+}
+
+// pluginLivePending is a chat line posted from the composer and still waiting
+// for its echo on the live feed, which is then folded instead of shown twice.
+type pluginLivePending struct {
+	text   string
+	author string
+	at     time.Time
 }
 
 type pluginReplyState struct {
-	items     []plugin.CommentReplyItem
-	cursor    string
-	hasMore   bool
-	loading   bool
-	err       string
+	items   []plugin.CommentReplyItem
+	cursor  string
+	hasMore bool
+	loading bool
+	err     string
 }
 
 // openReplies returns root's replies unfolded, starting from those the
@@ -94,9 +107,62 @@ func newPluginComments(workID string) *pluginComments {
 	return &pluginComments{workID: workID, expanded: map[string]*pluginReplyState{}}
 }
 
+// addLiveItem appends one live chat line at the bottom, numbering it when it
+// has no id, and keeps only the newest pluginLiveChatMax lines.
+func (cm *pluginComments) addLiveItem(item plugin.CommentItem) {
+	cm.live = true
+	cm.loaded = true
+	cm.loading = false
+	cm.err = ""
+	cm.liveSeq++
+	if item.ID == "" {
+		item.ID = fmt.Sprintf("live:%d", cm.liveSeq)
+	}
+	cm.items = append(cm.items, item)
+	if n := len(cm.items); n > pluginLiveChatMax {
+		cm.items = cm.items[n-pluginLiveChatMax:]
+	}
+}
+
+// rememberLivePending records a sent line until its feed echo arrives.
+func (cm *pluginComments) rememberLivePending(author, text string) {
+	cm.livePending = append(cm.livePending, pluginLivePending{text: text, author: author, at: time.Now()})
+	if n := len(cm.livePending); n > 16 {
+		cm.livePending = cm.livePending[n-16:]
+	}
+}
+
+// consumeLivePending reports whether (author, text) is the echo of a line
+// just sent from the composer, dropping that pending entry.
+func (cm *pluginComments) consumeLivePending(author, text string) bool {
+	if len(cm.livePending) == 0 {
+		return false
+	}
+	now := time.Now()
+	kept := cm.livePending[:0]
+	matched := false
+	for _, p := range cm.livePending {
+		if now.Sub(p.at) > 20*time.Second {
+			continue
+		}
+		if !matched && p.text == text && (p.author == "" || p.author == "我" || author == "" || p.author == author) {
+			matched = true
+			continue
+		}
+		kept = append(kept, p)
+	}
+	cm.livePending = kept
+	return matched
+}
+
 func (a *app) pluginLoadComments(p *pluginApp, cm *pluginComments, reset bool) {
 	cmer, ok := p.commentsCapable()
 	if !ok || cm.loading {
+		return
+	}
+	if cm.live { // live chat is streamed by pluginEnsureLiveChat, not paged here
+		cm.loading = false
+		cm.loaded = true
 		return
 	}
 	if cm.cancel != nil {
@@ -198,7 +264,12 @@ func (a *app) pluginPostComment(p *pluginApp, cm *pluginComments) {
 				}
 			}
 			if target == "" {
-				cm.items = append([]plugin.CommentItem{item}, cm.items...)
+				if cm.live {
+					cm.rememberLivePending(item.Author, item.Text)
+					cm.addLiveItem(item)
+				} else {
+					cm.items = append([]plugin.CommentItem{item}, cm.items...)
+				}
 			} else {
 				rep := plugin.CommentReplyItem{CommentItem: item, ReplyTo: replyName}
 				rs := cm.expanded[target]
@@ -244,7 +315,11 @@ func (a *app) pluginCommentsSection(c *ui.Context, p *pluginApp, cm *pluginComme
 				ui.Text(c, tl(title)).FontSize(13).FontWeight(700).TextColor(pal.strong)
 			}
 			if cm.loading && len(cm.items) == 0 {
-				ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.muted)
+				loadLbl := "载入中…"
+				if cm.live {
+					loadLbl = "正在连接弹幕…"
+				}
+				ui.Text(c, tl(loadLbl)).FontSize(12).TextColor(pal.muted)
 			}
 		})
 
@@ -252,7 +327,7 @@ func (a *app) pluginCommentsSection(c *ui.Context, p *pluginApp, cm *pluginComme
 			a.pluginErrorBanner(c, prefix, cm.err, func() { a.pluginLoadComments(p, cm, true) })
 			return
 		}
-		if cm.loaded && len(cm.items) == 0 && cm.err == "" {
+		if cm.loaded && len(cm.items) == 0 && cm.err == "" && !cm.loading {
 			empty := "还没有评论，来抢沙发"
 			if cm.live {
 				empty = "等待弹幕…"
@@ -272,7 +347,7 @@ func (a *app) pluginCommentsSection(c *ui.Context, p *pluginApp, cm *pluginComme
 			if ui.Button(c.Key(prefix+"-more"), tl(btnLbl)).Disabled(cm.loading).Clicked() {
 				a.pluginLoadComments(p, cm, false)
 			}
-		} else if len(cm.items) > 0 {
+		} else if len(cm.items) > 0 && !cm.live {
 			ui.Text(c, tl("没有更多评论了")).FontSize(11.5).TextColor(pal.faint)
 		}
 
@@ -313,7 +388,7 @@ func (a *app) pluginCommentRow(c *ui.Context, p *pluginApp, cm *pluginComments, 
 					if it.LikeCount > 0 {
 						ui.Text(c, tl(fmt.Sprintf("赞 %d", it.LikeCount))).FontSize(11).TextColor(pal.faint)
 					}
-					if _, ok := p.commentsPoster(); ok {
+					if _, ok := p.commentsPoster(); ok && !cm.live {
 						rep := ui.ButtonBase(c.Key(prefix + "-rep:" + it.ID)).FocusRing(false).Label(tl("回复"))
 						rep.Children(func() {
 							ui.Text(c, tl("回复")).FontSize(11).FontWeight(600).TextColor(onOff(rep.Hovered(), pal.accent, pal.faint))
@@ -325,7 +400,9 @@ func (a *app) pluginCommentRow(c *ui.Context, p *pluginApp, cm *pluginComments, 
 						}
 					}
 				})
-				if pluginIsFeed(p) {
+				if cm.live {
+					// live chat lines have no replies
+				} else if pluginIsFeed(p) {
 					a.pluginFeedReplies(c, p, cm, prefix+":"+it.ID, it, nil)
 				} else if it.ReplyCount > 0 {
 					a.pluginReplyBlock(c, p, cm, it, cm.expanded[it.ID])
@@ -340,7 +417,7 @@ func (a *app) pluginReplyBlock(c *ui.Context, p *pluginApp, cm *pluginComments, 
 	prefix := "pl-" + p.id + "-cm"
 	if rs == nil {
 		lbl := fmt.Sprintf("展开 %d 条回复", root.ReplyCount)
-		ui.Row(c.Key(prefix+"-exp-row:"+root.ID)).FillWidth().AlignItems(ui.Center).Justify(ui.Start).Children(func() {
+		ui.Row(c.Key(prefix + "-exp-row:" + root.ID)).FillWidth().AlignItems(ui.Center).Justify(ui.Start).Children(func() {
 			btn := ui.ButtonBase(c.Key(prefix+"-exp:"+root.ID)).Row().Gap(6).Padding(2, 0).
 				AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorPointer).FocusRing(false).Label(tl(lbl))
 			btn.Children(func() {

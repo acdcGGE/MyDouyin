@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"douyin/internal/plugin"
 )
@@ -154,7 +155,7 @@ func openLiveRoomPlayer(t *testing.T) (*pluginTestEnv, *pluginApp, *fakeLivePlug
 		VideoColumns: true,
 		Capabilities: []string{
 			plugin.CapHome, plugin.CapCatalog, plugin.CapDetail, plugin.CapComments,
-			plugin.CapCommentPost, plugin.CapInteract,
+			plugin.CapCommentPost, plugin.CapInteract, plugin.CapDanmaku,
 		},
 		Channels: []plugin.ChannelSpec{{ID: "all", Title: "全部", Kind: "grid"}},
 	}
@@ -287,5 +288,67 @@ func TestPluginLiveDrawerTabsAndDanmaku(t *testing.T) {
 	env.wait(t, "the cached viewers list", func() bool { return env.tt.HasText("观众甲") })
 	if after := len(fake.askedTabs()); after != before {
 		t.Errorf("liveSide asked %d times again for a loaded tab (%d -> %d)", after-before, before, after)
+	}
+}
+
+// TestPluginLiveChatStreamsIntoDanmakuTab checks that a live room's pushed chat
+// feed fills the 弹幕 tab, flies chat lines with the overlay on, folds the
+// composer's own echo, and stops when the player closes.
+func TestPluginLiveChatStreamsIntoDanmakuTab(t *testing.T) {
+	t.Parallel()
+	env, p, _ := openLiveRoomPlayer(t)
+	pl := p.player
+	type feed struct {
+		ctx  context.Context
+		emit func(pluginLiveChatEvent)
+	}
+	started := make(chan feed, 1)
+	env.a.pluginLiveChatOpen = func(ctx context.Context, uid int64, emit func(pluginLiveChatEvent), setState func(bool, string)) error {
+		started <- feed{ctx: ctx, emit: emit}
+		setState(true, "")
+		emit(pluginLiveChatEvent{Author: "观众甲", Text: "你好弹幕", Fly: true})
+		emit(pluginLiveChatEvent{Author: "观众乙", Text: "进入直播间"})
+		<-ctx.Done()
+		return nil
+	}
+	env.wait(t, "the live chat feed lines", func() bool {
+		return env.tt.HasText("你好弹幕") && env.tt.HasText("观众甲") && env.tt.HasText("进入直播间")
+	})
+	f := <-started
+
+	// Only the chat message flies; the room notice stays in the rail.
+	if len(pl.danmaku) != 1 || !strings.Contains(pl.danmaku[0].Text, "你好弹幕") {
+		t.Errorf("flying live danmaku = %+v, want one 你好弹幕 line", pl.danmaku)
+	}
+	// Live chat lines have no reply button and no 没有更多评论了 footer.
+	if env.tt.HasText("回复") || env.tt.HasText("没有更多评论了") {
+		t.Errorf("live chat shows comment-only affordances: %q", env.tt.Texts())
+	}
+
+	// Sending appends at the bottom; its feed echo is folded, not shown twice.
+	pl.comments.draft = "我发的弹幕"
+	env.tt.Frame()
+	if err := env.tt.Click("发送"); err != nil {
+		t.Fatalf("click 发送: %v", err)
+	}
+	env.wait(t, "the sent live danmaku", func() bool { return env.tt.HasText("我发的弹幕") })
+	f.emit(pluginLiveChatEvent{Author: "我", Text: "我发的弹幕", Fly: true})
+	f.emit(pluginLiveChatEvent{Author: "观众丙", Text: "结束标记"})
+	env.wait(t, "the feed to drain", func() bool { return env.tt.HasText("结束标记") })
+	seen := 0
+	for _, it := range pl.comments.items {
+		if it.Text == "我发的弹幕" {
+			seen++
+		}
+	}
+	if seen != 1 {
+		t.Errorf("own danmaku shown %d times, want once: %+v", seen, pl.comments.items)
+	}
+
+	env.a.pluginStopPlayerFor(p)
+	select {
+	case <-f.ctx.Done():
+	case <-time.After(time.Second):
+		t.Error("closing the live player left the chat feed running")
 	}
 }

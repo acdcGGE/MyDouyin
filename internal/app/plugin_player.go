@@ -227,6 +227,7 @@ type pluginPlayer struct {
 	footScroll   ui.ScrollState
 	side         pluginVideoSide // the UP / 往期视频 / 推荐 columns of a single video
 	liveSide     pluginLiveSide  // the 弹幕 / 观众 / 贡献 / 守护 / 礼物 columns of a live room
+	liveChat     pluginLiveChat  // the live room's streamed 弹幕 feed
 
 	danmaku   []dmBullet
 	dm        dmField
@@ -581,6 +582,7 @@ func (pl *pluginPlayer) releasePlayer() {
 	if pl == nil {
 		return
 	}
+	pl.stopLiveChat()
 	if pl.cancel != nil {
 		pl.cancel()
 		pl.cancel = nil
@@ -2325,6 +2327,11 @@ func (a *app) pluginEnsureDanmakuFor(p *pluginApp, pl *pluginPlayer) {
 	if p == nil || pl == nil || a.dmHidden(p.mode()) || pl.dmLoaded || pl.dmLoading || !p.hasCap(plugin.CapDanmaku) {
 		return
 	}
+	if pluginLiveRoom(pl) {
+		// A live room's chat is pushed by pluginEnsureLiveChat, not paged by
+		// the danmaku hook.
+		return
+	}
 	epID := pl.currentEpisodeID()
 	if epID == "" {
 		return
@@ -2642,6 +2649,7 @@ func (a *app) pluginPlayerView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 
 	prefix := "pl-" + p.id
 	winW, winH := a.roomSize(c)
+	a.pluginEnsureLiveChat(p, pl)
 	if !pl.drawerInit {
 		pl.drawerOpen = pl.drawerFull.start(a.theater, winW >= pluginPlayerDrawerDefaultMinW)
 		pl.drawerInit = true

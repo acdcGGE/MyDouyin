@@ -89,7 +89,7 @@ func (a *app) pluginLiveDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, pr
 	social := pl.detail.Social
 	ui.Column(c.Key(prefix+"-live-drawer")).Width(drawerW).Shrink(0).MinHeight(0).Radius(12).
 		Background(pal.raised).Border(1, pal.cardBorder).Clip().Children(func() {
-		ui.Row(c.Key(prefix+"-live-head")).Height(54).PaddingX(10).Gap(9).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key(prefix + "-live-head")).Height(54).PaddingX(10).Gap(9).AlignItems(ui.Center).Children(func() {
 			a.pluginAvatar(c, p, card.AvatarURL, authorName, 36)
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 				rawText(c, authorName).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine()
@@ -102,7 +102,7 @@ func (a *app) pluginLiveDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, pr
 			if _, canInteract := p.inst.(plugin.Interactor); canInteract && p.hasCap(plugin.CapInteract) {
 				following := social != nil && social.Following
 				lbl := onOff(following, "已关注", "关注")
-				fb := ui.ButtonBase(c.Key(prefix+"-live-follow")).Height(26).PaddingX(10).Radius(13).Center().
+				fb := ui.ButtonBase(c.Key(prefix + "-live-follow")).Height(26).PaddingX(10).Radius(13).Center().
 					FocusRing(false).Disabled(pl.interactBusy[plugin.InteractFollow]).Label(tl(lbl))
 				bg, fg := pal.accent, white
 				if following {
@@ -116,10 +116,10 @@ func (a *app) pluginLiveDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, pr
 				}
 			}
 		})
-		ui.Row(c.Key(prefix+"-live-tabs")).Height(40).PaddingX(10).Gap(4).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key(prefix + "-live-tabs")).Height(40).PaddingX(10).Gap(4).AlignItems(ui.Center).Children(func() {
 			for _, t := range tabs {
 				on := t.id == tab
-				b := ui.ButtonBase(c.Key(prefix+"-live-tab:"+t.id)).Grow(1).Basis(0).Height(30).
+				b := ui.ButtonBase(c.Key(prefix + "-live-tab:" + t.id)).Grow(1).Basis(0).Height(30).
 					Radius(8).FocusRing(false).Label(tl(t.label))
 				switch {
 				case on:
@@ -143,12 +143,12 @@ func (a *app) pluginLiveDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, pr
 		ui.Box(c).Height(1).Background(pal.hairline)
 		switch tab {
 		case "dm":
-			if pl.comments == nil {
-				pl.comments = newPluginComments(workID)
-			}
-			pl.comments.live = true
+			a.pluginEnsureLiveChat(p, pl)
 			ui.Scroll(c.Key(prefix+"-live-dm")).Grow(1).MinHeight(0).Padding(10, 12, 12, 12).
 				TrackScroll(&side.scroll).Children(func() {
+				if pl.liveChat.err != "" {
+					ui.Text(c, tl(pl.liveChat.err)).FontSize(11).TextColor(pal.danger).Margin(0, 0, 4, 0)
+				}
 				a.pluginCommentsSection(c, p, pl.comments, "")
 			})
 		case "gifts":

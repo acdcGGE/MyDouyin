@@ -1645,8 +1645,8 @@ export async function resolvePlayable(episodeToken: string, preferredProviderID:
 export async function danmaku(episodeID: string, emitBatch: (batch: DanmakuItem[]) => boolean | void, _work: any): Promise<DanmakuItem[]> {
   const id = trim(episodeID);
   if (!id) return [];
-  // Live chat is websocket-only in the built-in client; the plugin host has
-  // no live chat feed, so live rooms have no danmaku here.
+  // Live chat is a live push feed; the host streams it into the live room's
+  // 弹幕 rail (plugin_live_chat.go), so the paged danmaku hook stays empty.
   if (id.indexOf("live:") === 0) return [];
   const list = await danmakus(id);
   const items: DanmakuItem[] = list.map((d) => ({

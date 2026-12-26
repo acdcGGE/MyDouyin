@@ -630,6 +630,7 @@ func init() {
 	enText["守护"] = "Guards"
 	enText["礼物"] = "Gifts"
 	enText["等待弹幕…"] = "Waiting for danmaku…"
+	enText["正在连接弹幕…"] = "Connecting to live danmaku…"
 	enText["暂无观众"] = "No viewers yet"
 	enText["暂无贡献"] = "No contributors yet"
 	enText["暂无守护"] = "No guards yet"
