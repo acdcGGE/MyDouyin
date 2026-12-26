@@ -1499,6 +1499,31 @@ func (s *scriptInstance) Interact(ctx context.Context, workID, action string, on
 	}, nil)
 }
 
+// LiveSide implements LiveSideProvider when the plugin exports a liveSide hook.
+func (s *scriptInstance) LiveSide(ctx context.Context, workID, tab string) (LiveSidePage, error) {
+	if !s.compiled.hooks.liveSide.ok {
+		return LiveSidePage{}, ErrUnsupported
+	}
+	var out LiveSidePage
+	err := s.callHook(ctx, s.compiled.hooks.liveSide, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(workID), moejs.String(tab)}, nil
+	}, &out)
+	if err != nil {
+		return LiveSidePage{}, err
+	}
+	return cloneLiveSidePage(out), nil
+}
+
+// SendLiveGift implements LiveGifter when the plugin exports a sendLiveGift hook.
+func (s *scriptInstance) SendLiveGift(ctx context.Context, workID string, giftID int64, count int) error {
+	if !s.compiled.hooks.sendLiveGift.ok {
+		return ErrUnsupported
+	}
+	return s.callHook(ctx, s.compiled.hooks.sendLiveGift, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(workID), moejs.Number(float64(giftID)), moejs.Number(float64(count))}, nil
+	}, nil)
+}
+
 // HasCollectionBoards reports whether this plugin script exports both
 // collectionBoards and collectToBoard hooks.
 func (s *scriptInstance) HasCollectionBoards() bool {

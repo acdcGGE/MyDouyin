@@ -35,6 +35,9 @@ type pluginComments struct {
 	auto      autoPager // a note's next page of comments loads as its end shows
 	sending   bool
 	postErr   string
+	// live marks a live room's chat: the list and composer speak of 弹幕
+	// instead of 评论.
+	live bool
 }
 
 type pluginReplyState struct {
@@ -250,7 +253,11 @@ func (a *app) pluginCommentsSection(c *ui.Context, p *pluginApp, cm *pluginComme
 			return
 		}
 		if cm.loaded && len(cm.items) == 0 && cm.err == "" {
-			ui.Text(c, tl("还没有评论，来抢沙发")).FontSize(12.5).TextColor(pal.muted)
+			empty := "还没有评论，来抢沙发"
+			if cm.live {
+				empty = "等待弹幕…"
+			}
+			ui.Text(c, tl(empty)).FontSize(12.5).TextColor(pal.muted)
 		}
 
 		for _, it := range cm.items {
@@ -455,11 +462,18 @@ func (a *app) pluginComposer(c *ui.Context, p *pluginApp, cm *pluginComments) {
 		}
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ph := "发一条友善的评论…"
+			inLabel := "评论输入框"
+			sendLabel := "发布"
+			if cm.live {
+				ph = "发一条弹幕吧"
+				inLabel = "弹幕输入框"
+				sendLabel = "发送"
+			}
 			if cm.replyTo != "" {
 				ph = "写下回复内容…"
 			}
 			in := ui.TextInput(c.Key(prefix+"-input"), &cm.draft).Bind(&cm.inputBox).Grow(1).Height(34).
-				Placeholder(tl(ph)).FontSize(13).Label(tl("评论输入框"))
+				Placeholder(tl(ph)).FontSize(13).Label(tl(inLabel))
 			if cm.wantFocus {
 				in.Focus()
 				cm.wantFocus = false
@@ -467,13 +481,17 @@ func (a *app) pluginComposer(c *ui.Context, p *pluginApp, cm *pluginComments) {
 			if in.Submitted() {
 				a.pluginPostComment(p, cm)
 			}
-			if ui.Button(c.Key(prefix+"-send"), tl(onOff(cm.sending, "…", "发布"))).
+			if ui.Button(c.Key(prefix+"-send"), tl(onOff(cm.sending, "…", sendLabel))).
 				Disabled(cm.sending || strings.TrimSpace(cm.draft) == "").Clicked() {
 				a.pluginPostComment(p, cm)
 			}
 		})
 		if cm.postErr != "" {
-			ui.Text(c, tl("发布失败："+cm.postErr)).FontSize(11.5).TextColor(pal.danger)
+			prefixErr := "发布失败："
+			if cm.live {
+				prefixErr = "发送失败："
+			}
+			ui.Text(c, tl(prefixErr+cm.postErr)).FontSize(11.5).TextColor(pal.danger)
 		}
 	})
 }

@@ -34,6 +34,17 @@ export interface LiveGift {
   price: number;
 }
 
+// LiveUser is one entry of a live room's audience, contributor or guard list.
+export interface LiveUser {
+  id: string;
+  name: string;
+  avatar: string;
+  note: string;
+  medalClub: string;
+  medalLevel: number;
+  friendship: number;
+}
+
 // LiveProfile is a room host's public profile.
 export interface LiveProfile {
   name: string;
@@ -249,13 +260,13 @@ interface LiveSession {
   did: string;
 }
 
-// liveSession signs in and opens a startPlay, yielding the liveId and query
-// the signed-in audience endpoints want.
-async function liveSession(authorID: string): Promise<LiveSession> {
-  authorID = String(authorID || "").trim();
-  if (!VIDEO_ID_RE.test(authorID)) throw new Error("acfun: invalid live author id");
-  const did = liveDid();
-  const tok = await signedLiveToken(did);
+// openLiveSession opens a startPlay with the signed-in token tok and yields
+// the liveId and query the audience endpoints want.
+async function openLiveSession(
+  authorID: string,
+  tok: { userID: string; tokenName: string; token: string },
+  did: string,
+): Promise<LiveSession> {
   const query: Array<[string, string]> = [
     ["subBiz", "mainApp"],
     ["kpn", "ACFUN_APP"],
@@ -281,6 +292,31 @@ async function liveSession(authorID: string): Promise<LiveSession> {
     throw new Error("acfun: " + msg);
   }
   return { userID: tok.userID, liveID, query, did };
+}
+
+// liveSession signs in and opens a startPlay, yielding the liveId and query
+// the signed-in audience endpoints want.
+async function liveSession(authorID: string): Promise<LiveSession> {
+  authorID = String(authorID || "").trim();
+  if (!VIDEO_ID_RE.test(authorID)) throw new Error("acfun: invalid live author id");
+  const did = liveDid();
+  const tok = await signedLiveToken(did);
+  return await openLiveSession(authorID, tok, did);
+}
+
+// liveReadSession opens a startPlay for a public audience list: it uses the
+// session's live token when signed in and falls back to a visitor token.
+async function liveReadSession(authorID: string): Promise<LiveSession> {
+  authorID = String(authorID || "").trim();
+  if (!VIDEO_ID_RE.test(authorID)) throw new Error("acfun: invalid live author id");
+  const did = liveDid();
+  let tok: { userID: string; tokenName: string; token: string };
+  try {
+    tok = await signedLiveToken(did);
+  } catch (_) {
+    tok = await liveToken(did);
+  }
+  return await openLiveSession(authorID, tok, did);
 }
 
 // liveActionResult posts a live audience action and checks its result code.
@@ -494,7 +530,7 @@ export async function likeLive(authorID: string, count: number): Promise<void> {
 
 // liveGifts lists the gifts the room offers.
 export async function liveGifts(authorID: string): Promise<LiveGift[]> {
-  const s = await liveSession(authorID);
+  const s = await liveReadSession(authorID);
   const env =
     (await livePost(
       ksOrigin() + "/rest/zt/live/web/gift/list",
@@ -527,6 +563,98 @@ export async function liveGifts(authorID: string): Promise<LiveGift[]> {
     });
   }
   return gifts;
+}
+
+function liveUserFromJSON(u: any): LiveUser {
+  const av = Array.isArray(u && u.avatar) && u.avatar.length ? u.avatar[0] : u && u.avatar;
+  let avatar = "";
+  if (typeof av === "string") avatar = cleanCover(av);
+  else if (av && typeof av === "object") avatar = cleanCover(flex(av.url));
+  return {
+    id: flex(u && u.userId),
+    name: plainText(flex(u && u.nickname)),
+    avatar,
+    note: flex(u && u.displaySendAmount),
+    medalClub: "",
+    medalLevel: 0,
+    friendship: 0,
+  };
+}
+
+function liveUsersFromEnv(env: any, fallback: string): LiveUser[] {
+  const result = env && env.result != null ? Number(env.result) : 0;
+  if (result !== 1) throw new Error("acfun: " + (flex(env && env.error_msg) || fallback));
+  const out: LiveUser[] = [];
+  for (const it of (env && env.data && env.data.list) || []) {
+    const u = liveUserFromJSON(it);
+    if (u.id || u.name) out.push(u);
+  }
+  return out;
+}
+
+// liveViewers lists the room's top 50 online viewers.
+export async function liveViewers(authorID: string): Promise<LiveUser[]> {
+  const s = await liveReadSession(authorID);
+  const env =
+    (await livePost(
+      ksOrigin() + "/rest/zt/live/web/watchingList",
+      s.query,
+      [
+        ["visitorId", s.userID],
+        ["liveId", s.liveID],
+      ],
+      s.did,
+    )) || {};
+  return liveUsersFromEnv(env, "在线观众加载失败");
+}
+
+// liveContributors lists the hosts's top 50 gift contributors in the last
+// seven days (getBillboard).
+export async function liveContributors(authorID: string): Promise<LiveUser[]> {
+  const s = await liveReadSession(authorID);
+  const env =
+    (await livePost(
+      ksOrigin() + "/rest/zt/live/billboard",
+      s.query,
+      [["authorId", authorID]],
+      s.did,
+    )) || {};
+  return liveUsersFromEnv(env, "贡献榜加载失败");
+}
+
+// liveGuards lists the host's guard fan-club rank by friendship degree.
+export async function liveGuards(authorID: string): Promise<LiveUser[]> {
+  authorID = String(authorID || "").trim();
+  if (!VIDEO_ID_RE.test(authorID)) throw new Error("acfun: invalid live author id");
+  const raw = await request(
+    liveOrigin() + "/rest/pc-direct/fansClub/friendshipDegreeRankInfo?uperId=" + encodeURIComponent(authorID),
+    "GET",
+  );
+  let env: any;
+  try {
+    env = JSON.parse(raw);
+  } catch (_) {
+    throw new Error("acfun: bad json");
+  }
+  const result = env && env.result != null ? Number(env.result) : 0;
+  if (result !== 0) {
+    throw new Error("acfun: " + (flex(env && env.error_msg) || "守护榜加载失败"));
+  }
+  const out: LiveUser[] = [];
+  for (const it of (env && env.friendshipDegreeRank) || []) {
+    const info = (it && it.userInfo) || {};
+    const u: LiveUser = {
+      id: flex(it && it.userId),
+      name: plainText(flex(info.name)),
+      avatar: cleanCover(flex(info.headUrl)),
+      note: "",
+      medalClub: "",
+      medalLevel: Number(flex(it && it.medalLevel)) || 0,
+      friendship: Number(flex(it && it.friendshipDegree)) || 0,
+    };
+    if (u.id || u.name) out.push(u);
+  }
+  return out;
 }
 
 // sendGift sends giftID batch times into the room.

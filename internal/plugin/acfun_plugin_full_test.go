@@ -22,6 +22,8 @@ type acfunMockRecorder struct {
 	bananaForm   map[string]string
 	interactForm map[string]string
 	liveLiked    bool
+	liveGiftForm map[string]string
+	billboard    map[string]string
 }
 
 func (r *acfunMockRecorder) recordComment(form map[string]string) {
@@ -52,6 +54,16 @@ func (r *acfunMockRecorder) recordInteract(form map[string]string) {
 func (r *acfunMockRecorder) markLiveLiked() {
 	r.mu.Lock()
 	r.liveLiked = true
+	r.mu.Unlock()
+}
+func (r *acfunMockRecorder) recordLiveGift(form map[string]string) {
+	r.mu.Lock()
+	r.liveGiftForm = form
+	r.mu.Unlock()
+}
+func (r *acfunMockRecorder) recordBillboard(form map[string]string) {
+	r.mu.Lock()
+	r.billboard = form
 	r.mu.Unlock()
 }
 
@@ -202,10 +214,12 @@ func newAcFunFullServer(t *testing.T) (*httptest.Server, *acfunMockRecorder) {
 		case "/rest/pc-direct/user/userInfo":
 			uid := q.Get("userId")
 			name := "UP主"
+			following := false
 			if uid == "777" {
 				name = "主播"
+				following = true
 			}
-			_, _ = fmt.Fprintf(w, `{"result":0,"profile":{"userId":%q,"name":%q,"headUrl":"https://cdn.acfun.cn/a.png","followed":"1234","following":"10","signature":"简介","ipLocation":"北京"}}`, uid, name)
+			_, _ = fmt.Fprintf(w, `{"result":0,"profile":{"userId":%q,"name":%q,"headUrl":"https://cdn.acfun.cn/a.png","followed":"1234","following":"10","signature":"简介","ipLocation":"北京","isFollowing":%v}}`, uid, name, following)
 		case "/rest/pc-direct/browse/history/list":
 			_, _ = fmt.Fprint(w, `{"result":0,"totalCount":1,"histories":[{"resourceType":2,"resourceId":"12345","videoId":"998877","title":"测试视频","cover":"https://cdn.acfun.cn/c.jpg","playedSeconds":75,"browseTime":1767225600000}]}`)
 		case "/rest/pc-direct/favorite/folder/list":
@@ -239,6 +253,22 @@ func newAcFunFullServer(t *testing.T) (*httptest.Server, *acfunMockRecorder) {
 		case "/rest/zt/live/web/audience/action/like":
 			rec.markLiveLiked()
 			_, _ = fmt.Fprint(w, `{"result":1}`)
+		case "/rest/zt/live/web/watchingList":
+			_, _ = fmt.Fprint(w, `{"result":1,"data":{"list":[{"userId":1001,"nickname":"观众甲","avatar":[{"url":"https://cdn.acfun.cn/v.png"}],"displaySendAmount":"12AC币"}]}}`)
+		case "/rest/zt/live/billboard":
+			rec.recordBillboard(formMap(r))
+			_, _ = fmt.Fprint(w, `{"result":1,"data":{"list":[{"userId":1002,"nickname":"贡献甲","avatar":[{"url":"https://cdn.acfun.cn/c.png"}],"displaySendAmount":"99AC币"}]}}`)
+		case "/rest/zt/live/web/gift/list":
+			_, _ = fmt.Fprint(w, `{"result":1,"data":{"giftList":[{"giftId":11,"giftName":"香蕉礼物","giftPrice":10,"smallPngPicList":[{"url":"https://cdn.acfun.cn/gift.png"}]}]}}`)
+		case "/rest/zt/live/web/gift/send":
+			rec.recordLiveGift(formMap(r))
+			_, _ = fmt.Fprint(w, `{"result":1}`)
+		case "/rest/pc-direct/fansClub/friendshipDegreeRankInfo":
+			if q.Get("uperId") != "777" {
+				_, _ = fmt.Fprint(w, `{"result":11,"error_msg":"bad uper"}`)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"result":0,"friendshipDegreeRank":[{"userId":1003,"userInfo":{"name":"守护甲","headUrl":"https://cdn.acfun.cn/g.png"},"friendshipDegree":345,"medalLevel":12}]}`)
 		case "/bangumilist":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = fmt.Fprint(w, theaterListHTML)
@@ -547,6 +577,60 @@ func TestAcFunPluginFullCatalogDetailPlay(t *testing.T) {
 	}
 	if ls.Headers["Referer"] == "" {
 		t.Errorf("live stream headers = %+v", ls.Headers)
+	}
+	if ld.Social == nil || ld.Social.AuthorID != "777" || ld.Social.AuthorName != "主播" || !ld.Social.Following {
+		t.Errorf("Detail(live) social = %+v", ld.Social)
+	}
+}
+
+func TestAcFunPluginLiveSide(t *testing.T) {
+	srv, rec := newAcFunFullServer(t)
+	inst, _ := openTestAcFun(t, srv.URL)
+	ctx := context.Background()
+
+	viewers, err := inst.LiveSide(ctx, "live:777", "viewers")
+	if err != nil || len(viewers.Users) != 1 {
+		t.Fatalf("LiveSide(viewers): %v, %+v", err, viewers)
+	}
+	if u := viewers.Users[0]; u.ID != "1001" || u.Name != "观众甲" || u.Avatar != "https://cdn.acfun.cn/v.png" || u.Note != "12AC币" {
+		t.Errorf("viewers[0] = %+v", u)
+	}
+
+	contributors, err := inst.LiveSide(ctx, "live:777", "contributors")
+	if err != nil || len(contributors.Users) != 1 || contributors.Users[0].Name != "贡献甲" {
+		t.Fatalf("LiveSide(contributors): %v, %+v", err, contributors)
+	}
+	rec.mu.Lock()
+	bf := rec.billboard
+	rec.mu.Unlock()
+	if bf["authorId"] != "777" {
+		t.Errorf("billboard form = %+v", bf)
+	}
+
+	guards, err := inst.LiveSide(ctx, "live:777", "guards")
+	if err != nil || len(guards.Users) != 1 {
+		t.Fatalf("LiveSide(guards): %v, %+v", err, guards)
+	}
+	if u := guards.Users[0]; u.ID != "1003" || u.Name != "守护甲" || u.Avatar != "https://cdn.acfun.cn/g.png" || u.Friendship != 345 || u.MedalLevel != 12 {
+		t.Errorf("guards[0] = %+v", u)
+	}
+
+	gifts, err := inst.LiveSide(ctx, "live:777", "gifts")
+	if err != nil || len(gifts.Gifts) != 1 {
+		t.Fatalf("LiveSide(gifts): %v, %+v", err, gifts)
+	}
+	if g := gifts.Gifts[0]; g.ID != 11 || g.Name != "香蕉礼物" || g.Pic != "https://cdn.acfun.cn/gift.png" || g.Price != 10 {
+		t.Errorf("gifts[0] = %+v", g)
+	}
+
+	if err := inst.SendLiveGift(ctx, "live:777", 11, 1); err != nil {
+		t.Fatalf("SendLiveGift: %v", err)
+	}
+	rec.mu.Lock()
+	gf := rec.liveGiftForm
+	rec.mu.Unlock()
+	if gf["giftId"] != "11" || gf["liveId"] != "L1" || gf["batchSize"] != "1" {
+		t.Errorf("gift/send form = %+v", gf)
 	}
 }
 

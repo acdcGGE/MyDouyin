@@ -814,6 +814,30 @@ func cloneCommentsPage(in CommentsPage) CommentsPage {
 	}
 }
 
+func cloneLiveSidePage(in LiveSidePage) LiveSidePage {
+	var out LiveSidePage
+	if in.Users != nil {
+		out.Users = make([]LiveUser, len(in.Users))
+		for i, u := range in.Users {
+			u.ID = strings.Clone(u.ID)
+			u.Name = strings.Clone(u.Name)
+			u.Avatar = strings.Clone(u.Avatar)
+			u.Note = strings.Clone(u.Note)
+			u.MedalClub = strings.Clone(u.MedalClub)
+			out.Users[i] = u
+		}
+	}
+	if in.Gifts != nil {
+		out.Gifts = make([]LiveGift, len(in.Gifts))
+		for i, g := range in.Gifts {
+			g.Name = strings.Clone(g.Name)
+			g.Pic = strings.Clone(g.Pic)
+			out.Gifts[i] = g
+		}
+	}
+	return out
+}
+
 func cloneComicPage(in ComicPage) ComicPage {
 	return ComicPage{
 		Index:    in.Index,

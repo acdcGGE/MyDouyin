@@ -26,9 +26,9 @@ import {
 import type { HistoryItem, Message, UserDynamic as MineUserDynamic } from "./api-mine";
 import {
   liveRooms, followedLiveRooms, livePlay, sendLiveComment, likeLive,
-  liveProfile,
+  liveProfile, liveViewers, liveContributors, liveGuards, liveGifts, sendGift,
 } from "./api-live";
-import type { LiveRoom, LivePlay } from "./api-live";
+import type { LiveRoom, LivePlay, LiveUser } from "./api-live";
 import {
   theaters, theaterSeries, theaterPlay, searchTheaters, searchLive,
   rememberTheaterVideo, currentTheaterVideo,
@@ -1276,7 +1276,16 @@ async function liveDetail(authorID: string): Promise<WorkDetail> {
     remarks: remarks.join(" · "),
     playable: true,
   };
-  return { card, description: card.description };
+  return {
+    card,
+    description: card.description,
+    social: {
+      author_id: authorID,
+      author_name: name || undefined,
+      author_avatar: avatar || undefined,
+      following: !!(prof && prof.following),
+    },
+  };
 }
 
 export async function detail(variantID: string): Promise<WorkDetail> {
@@ -1831,6 +1840,52 @@ export async function interact(workID: string, action: string, on: boolean): Pro
   if (act === "like") await setLike(acID, on);
   else if (act === "collect") await setFavorite(acID, on);
   else if ((act === "banana" || act === "encourage") && on) await throwBanana(acID, 1);
+}
+
+// ---------- live side ----------
+
+function liveUserOut(u: LiveUser): any {
+  return {
+    id: u.id,
+    name: u.name,
+    avatar: u.avatar || undefined,
+    note: u.note || undefined,
+    medal_club: u.medalClub || undefined,
+    medal_level: u.medalLevel || undefined,
+    friendship: u.friendship || undefined,
+  };
+}
+
+// liveSide feeds the live room's side rail lists: viewers, contributors,
+// guards and gifts.
+export async function liveSide(workID: string, tab: string): Promise<any> {
+  const w = trim(workID);
+  if (w.indexOf("live:") !== 0) throw new Error("acfun: 非直播间");
+  const id = w.slice(5);
+  const t = trim(tab).toLowerCase();
+  if (t === "viewers") return { users: (await liveViewers(id)).map(liveUserOut) };
+  if (t === "contributors") return { users: (await liveContributors(id)).map(liveUserOut) };
+  if (t === "guards") return { users: (await liveGuards(id)).map(liveUserOut) };
+  if (t === "gifts") {
+    return {
+      gifts: (await liveGifts(id)).map((g) => ({
+        id: g.id,
+        name: g.name,
+        pic: g.pic || undefined,
+        price: g.price || undefined,
+      })),
+    };
+  }
+  return {};
+}
+
+export async function sendLiveGift(workID: string, giftID: number, count: number): Promise<void> {
+  const w = trim(workID);
+  if (w.indexOf("live:") !== 0) throw new Error("acfun: 非直播间");
+  const id = w.slice(5);
+  const gid = Number(giftID) || 0;
+  if (gid <= 0) throw new Error("acfun: invalid gift id");
+  await sendGift(id, gid, Number(count) || 1);
 }
 
 // ---------- users / emojis / auth ----------

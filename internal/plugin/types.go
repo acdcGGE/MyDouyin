@@ -720,6 +720,45 @@ type Interactor interface {
 	Interact(ctx context.Context, workID, action string, on bool) error
 }
 
+// LiveUser is one entry of a live room's audience, contributor or guard list.
+type LiveUser struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Avatar     string `json:"avatar,omitempty"`
+	Note       string `json:"note,omitempty"`
+	MedalClub  string `json:"medal_club,omitempty"`
+	MedalLevel int    `json:"medal_level,omitempty"`
+	Friendship int    `json:"friendship,omitempty"`
+}
+
+// LiveGift is one gift a live room offers.
+type LiveGift struct {
+	ID    int64  `json:"id"`
+	Name  string `json:"name"`
+	Pic   string `json:"pic,omitempty"`
+	Price int    `json:"price,omitempty"`
+}
+
+// LiveSidePage is one list of a live room's side rail: the viewers,
+// contributors or guards (Users), or the gifts on offer (Gifts).
+type LiveSidePage struct {
+	Users []LiveUser `json:"users,omitempty"`
+	Gifts []LiveGift `json:"gifts,omitempty"`
+}
+
+// LiveSideProvider is optionally implemented by plugin runtimes that fill a
+// live room's side rail lists (plugin hook liveSide); tab is "viewers",
+// "contributors", "guards" or "gifts" and workID is the room's work id.
+type LiveSideProvider interface {
+	LiveSide(ctx context.Context, workID, tab string) (LiveSidePage, error)
+}
+
+// LiveGifter is optionally implemented by plugin runtimes that send a live
+// room's gift (plugin hook sendLiveGift).
+type LiveGifter interface {
+	SendLiveGift(ctx context.Context, workID string, giftID int64, count int) error
+}
+
 // CollectionBoard is a user's named collection folder (e.g. a Xiaohongshu
 // 收藏夹) that a work can be saved into when collecting (#1270).
 type CollectionBoard struct {

@@ -226,6 +226,7 @@ type pluginPlayer struct {
 	descOpen     bool
 	footScroll   ui.ScrollState
 	side         pluginVideoSide // the UP / 往期视频 / 推荐 columns of a single video
+	liveSide     pluginLiveSide  // the 弹幕 / 观众 / 贡献 / 守护 / 礼物 columns of a live room
 
 	danmaku   []dmBullet
 	dm        dmField
@@ -2734,6 +2735,9 @@ func (a *app) pluginPlayerInteract(p *pluginApp, pl *pluginPlayer, action string
 	case plugin.InteractCollect:
 		cur := (social != nil && social.Collected) || (pl.card.Social != nil && pl.card.Social.Collected)
 		wantOn = !cur
+	case plugin.InteractFollow:
+		cur := (social != nil && social.Following) || (pl.card.Social != nil && pl.card.Social.Following)
+		wantOn = !cur
 	case plugin.InteractWatched:
 		// Emby and Jellyfin mirror played into Social.Liked; a work with real
 		// 点赞 reactions (its Social says so, or the rail is videoColumns)
@@ -2792,6 +2796,12 @@ func (a *app) pluginPlayerInteract(p *pluginApp, pl *pluginPlayer, action string
 				if pl.card.Social != nil {
 					pl.card.Social.Collected = wantOn
 				}
+			case plugin.InteractFollow:
+				s.Following = wantOn
+				if pl.card.Social != nil {
+					pl.card.Social.Following = wantOn
+				}
+				a.toast = onOff(wantOn, "已关注", "已取消关注")
 			case plugin.InteractWatched:
 				if !pluginSocialReactions(p, pl) {
 					s.Liked = wantOn
@@ -2824,7 +2834,7 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 	}
 	title := pluginFirstNonEmpty(card.Title, pl.card.Title, pl.card.ID)
 	_, canInteract := p.inst.(plugin.Interactor)
-	showInteract := p.hasCap(plugin.CapInteract) && canInteract
+	showInteract := p.hasCap(plugin.CapInteract) && canInteract && !pluginLiveRoom(pl)
 	ui.Column(c.Key(prefix+"-watch-head")).Padding(0, 2, 10, 2).Gap(5).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			rawText(c, title).FontSize(18.5).FontWeight(700).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
@@ -3160,6 +3170,9 @@ func pluginVideoSideCard(pl *pluginPlayer) plugin.CatalogCard {
 // shows them, instead of 选集与季数 over the comments.
 func pluginVideoColumns(p *pluginApp, pl *pluginPlayer) bool {
 	if p == nil || pl == nil || !p.manifest.VideoColumns {
+		return false
+	}
+	if pluginLiveRoom(pl) {
 		return false
 	}
 	if pl.isAudioStage() {
@@ -3521,6 +3534,10 @@ func (a *app) pluginDrawerReactions(c *ui.Context, p *pluginApp, pl *pluginPlaye
 
 func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawerW float32) {
 	prefix := "pl-" + p.id
+	if pluginLiveRoom(pl) {
+		a.pluginLiveDrawer(c, p, pl, prefix, drawerW)
+		return
+	}
 	if pluginVideoColumns(p, pl) {
 		a.pluginVideoDrawerTabs(c, p, pl, prefix, drawerW)
 		return
