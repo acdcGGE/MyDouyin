@@ -166,13 +166,15 @@ const (
 )
 
 func pluginPageInset(winW float32) float32 {
-	return biliPageInset(winW)
+	// Same wide-window allowance as the watch page and the feeds: the old
+	// 1500px reading column left black bands on both sides when maximized.
+	return biliFeedMargin(winW - contentLeft)
 }
 
 func (a *app) pluginPosterLayout(c *ui.Context) (inset float32, cols int, cardW float32) {
 	w, _ := a.roomSize(c)
 	avail := w - a.pageLeft()
-	inset = pageMargin(avail)
+	inset = biliFeedMargin(avail)
 	inner := max(360, avail-inset*2-barGutter)
 	cols = max(3, min(7, int((inner+pluginPosterGap)/(pluginPosterMinW+pluginPosterGap))))
 	cardW = max(120, (inner-pluginPosterGap*float32(cols-1))/float32(cols))

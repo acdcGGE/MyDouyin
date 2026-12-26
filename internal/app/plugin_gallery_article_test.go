@@ -178,3 +178,58 @@ func TestPluginGalleryArticleShowsUpAndInteractionCounts(t *testing.T) {
 		t.Errorf("banana past the cap still called interact: %d -> %d", calls, got)
 	}
 }
+
+// TestPluginGalleryFillsMaximizedWindow guards article (gallery) pages against
+// the old 1500px centered column, which left black bands on both sides of the
+// page when the window was maximized.
+func TestPluginGalleryFillsMaximizedWindow(t *testing.T) {
+	t.Parallel()
+	env := newPluginTestEnv(t)
+	t.Cleanup(env.a.pluginsClose)
+	m := plugin.Manifest{
+		ID:           "gartwide",
+		Name:         "GalleryArticleWide",
+		Label:        "GalleryArticleWide",
+		Group:        plugin.GroupVideoCommunity,
+		Capabilities: []string{plugin.CapHome, plugin.CapDetail, plugin.CapInteract},
+	}
+	fake := &fakeArticleGalleryPlugin{}
+	reg := env.a.ensurePluginRegistry()
+	reg.RegisterCustom(m, func(man plugin.Manifest, _ plugin.RuntimeConfig, hist *plugin.HistoryStore) (plugin.Instance, error) {
+		fake.M = man
+		fake.Hist = hist
+		return fake, nil
+	})
+	internPluginManifest(m)
+	env.a.switchMode(pluginMode("gartwide"))
+	p := env.a.ensureActivePlugin()
+	if p == nil {
+		t.Fatal("plugin gartwide did not become active")
+	}
+	p.authInfo.SignedIn = true
+	env.a.pluginOpenCardFor(p, plugin.CatalogCard{
+		ID: "article:4001", Title: "测试文章", ContentKind: plugin.ContentKindGallery,
+	})
+	env.wait(t, "article author and actions", func() bool {
+		return env.tt.HasText("文章作者") && env.tt.HasText("点赞")
+	})
+	env.tt.SetSize(2600, 1300)
+	env.tt.Frame()
+	// The info column holding the author and the actions sits at the right
+	// edge of the page; under the old 1500px column it sat far inside it.
+	r, ok := env.tt.Find("点赞")
+	if !ok {
+		t.Fatalf("article actions not found; texts=%q", env.tt.Texts())
+	}
+	avail := float32(2600) - contentLeft
+	newInset := biliFeedMargin(avail)
+	oldInset := pageMargin(avail)
+	newW := avail - 2*newInset
+	oldW := avail - 2*oldInset
+	newX := contentLeft + newInset + newW - min(380, newW*0.34)
+	oldX := contentLeft + oldInset + oldW - min(380, oldW*0.34)
+	if r.X < newX-30 || r.X > newX+30 {
+		t.Errorf("article panel x = %.0f, want about %.0f (the old 1500px column sat at %.0f)",
+			r.X, newX, oldX)
+	}
+}
