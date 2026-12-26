@@ -90,6 +90,7 @@ export interface Comment {
   floor: number;
   replyToName?: string;
   userId?: string;
+  images?: string[];
 }
 
 export interface Account {
@@ -282,14 +283,53 @@ export async function danmakus(videoID: string): Promise<Danmaku[]> {
 
 // ---------- comments ----------
 
+// parseCommentContent turns AcFun comment UBB into what the host renders:
+// [img]...[/img] / <img> pictures move to images, [emot=acfun,id/] becomes
+// [id] (the key the plugin's emoji map uses), and styling tags are dropped.
+export function parseCommentContent(raw: any): { text: string; images: string[] } {
+  let s = String(raw === null || raw === undefined ? "" : raw);
+  const images: string[] = [];
+  const addImage = (u: string) => {
+    const url = cleanCover(String(u || "").replace(/&amp;/g, "&"));
+    if (url && images.indexOf(url) < 0) images.push(url);
+  };
+  s = s.replace(/<br\s*\/?>/gi, "\n");
+  s = s.replace(/\[img(?:=[^\]]*)?\]\s*([^\[\s]+)\s*\[\/img\]/gi, (_m, u) => {
+    addImage(u);
+    return "";
+  });
+  s = s.replace(/<img\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi, (_m, u) => {
+    addImage(u);
+    return "";
+  });
+  s = s.replace(/\[emot=([A-Za-z0-9_-]+),([A-Za-z0-9]+)\/\]/gi, (m, pack, id) => {
+    return String(pack).toLowerCase() === "acfun" ? "[" + String(id) + "]" : m;
+  });
+  s = s.replace(/\[at\s+uid=([0-9]+)\]([\s\S]*?)\[\/at\]/gi, (_m, _uid, name) => {
+    const n = String(name || "").trim().replace(/^@/, "");
+    return n ? "@" + n : "";
+  });
+  s = s.replace(/\[url=[^\]]*\]([\s\S]*?)\[\/url\]/gi, "$1");
+  s = s.replace(/\[\/?(?:font|size|color|b|i|u|s)(?:=[^\]]*)?\]/gi, "");
+  s = s.replace(/\uFFFC/g, "");
+  return { text: plainText(s), images };
+}
+
+// encodeCommentEmotes turns the [id] keys the composer inserts back into the
+// [emot=acfun,id/] UBB AcFun stores.
+export function encodeCommentEmotes(text: string): string {
+  return String(text || "").replace(/\[(\d{1,7})\]/g, "[emot=acfun,$1/]");
+}
+
 export function mapComment(c: any): Comment {
   const user = (c && c.user) || {};
   const head = (c && c.userHeadImgs) || {};
-  return {
+  const body = parseCommentContent(c && c.content);
+  const out: Comment = {
     id: flex(c && c.commentId),
     author: plainText(c && c.userName) || plainText(user.name),
     avatar: cleanCover(c && c.avatarImage) || cleanCover(head.thumbnailImageCdnUrl) || cleanCover(c && c.headUrl) || cleanCover(user.headUrl),
-    text: plainText(c && c.content),
+    text: body.text,
     timeText: flex(c && c.postDate) || dateOfMillis(Number(c && c.timestamp) || 0),
     likeCount: Number(c && c.likeCount) || 0,
     replyCount: Number((c && (c.subCommentCount || c.replyCount)) || 0) || 0,
@@ -297,6 +337,8 @@ export function mapComment(c: any): Comment {
     replyToName: plainText(c && c.replyToUserName) || undefined,
     userId: flex(c && c.userId),
   };
+  if (body.images.length) out.images = body.images;
+  return out;
 }
 
 export async function comments(sourceID: string, sourceType: string, page: number): Promise<{ items: Comment[]; hasMore: boolean; page: number }> {

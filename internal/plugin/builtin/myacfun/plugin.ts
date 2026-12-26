@@ -9,7 +9,7 @@ import {
   ACFUN, UA, channels as apiChannels, rank, channelVideos, search, play,
   danmakus, comments as apiComments, commentReplies as apiCommentReplies,
   profile, importCookie as apiImportCookie, logout as apiLogout, setLike,
-  setFavorite, normalizeVideoSort,
+  setFavorite, normalizeVideoSort, encodeCommentEmotes,
 } from "./api";
 import type { Video, Play, Comment, Source } from "./api";
 import {
@@ -176,6 +176,7 @@ interface CommentItem {
   like_count?: number;
   reply_count?: number;
   author_id?: string;
+  images?: string[];
 }
 
 interface ReplyItem extends CommentItem {
@@ -1650,7 +1651,7 @@ function commentSourceFor(workID: string): CommentSource {
 }
 
 function commentItem(c: Comment): CommentItem {
-  return {
+  const item: CommentItem = {
     id: c.id,
     author: c.author,
     avatar: c.avatar || undefined,
@@ -1660,6 +1661,8 @@ function commentItem(c: Comment): CommentItem {
     reply_count: c.replyCount || 0,
     author_id: c.userId || undefined,
   };
+  if (c.images && c.images.length) item.images = c.images;
+  return item;
 }
 
 export async function comments(workID: string, cursor: string, rootCommentID: string, replyCursor: string): Promise<any> {
@@ -1703,8 +1706,9 @@ export async function comments(workID: string, cursor: string, rootCommentID: st
 
 export async function postComment(workID: string, text: string, targetCommentID: string): Promise<CommentItem> {
   const src = commentSourceFor(workID);
-  const content = trim(text);
-  if (!content) throw new Error("acfun: empty comment");
+  const display = trim(text);
+  if (!display) throw new Error("acfun: empty comment");
+  const content = encodeCommentEmotes(display);
   if (src.kind === "live") {
     await sendLiveComment(src.id, content);
   } else if (src.kind === "none") {
@@ -1723,7 +1727,7 @@ export async function postComment(workID: string, text: string, targetCommentID:
     id: "",
     author,
     avatar: avatar || undefined,
-    text: content,
+    text: display,
     time_text: "刚刚",
   };
 }

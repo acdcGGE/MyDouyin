@@ -276,7 +276,9 @@ export async function emotions(): Promise<Record<string, string>> {
       }
       const id = flex(e && e.id).trim();
       if (id !== "" && src !== "") {
-        out[id] = cleanCover(src.replace("http://", "https://"));
+        // The host matches [key] in text: use "[id]" as key, matching the
+        // [emot=acfun,id/] tokens parseCommentContent rewrites to [id].
+        out["[" + id + "]"] = cleanCover(src.replace("http://", "https://"));
       }
     }
   }

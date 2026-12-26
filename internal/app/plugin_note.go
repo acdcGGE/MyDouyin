@@ -633,13 +633,19 @@ func (a *app) pluginNoteCommentPics(c *ui.Context, p *pluginApp, key string, it 
 			b := ui.ButtonBase(c.Key(fmt.Sprintf("%s-pic:%d", key, i))).Size(side, side).Radius(8).Clip().
 				Background(pal.well).Cursor(ui.CursorPointer).FocusRing(false).Label(tl("查看评论图片"))
 			picKey := fmt.Sprintf("@cmimg:%s:%d", it.ID, i)
+			slowKey := motionKey(picKey)
 			b.Children(func() {
-				if bmp := p.img.getKeyed(picKey, u, 320); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Cover).PassThrough()
+				// getMotion draws GIFs and animated WebP as video frames.
+				if bmp, player := p.img.getMotion(picKey, u, 320); bmp != nil {
+					if player != nil {
+						ui.Video(c, player).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Cover).PassThrough()
+					} else {
+						ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Cover).PassThrough()
+					}
 				}
-				pictureFailed(c, p.img, picKey, pal.muted)
+				pictureFailed(c, p.img, slowKey, pal.muted)
 			})
-			if b.Clicked() && !retryPicture(p.img, picKey) {
+			if b.Clicked() && !retryPicture(p.img, slowKey) {
 				a.openPicViewer(p.img, pics, i)
 				if pluginIsFeed(p) {
 					a.picViewer.fullEdge = photoEdge

@@ -161,7 +161,7 @@ func newAcFunFullServer(t *testing.T) (*httptest.Server, *acfunMockRecorder) {
 				_, _ = fmt.Fprint(w, `{"result":11,"error_msg":"bad comment source"}`)
 				return
 			}
-			_, _ = fmt.Fprint(w, `{"result":0,"totalPage":2,"commentCount":25,"rootComments":[{"commentId":"c1","userName":"路人","avatarImage":"https://cdn.acfun.cn/u.png","content":"好玩","postDate":"1小时前","likeCount":7,"subCommentCount":2,"floor":1}]}`)
+			_, _ = fmt.Fprint(w, `{"result":0,"totalPage":2,"commentCount":25,"rootComments":[{"commentId":"c1","userName":"路人","avatarImage":"https://cdn.acfun.cn/u.png","content":"[emot=acfun,1/]好玩<br/>[img]https://cdn.acfun.cn/c.gif[/img]","postDate":"1小时前","likeCount":7,"subCommentCount":2,"floor":1}]}`)
 		case "/rest/pc-direct/comment/sublist":
 			_, _ = fmt.Fprint(w, `{"result":0,"totalPage":2,"subComments":[{"commentId":"r1","userName":"回复者","avatarImage":"https://cdn.acfun.cn/r.png","content":"回复内容","postDate":"刚刚","likeCount":1,"replyToUserName":"路人"}]}`)
 		case "/rest/pc-direct/comment/add":
@@ -463,7 +463,7 @@ func TestAcFunPluginFullCatalogDetailPlay(t *testing.T) {
 		t.Errorf("UserProfile: %v, %+v", err, prof)
 	}
 	em, err := inst.Emojis(ctx)
-	if err != nil || em["1"] != "https://cdn.acfun.cn/e.png" {
+	if err != nil || em["[1]"] != "https://cdn.acfun.cn/e.png" {
 		t.Errorf("Emojis: %v, %+v", err, em)
 	}
 
@@ -513,10 +513,14 @@ func TestAcFunPluginCommentsInteractSettings(t *testing.T) {
 	cm := inst
 	poster := inst
 
-	// Article / theater comments map to AcFun sourceType 3 / 2.
+	// Article / theater comments map to AcFun sourceType 3 / 2. Rich comment
+	// content keeps its emoticon as [id] and moves [img] pictures to Images.
 	cp, err := cm.Comments(ctx, "article:4001", "1", "", "")
-	if err != nil || len(cp.Comments) != 1 || cp.Comments[0].Text != "好玩" || !cp.HasMore {
+	if err != nil || len(cp.Comments) != 1 || cp.Comments[0].Text != "[1]好玩" || !cp.HasMore {
 		t.Fatalf("Comments(article): %v, %+v", err, cp)
+	}
+	if imgs := cp.Comments[0].Images; len(imgs) != 1 || imgs[0] != "https://cdn.acfun.cn/c.gif" {
+		t.Fatalf("Comments(article) images: %+v", imgs)
 	}
 	cp2, err := cm.Comments(ctx, "theater:1001", "1", "", "")
 	if err != nil || len(cp2.Comments) != 1 {
@@ -537,6 +541,17 @@ func TestAcFunPluginCommentsInteractSettings(t *testing.T) {
 	ci, err = poster.PostComment(ctx, CommentPostInput{WorkID: "live:777", Text: "直播评论"})
 	if err != nil || ci.Text != "直播评论" || ci.Author != "UP主" {
 		t.Fatalf("PostComment(live): %v, %+v", err, ci)
+	}
+	// [id] emoticon keys the composer inserted go back as AcFun's UBB.
+	ci, err = poster.PostComment(ctx, CommentPostInput{WorkID: "article:4001", Text: "[1] 来了"})
+	if err != nil || ci.Text != "[1] 来了" {
+		t.Fatalf("PostComment(emote): %v, %+v", err, ci)
+	}
+	rec.mu.Lock()
+	cf = rec.commentForm
+	rec.mu.Unlock()
+	if cf["content"] != "[emot=acfun,1/] 来了" {
+		t.Errorf("comment/add emote content = %q", cf["content"])
 	}
 	if _, err := poster.PostComment(ctx, CommentPostInput{WorkID: "moment:x", Text: "hi"}); err == nil {
 		t.Error("snapshot comments should be rejected")

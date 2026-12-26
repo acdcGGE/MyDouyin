@@ -237,11 +237,14 @@ func (im *images) getKeyed(key, url string, maxEdge int) *ui.Bitmap {
 	return im.show(im.picture(key, url, maxEdge, false, false, imageLaneMain))
 }
 
+// motionKey is the cache key getMotion keeps a moving picture under.
+func motionKey(key string) string { return "@motion:" + key }
+
 // getMotion is getKeyed for a picture that may move, a comment's GIF or
 // animated WebP (#230): with its still, the player of its frames, which
 // ui.Video plays while it shows; nil for a still one.
 func (im *images) getMotion(key, url string, maxEdge int) (*ui.Bitmap, *ui.VideoPlayer) {
-	if p := im.picture("@motion:"+key, url, maxEdge, true, false, imageLaneMain); p != nil {
+	if p := im.picture(motionKey(key), url, maxEdge, true, false, imageLaneMain); p != nil {
 		return im.show(p), p.player
 	}
 	return nil, nil
