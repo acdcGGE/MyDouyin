@@ -304,9 +304,6 @@ func (im *images) picture(key, url string, maxEdge int, motion, across bool, lan
 			}
 		}
 	}
-	if p.bmp != nil && p.drawn == 0 {
-		p.drawn = im.frame + 1
-	}
 	return p
 }
 
