@@ -542,3 +542,21 @@ func TestPluginVideoSideColumnsRequiresManifestOptIn(t *testing.T) {
 		t.Errorf("plugin without videoColumns should not ask for side lists: %v", fake.listsAsked())
 	}
 }
+
+// TestPluginWatchFillsMaximizedWindow guards the watch page against falling
+// back to the 1500px reading column: in a maximized window that left black
+// bands on both sides of the player and its drawer.
+func TestPluginWatchFillsMaximizedWindow(t *testing.T) {
+	env, _, _ := openVideoColumnsWork(t, true, 1, "9001", "ac777", "宽屏视频")
+	env.tt.SetSize(2600, 1300)
+	env.tt.Frame()
+	r, ok := env.tt.Find("当前视频")
+	if !ok {
+		t.Fatalf("watch title not found; texts=%v", env.tt.Texts())
+	}
+	want := contentLeft + biliFeedMargin(2600-contentLeft)
+	if r.X < want-12 || r.X > want+12 {
+		t.Errorf("title x = %.0f, want about %.0f (the old 1500px column sat at %.0f)",
+			r.X, want, contentLeft+pageMargin(2600-contentLeft))
+	}
+}

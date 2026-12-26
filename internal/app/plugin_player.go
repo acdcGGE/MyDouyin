@@ -2682,7 +2682,10 @@ func (a *app) pluginPlayerView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 		a.pluginNoteLayout(c, p, prefix+"-note", pl.card, detail, cm, nil, func() { a.pluginStage(c, p, pl, false) })
 		return
 	}
-	inset := pluginPageInset(winW)
+	// The watch page follows the feed grids' wide cap (biliFeedMaxW) rather
+	// than the 1500px reading column: a 1500px column centered in a maximized
+	// window left black bands on both sides of the player and its drawer.
+	inset := biliFeedMargin(winW - a.pageLeft())
 	hasFooterBar := len(pl.lines) > 0 || pluginHasDanmaku(p, pl) || !pl.drawerOpen
 	watchMain := func() {
 		ui.Column(c.Key(prefix + "-watch-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
