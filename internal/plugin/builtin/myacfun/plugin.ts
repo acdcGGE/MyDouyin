@@ -1323,6 +1323,8 @@ async function videoDetail(acID: string): Promise<WorkDetail> {
       liked: p.liked || undefined,
       collected: p.collected || undefined,
       following: p.authorFollowing || undefined,
+      bananas: p.bananaCount || undefined,
+      bananaed: p.bananaed || undefined,
     },
   };
 }
@@ -1776,6 +1778,7 @@ export async function interact(workID: string, action: string, on: boolean): Pro
     const id = w.slice(8);
     if (act === "like") await setArticleLike(id, on);
     else if (act === "collect") await setArticleFavorite(id, on);
+    else if ((act === "banana" || act === "encourage") && on) await throwArticleBanana(id, 1);
     return;
   }
   if (w.indexOf("theater:") === 0 || w.indexOf("bangumi:") === 0) {
@@ -1794,6 +1797,7 @@ export async function interact(workID: string, action: string, on: boolean): Pro
   if (!/^\d+$/.test(acID)) return;
   if (act === "like") await setLike(acID, on);
   else if (act === "collect") await setFavorite(acID, on);
+  else if ((act === "banana" || act === "encourage") && on) await throwBanana(acID, 1);
 }
 
 // ---------- users / emojis / auth ----------

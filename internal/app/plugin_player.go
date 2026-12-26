@@ -34,6 +34,9 @@ const (
 	pluginPlayerSaveEvery         = 5 * time.Second
 	pluginResolvedLineTTL         = 50 * time.Second
 	pluginLiveOpenAttemptTimeout  = 12 * time.Second
+	// pluginVideoBananaLimit is how many bananas one viewer may throw at a
+	// video in a session (投蕉 and 鼓励), the site's own picker limit.
+	pluginVideoBananaLimit = 5
 )
 
 var (
@@ -2722,14 +2725,27 @@ func (a *app) pluginPlayerInteract(p *pluginApp, pl *pluginPlayer, action string
 	if workID == "" {
 		return
 	}
+	social := pl.detail.Social
 	var wantOn bool
 	switch action {
+	case plugin.InteractLike:
+		cur := (social != nil && social.Liked) || (pl.card.Social != nil && pl.card.Social.Liked)
+		wantOn = !cur
 	case plugin.InteractCollect:
-		cur := (pl.detail.Social != nil && pl.detail.Social.Collected) || (pl.card.Social != nil && pl.card.Social.Collected)
+		cur := (social != nil && social.Collected) || (pl.card.Social != nil && pl.card.Social.Collected)
 		wantOn = !cur
 	case plugin.InteractWatched:
-		cur := pl.detail.Card.Watched || pl.card.Watched || (pl.detail.Social != nil && pl.detail.Social.Liked)
+		// Emby and Jellyfin mirror played into Social.Liked; a videoColumns
+		// plugin's Like is a real 点赞, not 已看.
+		cur := pl.detail.Card.Watched || pl.card.Watched ||
+			(!pluginVideoColumns(p, pl) && social != nil && social.Liked)
 		wantOn = !cur
+	case plugin.InteractBanana, plugin.InteractEncourage:
+		if pl.side.bananaSent >= pluginVideoBananaLimit {
+			a.toast = fmt.Sprintf("投蕉上限为 %d 根", pluginVideoBananaLimit)
+			return
+		}
+		wantOn = true
 	default:
 		return
 	}
@@ -2750,16 +2766,43 @@ func (a *app) pluginPlayerInteract(p *pluginApp, pl *pluginPlayer, action string
 			if pl.detail.Social == nil {
 				pl.detail.Social = &plugin.NoteSocial{}
 			}
+			s := pl.detail.Social
 			switch action {
+			case plugin.InteractLike:
+				s.Liked = wantOn
+				if wantOn {
+					s.Likes++
+				} else if s.Likes > 0 {
+					s.Likes--
+				}
+				if pl.card.Social != nil {
+					pl.card.Social.Liked = wantOn
+				}
+				a.toast = onOff(wantOn, "点赞成功", "已取消点赞")
 			case plugin.InteractCollect:
-				pl.detail.Social.Collected = wantOn
+				s.Collected = wantOn
 				if pl.card.Social != nil {
 					pl.card.Social.Collected = wantOn
 				}
 			case plugin.InteractWatched:
-				pl.detail.Social.Liked = wantOn
+				if !pluginVideoColumns(p, pl) {
+					s.Liked = wantOn
+				}
 				pl.detail.Card.Watched = wantOn
 				pl.card.Watched = wantOn
+			case plugin.InteractBanana, plugin.InteractEncourage:
+				s.Bananaed = true
+				s.Bananas++
+				if pl.card.Social != nil {
+					pl.card.Social.Bananaed = true
+					pl.card.Social.Bananas++
+				}
+				pl.side.bananaSent++
+				if action == plugin.InteractEncourage {
+					a.toast = "已鼓励 UP 主"
+				} else {
+					a.toast = "投蕉成功，喂了 1 根香蕉"
+				}
 			}
 		})
 	}()
@@ -2800,7 +2843,10 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 					a.pluginPlayerInteract(p, pl, plugin.InteractCollect)
 				}
 
-				watched := pl.detail.Card.Watched || pl.card.Watched || (pl.detail.Social != nil && pl.detail.Social.Liked)
+				// Emby and Jellyfin mirror played into Social.Liked; a
+				// videoColumns plugin's Like is a real 点赞, not 已看.
+				watched := pl.detail.Card.Watched || pl.card.Watched ||
+					(pl.detail.Social != nil && pl.detail.Social.Liked && !pluginVideoColumns(p, pl))
 				watchLbl := onOff(watched, "已看", "标记已看")
 				watchBtn := ui.ButtonBase(c.Key(prefix + "-head-watched")).Height(24).PaddingX(10).Radius(6).
 					AlignItems(ui.Center).FocusRing(false).Disabled(pl.interactBusy[plugin.InteractWatched]).Label(tl(watchLbl))
@@ -3075,6 +3121,7 @@ type pluginVideoSide struct {
 	relErr     string
 	relScroll  ui.ScrollState
 	cmScroll   ui.ScrollState
+	bananaSent int // 投蕉/鼓励 bananas thrown this session, capped at pluginVideoBananaLimit
 }
 
 // pluginVideoSideCard is the card describing the video playing.
@@ -3237,6 +3284,38 @@ func (a *app) pluginVideoDrawerTabs(c *ui.Context, p *pluginApp, pl *pluginPlaye
 				}
 				ui.Text(c, uid).FontSize(11).TextColor(pal.faint).SingleLine()
 			})
+			if _, canInteract := p.inst.(plugin.Interactor); canInteract && p.hasCap(plugin.CapInteract) {
+				social := pl.detail.Social
+				liked := social != nil && social.Liked
+				bananaed := social != nil && social.Bananaed
+				headAction := func(key, label string, icon *ui.SVG, on, busy bool, click func()) {
+					b := ui.ButtonBase(c.Key(prefix + key)).Height(24).PaddingX(7).Gap(3).Radius(6).
+						AlignItems(ui.Center).FocusRing(false).Disabled(busy).Label(tl(label))
+					if on {
+						b.Background(pal.accent.Alpha(0.16)).Border(1, pal.accent.Alpha(0.45))
+					} else {
+						b.Background(onOff(b.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
+					}
+					tc := onOff(on, pal.accent, pal.text)
+					b.Children(func() {
+						if icon != nil {
+							ui.Icon(c, icon).Size(12, 12).TextColor(tc)
+						}
+						ui.Text(c, tl(label)).FontSize(11).FontWeight(600).TextColor(tc).SingleLine()
+					})
+					if b.Clicked() {
+						click()
+					}
+				}
+				ui.Row(c.Key(prefix + "-up-actions")).Gap(5).Shrink(0).AlignItems(ui.Center).Children(func() {
+					headAction("-up-like", "点赞", onOff(liked, iconHeartFill, iconHeart), liked,
+						pl.interactBusy[plugin.InteractLike], func() { a.pluginPlayerInteract(p, pl, plugin.InteractLike) })
+					headAction("-up-banana", "投蕉", iconBanana, bananaed,
+						pl.interactBusy[plugin.InteractBanana], func() { a.pluginPlayerInteract(p, pl, plugin.InteractBanana) })
+					headAction("-up-encourage", "鼓励", nil, false,
+						pl.interactBusy[plugin.InteractEncourage], func() { a.pluginPlayerInteract(p, pl, plugin.InteractEncourage) })
+				})
+			}
 		})
 		ui.Row(c.Key(prefix + "-side-tabs")).Height(40).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
 			for _, t := range tabs {

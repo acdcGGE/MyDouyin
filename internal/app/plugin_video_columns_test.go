@@ -14,15 +14,23 @@ import (
 	"douyin/internal/plugin"
 )
 
+type fakeVideoInteractCall struct {
+	workID string
+	action string
+	on     bool
+}
+
 // fakeVideoColumnsPlugin is a plugin serving one video (or a series) whose
 // side panel opts into videoColumns: its BrowseCatalog answers the UP's
-// past videos and the recommendations lists the panel asks for.
+// past videos and the recommendations lists the panel asks for, and its
+// Interact records the rail's 点赞 / 投蕉 / 鼓励 presses.
 type fakeVideoColumnsPlugin struct {
 	plugin.BaseInstance
-	mu       sync.Mutex
-	lists    []string
-	episodes int
-	authorID string
+	mu        sync.Mutex
+	lists     []string
+	interacts []fakeVideoInteractCall
+	episodes  int
+	authorID  string
 }
 
 func (f *fakeVideoColumnsPlugin) MediaClient() *http.Client { return &http.Client{} }
@@ -40,8 +48,22 @@ func (f *fakeVideoColumnsPlugin) Detail(_ context.Context, variantID string) (pl
 			AuthorID:    f.authorID,
 			AvatarURL:   "https://cdn.example.com/avatar.png",
 		},
+		Social:            &plugin.NoteSocial{Likes: 7, Bananas: 2},
 		TotalEpisodeCount: f.episodes,
 	}, nil
+}
+
+func (f *fakeVideoColumnsPlugin) Interact(_ context.Context, workID, action string, on bool) error {
+	f.mu.Lock()
+	f.interacts = append(f.interacts, fakeVideoInteractCall{workID: workID, action: action, on: on})
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeVideoColumnsPlugin) interactCalls() []fakeVideoInteractCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]fakeVideoInteractCall(nil), f.interacts...)
 }
 
 func (f *fakeVideoColumnsPlugin) AllEpisodes(_ context.Context, _ string) ([]plugin.EpisodeItem, error) {
@@ -125,7 +147,7 @@ func openVideoColumnsPlayer(t *testing.T, videoColumns bool, episodes int, autho
 		Group:        plugin.GroupVideoCommunity,
 		VideoColumns: videoColumns,
 		Capabilities: []string{
-			plugin.CapHome, plugin.CapCatalog, plugin.CapDetail, plugin.CapComments,
+			plugin.CapHome, plugin.CapCatalog, plugin.CapDetail, plugin.CapComments, plugin.CapInteract,
 		},
 		Channels: []plugin.ChannelSpec{{ID: "all", Title: "全部", Kind: "grid"}},
 	}
@@ -249,6 +271,96 @@ func TestPluginVideoSideColumnsInTheater(t *testing.T) {
 	env.wait(t, "the recommendations tab in theater", func() bool {
 		return env.tt.HasText("为你推荐甲")
 	})
+}
+
+func TestPluginVideoSideColumnsUpActions(t *testing.T) {
+	env, p, fake := openVideoColumnsPlayer(t, true, 1, "999")
+	env.wait(t, "the UP's videos and recommendations", func() bool {
+		pl := p.player
+		return pl != nil && pl.side.upLoaded && pl.side.relLoaded
+	})
+	env.tt.Frame()
+	for _, want := range []string{"点赞", "投蕉", "鼓励"} {
+		if !env.tt.HasText(want) {
+			t.Fatalf("UP header missing %q: %q", want, env.tt.Texts())
+		}
+	}
+	pl := p.player
+	lastCall := func() fakeVideoInteractCall {
+		t.Helper()
+		calls := fake.interactCalls()
+		if len(calls) == 0 {
+			t.Fatal("no interact call recorded")
+		}
+		return calls[len(calls)-1]
+	}
+
+	// 点赞 toggles the video's like and moves its count.
+	if err := env.tt.Click("点赞"); err != nil {
+		t.Fatalf("click 点赞: %v", err)
+	}
+	env.wait(t, "like on", func() bool {
+		return pl.detail.Social != nil && pl.detail.Social.Liked && pl.detail.Social.Likes == 8
+	})
+	if got := lastCall(); got != (fakeVideoInteractCall{workID: "ac12345", action: plugin.InteractLike, on: true}) {
+		t.Errorf("like interact = %+v", got)
+	}
+	// 标记已看 must neither read nor clear the video's like.
+	if err := env.tt.Click("标记已看"); err != nil {
+		t.Fatalf("click 标记已看: %v", err)
+	}
+	env.wait(t, "watched marked without touching the like", func() bool {
+		return pl.detail.Card.Watched && pl.detail.Social.Liked && pl.detail.Social.Likes == 8
+	})
+	if got := lastCall(); got.action != plugin.InteractWatched || !got.on {
+		t.Errorf("watched interact = %+v", got)
+	}
+	if err := env.tt.Click("点赞"); err != nil {
+		t.Fatalf("click 点赞 again: %v", err)
+	}
+	env.wait(t, "like off", func() bool {
+		return pl.detail.Social != nil && !pl.detail.Social.Liked && pl.detail.Social.Likes == 7
+	})
+	if got := lastCall(); got.action != plugin.InteractLike || got.on {
+		t.Errorf("unlike interact = %+v", got)
+	}
+
+	// 投蕉 and 鼓励 each hand the video one banana, up to 5 a session.
+	if err := env.tt.Click("投蕉"); err != nil {
+		t.Fatalf("click 投蕉: %v", err)
+	}
+	env.wait(t, "banana thrown", func() bool {
+		return pl.detail.Social != nil && pl.detail.Social.Bananaed && pl.detail.Social.Bananas == 3
+	})
+	if got := lastCall(); got != (fakeVideoInteractCall{workID: "ac12345", action: plugin.InteractBanana, on: true}) {
+		t.Errorf("banana interact = %+v", got)
+	}
+	env.wait(t, "banana toast", func() bool {
+		return env.tt.HasText("投蕉成功，喂了 1 根香蕉")
+	})
+	if err := env.tt.Click("鼓励"); err != nil {
+		t.Fatalf("click 鼓励: %v", err)
+	}
+	env.wait(t, "encouraged", func() bool {
+		return pl.detail.Social != nil && pl.detail.Social.Bananas == 4
+	})
+	if got := lastCall(); got != (fakeVideoInteractCall{workID: "ac12345", action: plugin.InteractEncourage, on: true}) {
+		t.Errorf("encourage interact = %+v", got)
+	}
+	env.wait(t, "encourage toast", func() bool {
+		return env.tt.HasText("已鼓励 UP 主")
+	})
+	calls := len(fake.interactCalls())
+	pl.side.bananaSent = pluginVideoBananaLimit
+	if err := env.tt.Click("投蕉"); err != nil {
+		t.Fatalf("click 投蕉 at the cap: %v", err)
+	}
+	env.wait(t, "banana cap toast", func() bool {
+		return env.tt.HasText("投蕉上限为 5 根")
+	})
+	if got := len(fake.interactCalls()); got != calls {
+		t.Errorf("banana past the cap still called interact: %d -> %d", calls, got)
+	}
 }
 
 func TestPluginVideoSideColumnsKeepsSeriesEpisodes(t *testing.T) {

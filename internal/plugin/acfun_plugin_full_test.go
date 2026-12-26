@@ -489,7 +489,8 @@ func TestAcFunPluginFullCatalogDetailPlay(t *testing.T) {
 	}
 	if vd.Social == nil || !vd.Social.Liked || vd.Social.Collected || !vd.Social.Following ||
 		vd.Social.Likes != 5 || vd.Social.Collects != 1 || vd.Social.Comments != 3 || vd.Social.Views != 12000 ||
-		vd.Social.AuthorID != "999" || vd.Social.AuthorName != "UP主" || vd.Social.AuthorAvatar != "https://cdn.acfun.cn/a.png" {
+		vd.Social.AuthorID != "999" || vd.Social.AuthorName != "UP主" || vd.Social.AuthorAvatar != "https://cdn.acfun.cn/a.png" ||
+		vd.Social.Bananas != 3 || vd.Social.Bananaed {
 		t.Errorf("Detail(video) social = %+v", vd.Social)
 	}
 
@@ -638,6 +639,25 @@ func TestAcFunPluginCommentsInteractSettings(t *testing.T) {
 	rec.mu.Unlock()
 	if ff["resourceType"] != "9" || ff["resourceId"] != "12345" {
 		t.Errorf("favorite form (video) = %+v", ff)
+	}
+	// 投蕉 and 鼓励 each hand the video one banana; 投蕉 on an article uses
+	// resourceType 3.
+	for _, tc := range []struct {
+		work, action, resourceID, resourceType string
+	}{
+		{"12345", InteractBanana, "12345", "2"},
+		{"12345", InteractEncourage, "12345", "2"},
+		{"article:4001", InteractBanana, "4001", "3"},
+	} {
+		if err := inst.Interact(ctx, tc.work, tc.action, true); err != nil {
+			t.Fatalf("Interact(%s %s): %v", tc.work, tc.action, err)
+		}
+		rec.mu.Lock()
+		bf := rec.bananaForm
+		rec.mu.Unlock()
+		if bf["resourceId"] != tc.resourceID || bf["resourceType"] != tc.resourceType || bf["count"] != "1" {
+			t.Errorf("banana form (%s %s) = %+v", tc.work, tc.action, bf)
+		}
 	}
 	// Snapshot works ignore interactions.
 	if err := inst.Interact(ctx, "moment:abc", InteractLike, true); err != nil {

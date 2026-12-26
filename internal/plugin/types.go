@@ -635,7 +635,11 @@ type NoteSocial struct {
 	Collected          bool     `json:"collected,omitempty"`
 	Reposted           bool     `json:"reposted,omitempty"`
 	Following          bool     `json:"following,omitempty"`
-	AuthorToken        string   `json:"author_token,omitempty"`
+	// Bananas is how many bananas a work has been given (AcFun 投蕉) and
+	// Bananaed whether the signed-in viewer gave any.
+	Bananas     int64  `json:"bananas,omitempty"`
+	Bananaed    bool   `json:"bananaed,omitempty"`
+	AuthorToken string `json:"author_token,omitempty"`
 	// AtUsers are the people the text mentions as "@name".
 	AtUsers []NoteUser `json:"at_users,omitempty"`
 }
@@ -691,6 +695,11 @@ const (
 	InteractFollow  = "follow"
 	InteractRepost  = "repost"
 	InteractWatched = "watched"
+	// InteractBanana throws a banana at a work (AcFun's 投蕉); on is true.
+	InteractBanana = "banana"
+	// InteractEncourage encourages a work's author (AcFun's 鼓励), which
+	// hands the UP a banana; on is true.
+	InteractEncourage = "encourage"
 )
 
 // Emojier is optionally implemented by plugin runtimes whose texts carry
