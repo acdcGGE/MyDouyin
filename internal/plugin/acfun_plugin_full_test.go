@@ -741,14 +741,15 @@ func TestAcFunPluginCommentsInteractSettings(t *testing.T) {
 		t.Errorf("favorite form (video) = %+v", ff)
 	}
 	// 投蕉 and 鼓励 each hand the video one banana; 投蕉 on an article uses
-	// resourceType 3.
+	// resourceType 3; a 剧场 episode throws by its itemId with resourceType 18
+	// (its videoId with type 2 is refused as "投蕉需要使用iPad或安卓小空").
 	for _, tc := range []struct {
 		work, action, resourceID, resourceType string
 	}{
 		{"12345", InteractBanana, "12345", "2"},
 		{"12345", InteractEncourage, "12345", "2"},
 		{"article:4001", InteractBanana, "4001", "3"},
-		{"theater:1001", InteractBanana, "2001", "2"},
+		{"theater:1001", InteractBanana, "1", "18"},
 	} {
 		if err := inst.Interact(ctx, tc.work, tc.action, true); err != nil {
 			t.Fatalf("Interact(%s %s): %v", tc.work, tc.action, err)
@@ -760,7 +761,7 @@ func TestAcFunPluginCommentsInteractSettings(t *testing.T) {
 			t.Errorf("banana form (%s %s) = %+v", tc.work, tc.action, bf)
 		}
 	}
-	// 剧场 点赞 follows the episode playing (episode 2 resolves to video 2002).
+	// 剧场 点赞 follows the episode playing (episode 2 is item 2).
 	teps, err := inst.Episodes(ctx, "theater:1001", 0, 10)
 	if err != nil || len(teps.Episodes) < 2 {
 		t.Fatalf("Episodes(theater): %v, %+v", err, teps)
@@ -774,7 +775,7 @@ func TestAcFunPluginCommentsInteractSettings(t *testing.T) {
 	rec.mu.Lock()
 	lf := rec.interactForm
 	rec.mu.Unlock()
-	if lf["objectId"] != "2002" || lf["objectType"] != "2" || lf["interactType"] != "1" {
+	if lf["objectId"] != "2" || lf["objectType"] != "2" || lf["interactType"] != "1" {
 		t.Errorf("theater like form = %+v", lf)
 	}
 	// Snapshot works ignore interactions.

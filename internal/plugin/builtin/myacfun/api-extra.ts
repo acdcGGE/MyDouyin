@@ -307,6 +307,29 @@ export async function throwBanana(videoID: string, count: number): Promise<numbe
   return n;
 }
 
+// throwTheaterBanana feeds count bananas to a 剧场 episode. The web theater
+// page throws with resourceId = the episode's itemId (not its videoId) and
+// resourceType 18; sending the videoId with resourceType 2 makes AcFun answer
+// "投蕉需要使用iPad或安卓小空".
+export async function throwTheaterBanana(itemID: string, count: number): Promise<number> {
+  itemID = String(itemID || "").trim();
+  if (!VIDEO_ID_RE.test(itemID)) throw new Error("acfun: invalid theater episode id");
+  count = Math.trunc(Number(count) || 0);
+  if (!(count > 0)) count = 1;
+  if (count > MAX_BANANAS_PER_THROW) count = MAX_BANANAS_PER_THROW;
+  const env = await postForm("/rest/pc-direct/banana/throwBanana", [
+    ["resourceId", itemID],
+    ["count", String(count)],
+    ["resourceType", "18"],
+  ]);
+  if (env.result !== 0) {
+    throw new Error("acfun: " + (env.error_msg || "投蕉失败"));
+  }
+  let n = Number(env.extData && env.extData.bananaRealCount) || 0;
+  if (n <= 0) n = count;
+  return n;
+}
+
 // sendComment posts a top-level comment under a standalone video (sourceType 3).
 export async function sendComment(videoID: string, content: string): Promise<void> {
   return sendCommentWithSource(videoID, "3", content);

@@ -31,11 +31,12 @@ import {
 import type { LiveRoom, LivePlay, LiveUser } from "./api-live";
 import {
   theaters, theaterSeries, theaterPlay, searchTheaters, searchLive,
-  rememberTheaterVideo, currentTheaterVideo,
+  rememberTheaterVideo, currentTheaterVideo, currentTheaterItem,
 } from "./api-theater";
 import type { Theater, TheaterEpisode, TheaterSeries } from "./api-theater";
 import {
-  monkeyVideos, bananaRank, emotions, throwBanana, replyComment, related,
+  monkeyVideos, bananaRank, emotions, throwBanana, throwTheaterBanana,
+  replyComment, related,
 } from "./api-extra";
 import type { BananaItem } from "./api-extra";
 import {
@@ -1522,6 +1523,7 @@ export async function resolveEpisode(episodeToken: string): Promise<any> {
       if (idx >= 0) {
         number = idx + 1;
         const ep = series.episodes[idx];
+        rememberTheaterVideo(bid, vid, ep.itemID);
         const epTitle = ep.title || ep.name || "";
         displayName = series.title + (epTitle ? " · " + epTitle : "");
         if (idx > 0) {
@@ -1815,16 +1817,27 @@ export async function interact(workID: string, action: string, on: boolean): Pro
       return;
     }
     if (act === "like" || ((act === "banana" || act === "encourage") && on)) {
-      // Likes and bananas land on the episode playing; the counters shown
-      // are the series' own from the bangumi page.
+      // Likes and bananas land on the episode playing, keyed by its itemId
+      // (the web theater page's acNum) rather than its videoId; the counters
+      // shown are the series' own from the bangumi page.
       let vid = currentTheaterVideo(id);
-      if (!vid) {
+      let itemID = currentTheaterItem(id);
+      if (!vid || !itemID) {
         const s = await theaterSeries(id);
-        vid = s.episodes.length ? s.episodes[0].videoID : "";
+        let ep = vid ? s.episodes.find((e) => e.videoID === vid) : undefined;
+        if (!ep && !vid) ep = s.episodes.length ? s.episodes[0] : undefined;
+        if (ep) {
+          vid = ep.videoID;
+          itemID = ep.itemID;
+          rememberTheaterVideo(id, vid, itemID);
+        }
       }
       if (!vid) throw new Error("acfun: no theater episode");
-      if (act === "like") await setLike(vid, on);
-      else await throwBanana(vid, 1);
+      if (act === "like") await setLike(itemID || vid, on);
+      else {
+        if (!itemID) throw new Error("acfun: no theater episode id");
+        await throwTheaterBanana(itemID, 1);
+      }
     }
     return;
   }

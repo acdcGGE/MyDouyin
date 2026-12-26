@@ -58,18 +58,33 @@ export interface TheaterSeries {
 }
 
 // The episode of each 剧场 series resolved last: likes and bananas go to the
-// episode playing, while the counters belong to the series page.
-const theaterCurrent: Record<string, string> = {};
+// episode playing (by its itemId, as the web theater page sends), while the
+// counters belong to the series page.
+interface TheaterCurrent {
+  videoID: string;
+  itemID: string;
+}
 
-export function rememberTheaterVideo(bangumiID: string, videoID: string): void {
+const theaterCurrent: Record<string, TheaterCurrent> = {};
+
+export function rememberTheaterVideo(bangumiID: string, videoID: string, itemID = ""): void {
   const bid = String(bangumiID == null ? "" : bangumiID).trim();
   const vid = String(videoID == null ? "" : videoID).trim();
-  if (bid !== "" && vid !== "") theaterCurrent[bid] = vid;
+  if (bid === "" || vid === "") return;
+  const iid = String(itemID == null ? "" : itemID).trim();
+  const prev = theaterCurrent[bid];
+  const keep = prev && prev.videoID === vid ? prev.itemID : "";
+  theaterCurrent[bid] = { videoID: vid, itemID: iid !== "" ? iid : keep };
 }
 
 export function currentTheaterVideo(bangumiID: string): string {
   const bid = String(bangumiID == null ? "" : bangumiID).trim();
-  return bid === "" ? "" : theaterCurrent[bid] || "";
+  return bid === "" ? "" : (theaterCurrent[bid] && theaterCurrent[bid].videoID) || "";
+}
+
+export function currentTheaterItem(bangumiID: string): string {
+  const bid = String(bangumiID == null ? "" : bangumiID).trim();
+  return bid === "" ? "" : (theaterCurrent[bid] && theaterCurrent[bid].itemID) || "";
 }
 
 // ---------- local helpers ----------
