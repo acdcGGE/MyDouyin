@@ -67,6 +67,12 @@ export interface Play {
   likeCount: number;
   favoriteCount: number;
   uploadTime: string;
+  authorFans?: string;
+  authorFollowing?: boolean;
+  bananaCount?: number;
+  liked?: boolean;
+  collected?: boolean;
+  bananaed?: boolean;
   isBangumi?: boolean;
   bangumiID?: string;
   mkey?: string;
@@ -214,13 +220,15 @@ export async function search(keyword: string, page: number): Promise<Page> {
       views: String(it.viewCountInfo || "").replace(/次播放$/, ""),
     });
   }
-  const hasMore = env.pageNum > 0 ? page < env.pageNum : items.length > 0;
+  const hasMore = env.pageNum > 0 ? page < env.pageNum : items.length >= 30;
   return { items, hasMore, page };
 }
 
 // ---------- pageInfo + playable stream ----------
 
 export async function play(acID: string): Promise<Play> {
+  acID = String(acID || "").trim();
+  if (!/^[0-9]{1,20}$/.test(acID)) throw new Error("acfun: invalid video id");
   const html = await request(apiBase() + "/v/ac" + acID, "GET", undefined, undefined, true);
   const info = parsePageInfo(html);
   const dougaMatches = flex(info.dougaId) === acID;
@@ -257,7 +265,13 @@ export async function play(acID: string): Promise<Play> {
     danmakuCount: countOf(info.danmakuCount),
     likeCount: countOf(info.likeCount),
     favoriteCount: countOf(info.stowCount),
+    bananaCount: countOf(info.bananaCount),
     uploadTime: flex(info.createTime),
+    authorFans: flex(info.user && info.user.fanCount).trim(),
+    authorFollowing: !!(info.user && info.user.isFollowing),
+    liked: !!info.isLike,
+    collected: !!info.isFavorite,
+    bananaed: !!info.isThrowBanana,
   };
 }
 

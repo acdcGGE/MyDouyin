@@ -440,6 +440,13 @@ export async function qrPoll(sessionId: string): Promise<any> {
   const rawCookie = names.map((k) => k + "=" + cookies[k]).join("; ");
 
   clearSession();
+  // Keep the old session so a rejected login does not sign the user out.
+  let previousCookie = "";
+  try {
+    previousCookie = host.getCookieHeader(ACFUN) || "";
+  } catch {
+    previousCookie = "";
+  }
   try {
     host.importCookie(rawCookie, ACFUN);
   } catch (e) {
@@ -460,9 +467,12 @@ export async function qrPoll(sessionId: string): Promise<any> {
     acc.signedIn &&
     String(acc.userID || "").trim() !== "";
   if (!accepted) {
-    // AcFun 没接受这次登录：不留未验证的会话。
+    // AcFun 没接受这次登录：不留未验证的会话，并恢复登录前已有的会话。
     try {
       host.clearCookies();
+      if (/(?:^|;\s*)(?:acPasstoken|acfun\.midground\.api_st)=[^;\s]+/.test(previousCookie)) {
+        host.importCookie(previousCookie, ACFUN);
+      }
     } catch {
       // ignore
     }

@@ -9,7 +9,7 @@ import {
   ACFUN, UA, channels as apiChannels, rank, channelVideos, search, play,
   danmakus, comments as apiComments, commentReplies as apiCommentReplies,
   profile, importCookie as apiImportCookie, logout as apiLogout, setLike,
-  setFavorite, normalizeVideoSort, encodeCommentEmotes,
+  setFavorite, normalizeVideoSort, encodeCommentEmotes, countOf,
 } from "./api";
 import type { Video, Play, Comment, Source } from "./api";
 import {
@@ -1206,7 +1206,7 @@ async function articleDetail(articleID: string): Promise<WorkDetail> {
       tags: a.tags && a.tags.length ? a.tags : undefined,
       likes: a.likeCount || undefined,
       collects: a.stowCount || undefined,
-      comments: parseInt(trim(a.comments).replace(/\D/g, ""), 10) || undefined,
+      comments: countOf(a.comments) || undefined,
       liked: a.liked || undefined,
       collected: a.favorited || undefined,
       following: a.authorFollowing || undefined,
@@ -1238,12 +1238,12 @@ async function liveDetail(authorID: string): Promise<WorkDetail> {
   const info = loadLiveInfo(authorID);
   let name = info ? trim(info.author) : "";
   let avatar = "";
-  if (!name || !info) {
-    const prof = await attempt(() => liveProfile(authorID));
-    if (prof) {
-      if (!name) name = trim(prof.name);
-      avatar = trim(prof.avatar);
-    }
+  // The cached room card has no avatar, so ask the host profile even when the
+  // name is known.
+  const prof = await attempt(() => liveProfile(authorID));
+  if (prof) {
+    if (!name) name = trim(prof.name);
+    avatar = trim(prof.avatar);
   }
   const title = (info && trim(info.title)) || (name ? name + " 的直播间" : "AcFun 直播");
   const remarks: string[] = ["直播"];
@@ -1311,6 +1311,19 @@ async function videoDetail(acID: string): Promise<WorkDetail> {
     card: detailCard(acID, p),
     description: p.description || undefined,
     tags: tags.length ? tags : undefined,
+    social: {
+      author_id: p.authorID || undefined,
+      author_name: p.author || undefined,
+      author_avatar: p.authorAvatar || undefined,
+      time_text: p.uploadTime || undefined,
+      likes: p.likeCount || undefined,
+      collects: p.favoriteCount || undefined,
+      comments: p.commentCount || undefined,
+      views: p.viewCount || undefined,
+      liked: p.liked || undefined,
+      collected: p.collected || undefined,
+      following: p.authorFollowing || undefined,
+    },
   };
 }
 
@@ -1653,6 +1666,11 @@ function commentSourceFor(workID: string): CommentSource {
     const parts = w.split("|");
     return { kind: "video", id: parts[1] || "", sourceType: "3" };
   }
+  // w is normally the ac id. Only translate it when it is not a known ac id,
+  // since "acfun:inner:<id>" maps inner ids to ac ids.
+  if (host.kvGet("acfun:ac2inner:" + w)) {
+    return { kind: "video", id: w, sourceType: "3" };
+  }
   const mapped = host.kvGet("acfun:inner:" + w) || "";
   return { kind: "video", id: mapped || w, sourceType: "3" };
 }
@@ -1768,10 +1786,11 @@ export async function interact(workID: string, action: string, on: boolean): Pro
   if (w.indexOf("live:") === 0) {
     const id = w.slice(5);
     if (act === "like" && on) await likeLive(id, 1);
+    else if (act === "follow") await follow(id, on);
     return;
   }
   if (w.indexOf("moment:") === 0 || w.indexOf("message:") === 0) return;
-  const acID = host.kvGet("acfun:inner:" + w) || w;
+  const acID = host.kvGet("acfun:ac2inner:" + w) ? w : host.kvGet("acfun:inner:" + w) || w;
   if (!/^\d+$/.test(acID)) return;
   if (act === "like") await setLike(acID, on);
   else if (act === "collect") await setFavorite(acID, on);
@@ -1783,8 +1802,8 @@ export async function userProfile(userID: string): Promise<any> {
   let id = trim(userID);
   if (id.indexOf("user:") === 0) id = id.slice(5).split(":")[0];
   const p: Profile = await userInfo(id);
-  const fans = parseInt(String(p.fans || "").replace(/[^\d]/g, ""), 10) || 0;
-  const follows = parseInt(String(p.following || "").replace(/[^\d]/g, ""), 10) || 0;
+  const fans = countOf(p.fans);
+  const follows = countOf(p.following);
   return {
     id: p.id || id,
     name: p.name || "AcFun UP 主",

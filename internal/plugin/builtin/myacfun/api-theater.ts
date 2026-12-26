@@ -330,7 +330,12 @@ export async function theaterPlay(
   const info = (env && env.playInfo) || {};
   let ks = info.ksPlayJson;
   if (String(ks == null ? "" : ks).trim() === "") ks = info.ksPlayJsonHevc;
-  const parsed = JSON.parse(String(ks == null ? "" : ks));
+  let parsed: any;
+  try {
+    parsed = JSON.parse(String(ks == null ? "" : ks));
+  } catch (_) {
+    throw new Error("acfun: invalid play data");
+  }
   const sources = streamSources(parsed && typeof parsed === "object" ? parsed : {});
   const picked = pickStream(sources);
   const link = trimMediaURL(picked.url);

@@ -295,6 +295,12 @@ func TestAcFunPluginHooks(t *testing.T) {
 	if det.Card.PosterURL != "https://cdn.acfun.cn/cover.jpg" || det.Card.DurationSec != 185 {
 		t.Fatalf("Detail cover/duration: %+v", det.Card)
 	}
+	if det.Social == nil || det.Social.Likes != 5 || det.Social.Collects != 1 || det.Social.Comments != 3 || det.Social.AuthorID != "999" {
+		t.Fatalf("Detail social: %+v", det.Social)
+	}
+	if _, err := inst.Detail(ctx, "12/../bad"); err == nil {
+		t.Fatal("Detail with a malformed video id should fail")
+	}
 	if len(det.Variants) != 0 {
 		t.Fatalf("Detail variants should be empty, got %+v", det.Variants)
 	}

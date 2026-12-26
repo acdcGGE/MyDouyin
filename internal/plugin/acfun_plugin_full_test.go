@@ -77,7 +77,7 @@ func newAcFunFullServer(t *testing.T) (*httptest.Server, *acfunMockRecorder) {
 		return string(b)
 	}
 	videoPage := func(tags int) string {
-		info := fmt.Sprintf(`{"dougaId":"12345","currentVideoId":"12345","title":"测试视频","description":"简介","coverUrl":"https://cdn.acfun.cn/cover.jpg","durationMillis":185000,"tagList":[{"name":"动画"}],"user":{"name":"UP主","href":"/u/999","headUrl":"https://cdn.acfun.cn/a.png"},"currentVideoInfo":{"id":"998877","ksPlayJson":%s},"commentCount":3,"viewCount":12000,"danmakuCount":2,"likeCount":5,"stowCount":1,"createTime":"2026-01-01 00:00:00"}`, ksJSON("https://vod.acfun.cn/video/1080.m3u8", "https://vod.acfun.cn/video/720.m3u8"))
+		info := fmt.Sprintf(`{"dougaId":"12345","currentVideoId":"12345","title":"测试视频","description":"简介","coverUrl":"https://cdn.acfun.cn/cover.jpg","durationMillis":185000,"tagList":[{"name":"动画"}],"user":{"name":"UP主","href":"/u/999","headUrl":"https://cdn.acfun.cn/a.png","fanCount":"1.2万","isFollowing":true},"currentVideoInfo":{"id":"998877","ksPlayJson":%s},"commentCount":3,"viewCount":12000,"danmakuCount":2,"likeCount":5,"stowCount":1,"bananaCount":3,"isLike":true,"isFavorite":false,"isThrowBanana":false,"createTime":"2026-01-01 00:00:00"}`, ksJSON("https://vod.acfun.cn/video/1080.m3u8", "https://vod.acfun.cn/video/720.m3u8"))
 		_ = tags
 		return "<html><script>window.pageInfo = window.videoInfo = " + info + ";</script></html>"
 	}
@@ -482,6 +482,17 @@ func TestAcFunPluginFullCatalogDetailPlay(t *testing.T) {
 		t.Errorf("Emojis: %v, %+v", err, em)
 	}
 
+	// Video detail carries the viewer's like / collect / follow state.
+	vd, err := inst.Detail(ctx, "12345")
+	if err != nil {
+		t.Fatalf("Detail(video): %v", err)
+	}
+	if vd.Social == nil || !vd.Social.Liked || vd.Social.Collected || !vd.Social.Following ||
+		vd.Social.Likes != 5 || vd.Social.Collects != 1 || vd.Social.Comments != 3 || vd.Social.Views != 12000 ||
+		vd.Social.AuthorID != "999" || vd.Social.AuthorName != "UP主" || vd.Social.AuthorAvatar != "https://cdn.acfun.cn/a.png" {
+		t.Errorf("Detail(video) social = %+v", vd.Social)
+	}
+
 	// Video play: quality preference defaults to 1080p.
 	veps, err := inst.Episodes(ctx, "12345", 0, 10)
 	if err != nil || len(veps.Episodes) != 1 {
@@ -501,7 +512,8 @@ func TestAcFunPluginFullCatalogDetailPlay(t *testing.T) {
 		t.Fatalf("live card missing")
 	}
 	ld, err := inst.Detail(ctx, "live:777")
-	if err != nil || ld.Card.Title != "直播标题" || len(ld.Card.Actors) != 1 || ld.Card.Actors[0] != "主播" {
+	if err != nil || ld.Card.Title != "直播标题" || len(ld.Card.Actors) != 1 || ld.Card.Actors[0] != "主播" ||
+		ld.Card.AvatarURL != "https://cdn.acfun.cn/a.png" {
 		t.Fatalf("Detail(live): %v, %+v", err, ld.Card)
 	}
 	leps, err := inst.Episodes(ctx, "live:777", 0, 10)
@@ -608,6 +620,15 @@ func TestAcFunPluginCommentsInteractSettings(t *testing.T) {
 	rec.mu.Unlock()
 	if !liked {
 		t.Error("live like endpoint was not called")
+	}
+	if err := inst.Interact(ctx, "live:777", InteractFollow, true); err != nil {
+		t.Fatalf("Interact(live follow): %v", err)
+	}
+	rec.mu.Lock()
+	fm = rec.followForm
+	rec.mu.Unlock()
+	if fm["toUserId"] != "777" || fm["action"] != "1" {
+		t.Errorf("live follow form = %+v", fm)
 	}
 	if err := inst.Interact(ctx, "12345", InteractCollect, true); err != nil {
 		t.Fatalf("Interact(video collect): %v", err)
