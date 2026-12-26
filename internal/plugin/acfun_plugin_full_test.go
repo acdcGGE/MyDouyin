@@ -150,6 +150,12 @@ func newAcFunFullServer(t *testing.T) (*httptest.Server, *acfunMockRecorder) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = fmt.Fprint(w, searchPage)
 		case "/v/ac12345":
+			if q.Get("ajaxpipe") == "1" && q.Get("quickViewId") == "pagelet_newrecommend" {
+				recHTML := `<noscript id="recommendList">[{"dougaFeedView":{"dougaId":"7001","caption":"推荐视频甲","coverUrl":"https://cdn.acfun.cn/r1.jpg","durationMillis":61000,"displayPlayCount":"2.3万","user":{"name":"推荐作者"}}},{"dougaFeedView":{"dougaId":"12345","caption":"测试视频","coverUrl":"https://cdn.acfun.cn/c.jpg","durationMillis":185000,"displayPlayCount":"12000","user":{"name":"UP主"}}}]</noscript>`
+				payload, _ := json.Marshal(map[string]any{"html": recHTML})
+				_, _ = w.Write(payload)
+				return
+			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = fmt.Fprint(w, videoPage(0))
 		case "/rest/pc-direct/new-danmaku/list":
@@ -442,11 +448,20 @@ func TestAcFunPluginFullCatalogDetailPlay(t *testing.T) {
 		"rank:day:0", "feed:all:createTime", "mine:favorites:comments", "theater:61",
 		"monkey:banana:week", "favfolder:11", "messages:comments", "dynamic",
 		"user:999:videos", "user:999:articles", "user:999:dynamics", "user:999:following",
+		"related:12345",
 	} {
 		pg, err := inst.BrowseCatalog(ctx, BrowseQuery{Filters: map[string]string{"list": list}})
 		if err != nil || len(pg.Cards) == 0 {
 			t.Errorf("BrowseCatalog(list=%s): err=%v cards=%v", list, err, cardIDs(pg))
 		}
+	}
+	// related: lists AcFun's 为你推荐 for the video, itself left out, and a
+	// non-video work (直播) has none rather than an error.
+	if pg, err := inst.BrowseCatalog(ctx, BrowseQuery{Filters: map[string]string{"list": "related:12345"}}); err != nil || len(pg.Cards) != 1 || pg.Cards[0].ID != "7001" || pg.Cards[0].Title != "推荐视频甲" {
+		t.Errorf("BrowseCatalog(related:12345): err=%v cards=%+v", err, pg.Cards)
+	}
+	if pg, err := inst.BrowseCatalog(ctx, BrowseQuery{Filters: map[string]string{"list": "related:live:777"}}); err != nil || len(pg.Cards) != 0 {
+		t.Errorf("BrowseCatalog(related:live): err=%v cards=%+v", err, pg.Cards)
 	}
 	if pg, err := inst.BrowseCatalog(ctx, BrowseQuery{Filters: map[string]string{"list": "unknown"}}); err == nil {
 		_ = pg

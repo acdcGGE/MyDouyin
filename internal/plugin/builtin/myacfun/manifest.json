@@ -10,6 +10,7 @@
   "group": "video_community",
   "accentColor": "#FD4C5D",
   "entry": "plugin.ts",
+  "videoColumns": true,
   "icon": "icon.svg",
   "iconPng": "icon.png",
   "searchHint": "搜索视频、文章、UP 主、剧场与直播，或粘贴 acfun.cn/v/ac... 链接直开…",

@@ -497,6 +497,8 @@ func init() {
 	enText["主页"] = "Home"
 	enText["探索"] = "Explore"
 	enText["为你推荐"] = "For you"
+	enText["往期视频"] = "Past videos"
+	enText["暂无往期视频"] = "No past videos yet"
 	enText["正在关注"] = "Following"
 	enText["帖子"] = "Posts"
 	enText["媒体"] = "Media"

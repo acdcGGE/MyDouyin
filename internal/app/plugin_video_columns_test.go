@@ -1,0 +1,239 @@
+// Copyright 2026 MyDouyin Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package app
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	"douyin/internal/plugin"
+)
+
+// fakeVideoColumnsPlugin is a plugin serving one video (or a series) whose
+// side panel opts into videoColumns: its BrowseCatalog answers the UP's
+// past videos and the recommendations lists the panel asks for.
+type fakeVideoColumnsPlugin struct {
+	plugin.BaseInstance
+	mu       sync.Mutex
+	lists    []string
+	episodes int
+	authorID string
+}
+
+func (f *fakeVideoColumnsPlugin) MediaClient() *http.Client { return &http.Client{} }
+
+func (f *fakeVideoColumnsPlugin) Detail(_ context.Context, variantID string) (plugin.WorkDetail, error) {
+	return plugin.WorkDetail{
+		Card: plugin.CatalogCard{
+			ID:          variantID,
+			WorkID:      variantID,
+			Title:       "当前视频",
+			ContentKind: "video",
+			PosterURL:   "https://cdn.example.com/current.jpg",
+			Playable:    true,
+			Actors:      []string{"UP主"},
+			AuthorID:    f.authorID,
+			AvatarURL:   "https://cdn.example.com/avatar.png",
+		},
+		TotalEpisodeCount: f.episodes,
+	}, nil
+}
+
+func (f *fakeVideoColumnsPlugin) AllEpisodes(_ context.Context, _ string) ([]plugin.EpisodeItem, error) {
+	n := max(1, f.episodes)
+	eps := make([]plugin.EpisodeItem, n)
+	for i := range n {
+		eps[i] = plugin.EpisodeItem{
+			ID:     fmt.Sprintf("ep%d", i+1),
+			Number: i + 1,
+			Title:  fmt.Sprintf("第%d集", i+1),
+			Token:  fmt.Sprintf("tok%d", i+1),
+		}
+	}
+	return eps, nil
+}
+
+func (f *fakeVideoColumnsPlugin) Episodes(ctx context.Context, variantID string, offset, limit int) (plugin.EpisodePage, error) {
+	eps, err := f.AllEpisodes(ctx, variantID)
+	if err != nil {
+		return plugin.EpisodePage{}, err
+	}
+	return plugin.EpisodePage{Episodes: eps, Offset: 0, Limit: limit, TotalCount: len(eps)}, nil
+}
+
+func (f *fakeVideoColumnsPlugin) ResolveEpisode(_ context.Context, token string) (plugin.EpisodeResolve, error) {
+	return plugin.EpisodeResolve{EpisodeID: "id-" + token, EpisodeToken: token, DisplayName: "正片"}, nil
+}
+
+func (f *fakeVideoColumnsPlugin) ResolvePlayable(_ context.Context, token, _ string) (plugin.ResolvedStream, error) {
+	return plugin.ResolvedStream{
+		StreamURL:    "https://cdn.example.com/v.mp4",
+		URLKind:      "mp4",
+		ProviderID:   "p",
+		Label:        "1080P",
+		EpisodeID:    "id-" + token,
+		EpisodeToken: token,
+	}, nil
+}
+
+func (f *fakeVideoColumnsPlugin) Comments(_ context.Context, workID, cursor, root, replyCursor string) (plugin.CommentsPage, error) {
+	return plugin.CommentsPage{Comments: []plugin.CommentItem{
+		{ID: "c1", Author: "路人", Text: "评论甲"},
+	}}, nil
+}
+
+func (f *fakeVideoColumnsPlugin) BrowseCatalog(_ context.Context, q plugin.BrowseQuery) (plugin.BrowsePage, error) {
+	list := q.Filters["list"]
+	f.mu.Lock()
+	f.lists = append(f.lists, list)
+	f.mu.Unlock()
+	switch list {
+	case "user:999:videos":
+		return plugin.BrowsePage{Page: 1, Cards: []plugin.CatalogCard{
+			{ID: "ac12345", Title: "当前视频", ContentKind: "video", PosterURL: "https://cdn.example.com/current.jpg", DurationSec: 120},
+			{ID: "ac555", Title: "往期视频甲", ContentKind: "video", PosterURL: "https://cdn.example.com/past.jpg", DurationSec: 65, MetaItems: []string{"1.2万 播放"}},
+		}}, nil
+	case "related:ac12345":
+		return plugin.BrowsePage{Page: 1, Cards: []plugin.CatalogCard{
+			{ID: "ac777", Title: "为你推荐甲", ContentKind: "video", PosterURL: "https://cdn.example.com/rec.jpg", DurationSec: 200, MetaItems: []string{"3 万 播放"}},
+		}}, nil
+	}
+	return plugin.BrowsePage{}, plugin.ErrUnsupported
+}
+
+func (f *fakeVideoColumnsPlugin) listsAsked() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.lists...)
+}
+
+// openVideoColumnsPlayer opens a single video of a fake plugin that opts in
+// (or not) to the videoColumns side panel.
+func openVideoColumnsPlayer(t *testing.T, videoColumns bool, episodes int, authorID string) (*pluginTestEnv, *pluginApp, *fakeVideoColumnsPlugin) {
+	t.Helper()
+	env := newPluginTestEnv(t)
+	t.Cleanup(env.a.pluginsClose)
+	m := plugin.Manifest{
+		ID:           "vcols",
+		Name:         "VideoCols",
+		Label:        "VideoCols",
+		Group:        plugin.GroupVideoCommunity,
+		VideoColumns: videoColumns,
+		Capabilities: []string{
+			plugin.CapHome, plugin.CapCatalog, plugin.CapDetail, plugin.CapComments,
+		},
+		Channels: []plugin.ChannelSpec{{ID: "all", Title: "全部", Kind: "grid"}},
+	}
+	fake := &fakeVideoColumnsPlugin{episodes: episodes, authorID: authorID}
+	reg := env.a.ensurePluginRegistry()
+	reg.RegisterCustom(m, func(man plugin.Manifest, _ plugin.RuntimeConfig, hist *plugin.HistoryStore) (plugin.Instance, error) {
+		fake.M = man
+		fake.Hist = hist
+		return fake, nil
+	})
+	internPluginManifest(m)
+	env.a.switchMode(pluginMode("vcols"))
+	p := env.a.ensureActivePlugin()
+	if p == nil {
+		t.Fatal("plugin vcols did not become active")
+	}
+
+	env.a.pluginOpenCardFor(p, plugin.CatalogCard{
+		ID: "ac12345", Title: "当前视频", ContentKind: "video", Playable: true,
+		AuthorID: authorID, Actors: []string{"UP主"},
+	})
+	env.wait(t, "the video to play", func() bool {
+		pl := p.player
+		return pl != nil && pl.detailLoaded && !pl.detailLoading && len(pl.episodes) > 0 && pl.pl.vp != nil
+	})
+	return env, p, fake
+}
+
+func TestPluginVideoSideColumnsForSingleVideo(t *testing.T) {
+	env, p, fake := openVideoColumnsPlayer(t, true, 1, "999")
+	env.wait(t, "the UP's videos and recommendations", func() bool {
+		pl := p.player
+		return pl != nil && pl.side.upLoaded && pl.side.relLoaded
+	})
+	env.tt.Frame()
+
+	// The side panel is the UP's avatar and ID over their past videos, the
+	// comments, and 为你推荐 — not 选集与季数.
+	if env.tt.HasText("选集与季数") {
+		t.Errorf("single video still shows 选集与季数: %q", env.tt.Texts())
+	}
+	for _, want := range []string{"UP主", "UID 999", "往期视频", "往期视频甲", "评论", "评论甲", "为你推荐", "为你推荐甲"} {
+		if !env.tt.HasText(want) {
+			t.Errorf("video side panel missing %q: %q", want, env.tt.Texts())
+		}
+	}
+	pl := p.player
+	if pl.side.upErr != "" || pl.side.relErr != "" {
+		t.Fatalf("video side lists errored: up=%q rel=%q", pl.side.upErr, pl.side.relErr)
+	}
+	// The video playing is left out of its own 往期视频; the lists came from
+	// the plugin's BrowseCatalog list filter.
+	if len(pl.side.upVideos) != 1 || pl.side.upVideos[0].ID != "ac555" {
+		t.Errorf("upVideos = %+v, want only ac555", pl.side.upVideos)
+	}
+	if len(pl.side.related) != 1 || pl.side.related[0].ID != "ac777" {
+		t.Errorf("related = %+v, want only ac777", pl.side.related)
+	}
+	asked := fake.listsAsked()
+	for _, list := range []string{"user:999:videos", "related:ac12345"} {
+		if !strings.Contains(strings.Join(asked, ","), list) {
+			t.Errorf("BrowseCatalog lists = %v, missing %s", asked, list)
+		}
+	}
+}
+
+func TestPluginVideoSideColumnsInTheater(t *testing.T) {
+	env, p, _ := openVideoColumnsPlayer(t, true, 1, "999")
+	env.a.theater = true
+	env.tt.Frame()
+	// 网页全屏 starts with the panel shut; 展开栏 opens it.
+	p.player.drawerOpen = true
+	env.wait(t, "the video side columns in theater mode", func() bool {
+		return env.tt.HasText("为你推荐甲")
+	})
+	for _, want := range []string{"UID 999", "往期视频甲", "评论甲"} {
+		if !env.tt.HasText(want) {
+			t.Errorf("theater video side panel missing %q: %q", want, env.tt.Texts())
+		}
+	}
+	if env.tt.HasText("选集与季数") {
+		t.Errorf("theater single video still shows 选集与季数: %q", env.tt.Texts())
+	}
+}
+
+func TestPluginVideoSideColumnsKeepsSeriesEpisodes(t *testing.T) {
+	env, p, fake := openVideoColumnsPlayer(t, true, 3, "")
+	pl := p.player
+	if env.tt.HasText("往期视频") || env.tt.HasText("为你推荐") {
+		t.Errorf("a series should keep 选集与季数: %q", env.tt.Texts())
+	}
+	if !env.tt.HasText("选集与季数") {
+		t.Errorf("series missing 选集与季数: %q", env.tt.Texts())
+	}
+	if pl.side.upLoaded || pl.side.relLoaded || len(fake.listsAsked()) != 0 {
+		t.Errorf("a series should not ask for Past videos / recommendations: lists=%v", fake.listsAsked())
+	}
+}
+
+func TestPluginVideoSideColumnsRequiresManifestOptIn(t *testing.T) {
+	env, p, fake := openVideoColumnsPlayer(t, false, 1, "999")
+	if !env.tt.HasText("选集与季数") {
+		t.Errorf("plugin without videoColumns missing 选集与季数: %q", env.tt.Texts())
+	}
+	if env.tt.HasText("往期视频") || env.tt.HasText("为你推荐") {
+		t.Errorf("plugin without videoColumns got the video side columns: %q", env.tt.Texts())
+	}
+	if p.player.side.upLoaded || len(fake.listsAsked()) != 0 {
+		t.Errorf("plugin without videoColumns should not ask for side lists: %v", fake.listsAsked())
+	}
+}

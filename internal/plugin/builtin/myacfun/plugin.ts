@@ -34,7 +34,7 @@ import {
 } from "./api-theater";
 import type { Theater, TheaterEpisode, TheaterSeries } from "./api-theater";
 import {
-  monkeyVideos, bananaRank, emotions, throwBanana, replyComment,
+  monkeyVideos, bananaRank, emotions, throwBanana, replyComment, related,
 } from "./api-extra";
 import type { BananaItem } from "./api-extra";
 import {
@@ -1029,6 +1029,13 @@ async function browseList(list: string, page: number): Promise<BrowsePage> {
     case "user": {
       if (parts.length < 2 || !parts[1]) return { cards: [], page, has_more: false };
       return await userPage(parts[1], parts.slice(2).join(":") || "videos", page);
+    }
+    case "related": {
+      let wid = parts.slice(1).join(":").trim();
+      if (wid.indexOf("video|") === 0) wid = wid.split("|")[1] || "";
+      if (!/^\d+$/.test(wid)) return { cards: [], page, has_more: false };
+      const vids = await related(wid);
+      return { cards: vids.slice(0, 20).map(videoCard), page, has_more: false };
     }
     case "favfolder":
       return await favoriteFolderPage(parts.slice(1).join(":"), page);

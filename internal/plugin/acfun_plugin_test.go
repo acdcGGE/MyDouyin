@@ -112,6 +112,10 @@ func TestAcFunPluginBundleCompiles(t *testing.T) {
 			t.Errorf("hook %q not resolved", name)
 		}
 	}
+	// A single video's player side panel opts into the three columns.
+	if !m.VideoColumns {
+		t.Error("manifest videoColumns = false, want true for the UP/评论/为你推荐 side columns")
+	}
 	// The manifest keeps the built-in MyAcFun's channels alongside 推荐.
 	var channelIDs []string
 	for _, ch := range m.Channels {

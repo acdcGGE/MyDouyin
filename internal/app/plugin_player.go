@@ -222,6 +222,7 @@ type pluginPlayer struct {
 	drawerScroll ui.ScrollState
 	descOpen     bool
 	footScroll   ui.ScrollState
+	side         pluginVideoSide // the UP / 往期视频 / 推荐 columns of a single video
 
 	danmaku   []dmBullet
 	dm        dmField
@@ -2652,7 +2653,8 @@ func (a *app) pluginPlayerView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 		ui.Row(c.Key(prefix + "-player-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {
 			a.pluginStage(c, p, pl, false)
 			if pl.drawerOpen {
-				a.theaterSide(c, prefix+"-theater-drawer", sideW(winW), func() { a.pluginDrawer(c, p, pl, sideW(winW)) })
+				w := pluginPlayerDrawerWidth(p, pl, winW)
+				a.theaterSide(c, prefix+"-theater-drawer", w, func() { a.pluginDrawer(c, p, pl, w) })
 			}
 		})
 		return
@@ -2698,7 +2700,7 @@ func (a *app) pluginPlayerView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 	ui.Row(c.Key(prefix+"-player-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(18).AlignItems(ui.Stretch).Children(func() {
 		watchMain()
 		if pl.drawerOpen {
-			a.pluginDrawer(c, p, pl, sideW(winW))
+			a.pluginDrawer(c, p, pl, pluginPlayerDrawerWidth(p, pl, winW))
 		}
 	})
 }
@@ -2785,7 +2787,7 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 			if showInteract {
 				collected := (pl.detail.Social != nil && pl.detail.Social.Collected) || (pl.card.Social != nil && pl.card.Social.Collected)
 				colLbl := onOff(collected, "已收藏", "收藏")
-				colBtn := ui.ButtonBase(c.Key(prefix+"-head-collect")).Height(24).PaddingX(10).Radius(6).
+				colBtn := ui.ButtonBase(c.Key(prefix + "-head-collect")).Height(24).PaddingX(10).Radius(6).
 					AlignItems(ui.Center).FocusRing(false).Disabled(pl.interactBusy[plugin.InteractCollect]).Label(tl(colLbl))
 				if collected {
 					colBtn.Background(pal.accent.Alpha(0.16)).Border(1, pal.accent.Alpha(0.45))
@@ -2801,7 +2803,7 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 
 				watched := pl.detail.Card.Watched || pl.card.Watched || (pl.detail.Social != nil && pl.detail.Social.Liked)
 				watchLbl := onOff(watched, "已看", "标记已看")
-				watchBtn := ui.ButtonBase(c.Key(prefix+"-head-watched")).Height(24).PaddingX(10).Radius(6).
+				watchBtn := ui.ButtonBase(c.Key(prefix + "-head-watched")).Height(24).PaddingX(10).Radius(6).
 					AlignItems(ui.Center).FocusRing(false).Disabled(pl.interactBusy[plugin.InteractWatched]).Label(tl(watchLbl))
 				if watched {
 					cOk := ui.Hex("#10B981")
@@ -3056,8 +3058,302 @@ func (pl *pluginPlayer) drawerEpisodes() (seasons []string, indices []int) {
 	return seasons, indices
 }
 
+// pluginVideoSide holds the extra columns of a single video's side panel:
+// the UP's past videos and the recommendations for the video playing, each
+// fetched through the plugin's BrowseCatalog list filter.
+type pluginVideoSide struct {
+	key        string
+	gen        int
+	upVideos   []plugin.CatalogCard
+	upLoading  bool
+	upLoaded   bool
+	upErr      string
+	upScroll   ui.ScrollState
+	related    []plugin.CatalogCard
+	relLoading bool
+	relLoaded  bool
+	relErr     string
+	relScroll  ui.ScrollState
+	cmScroll   ui.ScrollState
+}
+
+// pluginVideoSideCard is the card describing the video playing.
+func pluginVideoSideCard(pl *pluginPlayer) plugin.CatalogCard {
+	if pl == nil {
+		return plugin.CatalogCard{}
+	}
+	if card := pl.detail.Card; strings.TrimSpace(card.ID) != "" || strings.TrimSpace(card.AuthorID) != "" {
+		return card
+	}
+	return pl.card
+}
+
+// pluginVideoColumns reports whether the player's side panel is laid out as
+// the three columns of a single video — the UP's avatar and ID over their
+// past videos, the comments, and 为你推荐 — as a plugin declaring
+// videoColumns shows them, instead of 选集与季数 over the comments.
+func pluginVideoColumns(p *pluginApp, pl *pluginPlayer) bool {
+	if p == nil || pl == nil || !p.manifest.VideoColumns {
+		return false
+	}
+	if pl.isAudioStage() {
+		return false
+	}
+	if len(pl.episodes) > 1 || pl.detail.TotalEpisodeCount > 1 {
+		return false
+	}
+	card := pluginVideoSideCard(pl)
+	if strings.TrimSpace(card.AuthorID) == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(card.ContentKind)) {
+	case "", "video":
+		return true
+	default:
+		return false
+	}
+}
+
+// pluginPlayerDrawerWidth is the width of pl's side drawer in a window winW
+// wide: room for the three video columns when the plugin lays a single
+// video's panel out that way, else sideW.
+func pluginPlayerDrawerWidth(p *pluginApp, pl *pluginPlayer, winW float32) float32 {
+	if pluginVideoColumns(p, pl) && winW >= 1080 {
+		return min(max(winW*0.58, 640), 1040)
+	}
+	return sideW(winW)
+}
+
+// pluginEnsureVideoSide asks the plugin for the UP's past videos and the
+// recommendations of the video playing, once each per video.
+func (a *app) pluginEnsureVideoSide(p *pluginApp, pl *pluginPlayer) {
+	if p == nil || pl == nil || p.inst == nil {
+		return
+	}
+	card := pluginVideoSideCard(pl)
+	workID := strings.TrimSpace(pluginFirstNonEmpty(card.WorkID, card.ID))
+	authorID := strings.TrimSpace(card.AuthorID)
+	if workID == "" || authorID == "" {
+		return
+	}
+	key := workID + "|" + authorID
+	if pl.side.key != key {
+		pl.side = pluginVideoSide{key: key, gen: pl.side.gen + 1}
+	}
+	gen := pl.side.gen
+	inst := p.inst
+	load := func(list string, set func(res plugin.BrowsePage, err error)) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
+			res, err := inst.BrowseCatalog(ctx, plugin.BrowseQuery{Page: 1, Filters: map[string]string{"list": list}})
+			cancel()
+			a.post(func() {
+				if !a.pluginAlive(p) || p.player != pl || pl.side.gen != gen {
+					return
+				}
+				set(res, err)
+			})
+		}()
+	}
+	// pastVideos drops the video playing from a list of the UP's videos.
+	pastVideos := func(cards []plugin.CatalogCard) []plugin.CatalogCard {
+		out := make([]plugin.CatalogCard, 0, len(cards))
+		for _, c := range cards {
+			id := strings.TrimSpace(c.ID)
+			if id != "" && (id == workID || id == strings.TrimSpace(card.ID)) {
+				continue
+			}
+			out = append(out, c)
+		}
+		return out
+	}
+	if !pl.side.upLoading && !pl.side.upLoaded {
+		pl.side.upLoading = true
+		load("user:"+authorID+":videos", func(res plugin.BrowsePage, err error) {
+			pl.side.upLoading = false
+			pl.side.upLoaded = true
+			if err != nil {
+				pl.side.upErr = err.Error()
+				return
+			}
+			pl.side.upVideos = pastVideos(res.Cards)
+		})
+	}
+	if !pl.side.relLoading && !pl.side.relLoaded {
+		pl.side.relLoading = true
+		load("related:"+workID, func(res plugin.BrowsePage, err error) {
+			pl.side.relLoading = false
+			pl.side.relLoaded = true
+			if err != nil {
+				pl.side.relErr = err.Error()
+				return
+			}
+			pl.side.related = pastVideos(res.Cards)
+		})
+	}
+}
+
+// pluginVideoDrawerColumns draws a video's side panel as three columns:
+// the UP's avatar and ID over their past videos, the comments, and 为你推荐.
+func (a *app) pluginVideoDrawerColumns(c *ui.Context, p *pluginApp, pl *pluginPlayer, prefix string, drawerW float32) {
+	card := pluginVideoSideCard(pl)
+	a.pluginEnsureVideoSide(p, pl)
+	authorID := strings.TrimSpace(card.AuthorID)
+	authorName := "UP主"
+	if len(card.Actors) > 0 && strings.TrimSpace(card.Actors[0]) != "" {
+		authorName = strings.TrimSpace(card.Actors[0])
+	}
+	authorW := min(max(drawerW*0.26, 188), 280)
+	relatedW := min(max(drawerW*0.27, 196), 300)
+	_, commentsOK := p.commentsCapable()
+	if commentsOK {
+		if pl.comments == nil {
+			pl.comments = newPluginComments(pluginFirstNonEmpty(card.ID, pl.card.ID))
+		}
+	}
+	retryUp := func() {
+		pl.side.upLoaded = false
+		pl.side.upErr = ""
+		a.pluginEnsureVideoSide(p, pl)
+	}
+	retryRel := func() {
+		pl.side.relLoaded = false
+		pl.side.relErr = ""
+		a.pluginEnsureVideoSide(p, pl)
+	}
+
+	ui.Column(c.Key(prefix+"-drawer")).Width(drawerW).Shrink(0).MinHeight(0).Radius(12).
+		Background(pal.raised).Border(1, pal.cardBorder).Clip().Children(func() {
+		ui.Row(c.Key(prefix + "-drawer-cols")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+			ui.Column(c.Key(prefix + "-col-up")).Width(authorW).Shrink(0).MinHeight(0).Children(func() {
+				ui.Row(c.Key(prefix+"-up-head")).Height(52).Padding(8, 10, 8, 10).Gap(9).AlignItems(ui.Center).Children(func() {
+					a.pluginAvatar(c, p, card.AvatarURL, authorName, 34)
+					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+						rawText(c, authorName).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine()
+						uid := "UID " + authorID
+						if authorID == "" {
+							uid = tl("载入中…")
+						}
+						ui.Text(c, uid).FontSize(11).TextColor(pal.faint).SingleLine()
+					})
+				})
+				ui.Box(c).Height(1).Background(pal.hairline)
+				ui.Row(c.Key(prefix+"-past-head")).Height(34).Padding(0, 12, 0, 12).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, tl("往期视频")).FontSize(12).FontWeight(600).TextColor(pal.muted).SingleLine()
+				})
+				a.pluginVideoSideList(c, p, prefix+"-past", &pl.side.upScroll, pl.side.upVideos,
+					pl.side.upLoading, pl.side.upLoaded, pl.side.upErr, "暂无往期视频", retryUp, authorW)
+			})
+			if commentsOK {
+				ui.Box(c).Width(1).Background(pal.hairline)
+				ui.Column(c.Key(prefix + "-col-cm")).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
+					ui.Row(c.Key(prefix+"-cm-head")).Height(44).Padding(0, 12, 0, 14).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, tl("评论")).FontSize(14).FontWeight(700).TextColor(pal.strong).Grow(1)
+					})
+					ui.Box(c).Height(1).Background(pal.hairline)
+					ui.Scroll(c.Key(prefix+"-cm-col")).Grow(1).MinHeight(0).Padding(10, 12, 12, 12).
+						TrackScroll(&pl.side.cmScroll).Children(func() {
+						a.pluginCommentsSection(c, p, pl.comments, "")
+					})
+				})
+			}
+			ui.Box(c).Width(1).Background(pal.hairline)
+			ui.Column(c.Key(prefix + "-col-rec")).Width(relatedW).Shrink(0).MinHeight(0).Children(func() {
+				ui.Row(c.Key(prefix+"-rec-head")).Height(44).Padding(0, 4, 0, 14).Gap(4).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, tl("为你推荐")).FontSize(14).FontWeight(700).TextColor(pal.strong).Grow(1)
+					if iconButton(c.Key(prefix+"-drawer-close"), iconClose, 14, pal.muted, "收起侧栏").Clicked() {
+						pl.drawerOpen = false
+					}
+				})
+				ui.Box(c).Height(1).Background(pal.hairline)
+				a.pluginVideoSideList(c, p, prefix+"-rec", &pl.side.relScroll, pl.side.related,
+					pl.side.relLoading, pl.side.relLoaded, pl.side.relErr, "暂无推荐", retryRel, relatedW)
+			})
+		})
+	})
+}
+
+// pluginVideoSideList is one scrolling list column of the video side panel:
+// a row per card, 载入中… while the first page is on its way, and the
+// plugin's reason with 重试 when the list failed.
+func (a *app) pluginVideoSideList(c *ui.Context, p *pluginApp, key string, scroll *ui.ScrollState, cards []plugin.CatalogCard, loading, loaded bool, errMsg, emptyText string, retry func(), colW float32) {
+	switch {
+	case errMsg != "" && len(cards) == 0:
+		ui.Column(c.Key(key+"-err")).Padding(10, 12).Gap(8).Children(func() {
+			rawText(c, errMsg).FontSize(11.5).TextColor(pal.faint).MaxLines(3)
+			if ui.Button(c.Key(key+"-retry"), tl("重试")).Clicked() && retry != nil {
+				retry()
+			}
+		})
+	case len(cards) == 0 && (loading || !loaded):
+		ui.Row(c.Key(key+"-loading")).Padding(12, 12).Children(func() {
+			ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.faint)
+		})
+	case len(cards) == 0:
+		ui.Row(c.Key(key+"-empty")).Padding(12, 12).Children(func() {
+			ui.Text(c, tl(emptyText)).FontSize(12).TextColor(pal.faint)
+		})
+	default:
+		ui.Scroll(c.Key(key+"-scroll")).Grow(1).MinHeight(0).Padding(4, 6, 10, 6).Gap(2).
+			TrackScroll(scroll).Children(func() {
+			for i, card := range cards {
+				a.pluginSideVideoRow(c, p, fmt.Sprintf("%s:%d:%s", key, i, card.ID), card, colW)
+			}
+		})
+	}
+}
+
+// pluginSideVideoRow is one video in a video side panel's column: its cover
+// with its length on it, its title in two lines, and its meta under that.
+func (a *app) pluginSideVideoRow(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, colW float32) {
+	card = p.bindPoster(card)
+	title := pluginFirstNonEmpty(card.Title, card.ID)
+	thumbW := min(max((colW-34)*0.42, 64), 104)
+	thumbH := thumbW * 9 / 16
+	var bmp *ui.Bitmap
+	if card.PosterURL != "" && p.img != nil {
+		bmp = p.img.getSized(card.PosterURL, thumbEdge)
+	}
+	b := ui.ButtonBase(c.Key(key)).Row().FillWidth().Padding(6).Gap(8).Radius(8).
+		AlignItems(ui.Start).Justify(ui.Start).FocusRing(false).Label(rawStr(title))
+	if b.Hovered() {
+		b.Background(pal.hover)
+	}
+	b.Children(func() {
+		ui.Box(c).Width(thumbW).Height(thumbH).Shrink(0).Radius(6).Clip().Background(pal.press).Children(func() {
+			if bmp != nil {
+				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+			}
+			if card.DurationSec > 0 {
+				ui.Box(c).Absolute().Right(4).Bottom(4).Padding(0, 4).Radius(3).
+					Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
+					ui.Text(c, clock(pluginSecDuration(card.DurationSec))).FontSize(10.5).
+						FontWeight(600).TextColor(white).SingleLine()
+				})
+			}
+		})
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
+			rawText(c, title).FontSize(12).FontWeight(500).LineHeight(1.35).TextColor(pal.text).MaxLines(2)
+			meta := strings.Join(card.MetaItems, " · ")
+			if meta == "" {
+				meta = card.Remarks
+			}
+			if meta = strings.TrimSpace(meta); meta != "" {
+				rawText(c, meta).FontSize(10.5).TextColor(pal.faint).SingleLine()
+			}
+		})
+	})
+	if b.Clicked() {
+		a.pluginOpenCardFor(p, card)
+	}
+}
+
 func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawerW float32) {
 	prefix := "pl-" + p.id
+	if pluginVideoColumns(p, pl) && drawerW >= 560 {
+		a.pluginVideoDrawerColumns(c, p, pl, prefix, drawerW)
+		return
+	}
 	ui.Column(c.Key(prefix+"-drawer")).Width(drawerW).Shrink(0).MinHeight(0).Radius(12).
 		Background(pal.raised).Border(1, pal.cardBorder).Clip().Children(func() {
 		ui.Row(c.Key(prefix+"-drawer-head")).Height(44).Padding(0, 10, 0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -3645,7 +3941,7 @@ func (a *app) pluginControls(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, 
 	hasAudio := pl.hasAudioTracks()
 	hasDM := pluginHasDanmaku(p, pl)
 	winW, _ := a.roomSize(c)
-	fit := a.fitFor(c, pl.pl.vp, w, pluginPlayerBarBase, a.drawerPanel(&pl.drawerOpen, sideW(winW)))
+	fit := a.fitFor(c, pl.pl.vp, w, pluginPlayerBarBase, a.drawerPanel(&pl.drawerOpen, pluginPlayerDrawerWidth(p, pl, winW)))
 	show := fitBar(w-fit.width(), pluginPlayerBarBase, []float32{
 		pluginPlayerBarDrawer:     onOff(uiEnglish.Load(), float32(112), 61),
 		pluginPlayerBarSkip:       onOff(canSkip, dramaSkipWidth(), 0),
