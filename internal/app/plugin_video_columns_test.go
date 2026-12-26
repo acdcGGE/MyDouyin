@@ -162,16 +162,23 @@ func TestPluginVideoSideColumnsForSingleVideo(t *testing.T) {
 	})
 	env.tt.Frame()
 
-	// The side panel is the UP's avatar and ID over their past videos, the
-	// comments, and 为你推荐 — not 选集与季数.
+	// The side panel is the UP's avatar and ID over tabs for 往期视频, 评论
+	// and 为你推荐 — not 选集与季数 — with one list showing at a time.
 	if env.tt.HasText("选集与季数") {
 		t.Errorf("single video still shows 选集与季数: %q", env.tt.Texts())
 	}
-	for _, want := range []string{"UP主", "UID 999", "往期视频", "往期视频甲", "评论", "评论甲", "为你推荐", "为你推荐甲"} {
+	for _, want := range []string{"UP主", "UID 999", "往期视频", "评论", "为你推荐"} {
 		if !env.tt.HasText(want) {
 			t.Errorf("video side panel missing %q: %q", want, env.tt.Texts())
 		}
 	}
+	if !env.tt.HasText("往期视频甲") {
+		t.Errorf("default tab should show the UP's videos: %q", env.tt.Texts())
+	}
+	if env.tt.HasText("评论甲") || env.tt.HasText("为你推荐甲") {
+		t.Errorf("inactive tabs should not show their content: %q", env.tt.Texts())
+	}
+
 	pl := p.player
 	if pl.side.upErr != "" || pl.side.relErr != "" {
 		t.Fatalf("video side lists errored: up=%q rel=%q", pl.side.upErr, pl.side.relErr)
@@ -190,6 +197,33 @@ func TestPluginVideoSideColumnsForSingleVideo(t *testing.T) {
 			t.Errorf("BrowseCatalog lists = %v, missing %s", asked, list)
 		}
 	}
+
+	if err := env.tt.Click("评论"); err != nil {
+		t.Fatalf("click 评论 tab: %v", err)
+	}
+	env.wait(t, "the comments tab", func() bool {
+		return env.tt.HasText("评论甲")
+	})
+	if env.tt.HasText("往期视频甲") || env.tt.HasText("为你推荐甲") {
+		t.Errorf("评论 tab should replace the other lists: %q", env.tt.Texts())
+	}
+
+	if err := env.tt.Click("为你推荐"); err != nil {
+		t.Fatalf("click 为你推荐 tab: %v", err)
+	}
+	env.wait(t, "the recommendations tab", func() bool {
+		return env.tt.HasText("为你推荐甲")
+	})
+	if env.tt.HasText("评论甲") || env.tt.HasText("往期视频甲") {
+		t.Errorf("为你推荐 tab should replace the other lists: %q", env.tt.Texts())
+	}
+
+	if err := env.tt.Click("往期视频"); err != nil {
+		t.Fatalf("click 往期视频 tab: %v", err)
+	}
+	env.wait(t, "back on the 往期视频 tab", func() bool {
+		return env.tt.HasText("往期视频甲")
+	})
 }
 
 func TestPluginVideoSideColumnsInTheater(t *testing.T) {
@@ -198,10 +232,10 @@ func TestPluginVideoSideColumnsInTheater(t *testing.T) {
 	env.tt.Frame()
 	// 网页全屏 starts with the panel shut; 展开栏 opens it.
 	p.player.drawerOpen = true
-	env.wait(t, "the video side columns in theater mode", func() bool {
-		return env.tt.HasText("为你推荐甲")
+	env.wait(t, "the video side tabs in theater mode", func() bool {
+		return env.tt.HasText("往期视频甲")
 	})
-	for _, want := range []string{"UID 999", "往期视频甲", "评论甲"} {
+	for _, want := range []string{"UID 999", "往期视频", "评论", "为你推荐"} {
 		if !env.tt.HasText(want) {
 			t.Errorf("theater video side panel missing %q: %q", want, env.tt.Texts())
 		}
@@ -209,6 +243,12 @@ func TestPluginVideoSideColumnsInTheater(t *testing.T) {
 	if env.tt.HasText("选集与季数") {
 		t.Errorf("theater single video still shows 选集与季数: %q", env.tt.Texts())
 	}
+	if err := env.tt.Click("为你推荐"); err != nil {
+		t.Fatalf("click 为你推荐 tab in theater: %v", err)
+	}
+	env.wait(t, "the recommendations tab in theater", func() bool {
+		return env.tt.HasText("为你推荐甲")
+	})
 }
 
 func TestPluginVideoSideColumnsKeepsSeriesEpisodes(t *testing.T) {

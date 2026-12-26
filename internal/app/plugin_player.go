@@ -2653,8 +2653,7 @@ func (a *app) pluginPlayerView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 		ui.Row(c.Key(prefix + "-player-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {
 			a.pluginStage(c, p, pl, false)
 			if pl.drawerOpen {
-				w := pluginPlayerDrawerWidth(p, pl, winW)
-				a.theaterSide(c, prefix+"-theater-drawer", w, func() { a.pluginDrawer(c, p, pl, w) })
+				a.theaterSide(c, prefix+"-theater-drawer", sideW(winW), func() { a.pluginDrawer(c, p, pl, sideW(winW)) })
 			}
 		})
 		return
@@ -2700,7 +2699,7 @@ func (a *app) pluginPlayerView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 	ui.Row(c.Key(prefix+"-player-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(18).AlignItems(ui.Stretch).Children(func() {
 		watchMain()
 		if pl.drawerOpen {
-			a.pluginDrawer(c, p, pl, pluginPlayerDrawerWidth(p, pl, winW))
+			a.pluginDrawer(c, p, pl, sideW(winW))
 		}
 	})
 }
@@ -3064,6 +3063,7 @@ func (pl *pluginPlayer) drawerEpisodes() (seasons []string, indices []int) {
 type pluginVideoSide struct {
 	key        string
 	gen        int
+	tab        string // "up", "cm" or "rec"; "" is "up"
 	upVideos   []plugin.CatalogCard
 	upLoading  bool
 	upLoaded   bool
@@ -3089,9 +3089,9 @@ func pluginVideoSideCard(pl *pluginPlayer) plugin.CatalogCard {
 }
 
 // pluginVideoColumns reports whether the player's side panel is laid out as
-// the three columns of a single video — the UP's avatar and ID over their
-// past videos, the comments, and 为你推荐 — as a plugin declaring
-// videoColumns shows them, instead of 选集与季数 over the comments.
+// a single video's rail — the UP's avatar and ID over tabs for their past
+// videos, the comments and 为你推荐 — as a plugin declaring videoColumns
+// shows them, instead of 选集与季数 over the comments.
 func pluginVideoColumns(p *pluginApp, pl *pluginPlayer) bool {
 	if p == nil || pl == nil || !p.manifest.VideoColumns {
 		return false
@@ -3112,16 +3112,6 @@ func pluginVideoColumns(p *pluginApp, pl *pluginPlayer) bool {
 	default:
 		return false
 	}
-}
-
-// pluginPlayerDrawerWidth is the width of pl's side drawer in a window winW
-// wide: room for the three video columns when the plugin lays a single
-// video's panel out that way, else sideW.
-func pluginPlayerDrawerWidth(p *pluginApp, pl *pluginPlayer, winW float32) float32 {
-	if pluginVideoColumns(p, pl) && winW >= 1080 {
-		return min(max(winW*0.58, 640), 1040)
-	}
-	return sideW(winW)
 }
 
 // pluginEnsureVideoSide asks the plugin for the UP's past videos and the
@@ -3193,9 +3183,10 @@ func (a *app) pluginEnsureVideoSide(p *pluginApp, pl *pluginPlayer) {
 	}
 }
 
-// pluginVideoDrawerColumns draws a video's side panel as three columns:
-// the UP's avatar and ID over their past videos, the comments, and 为你推荐.
-func (a *app) pluginVideoDrawerColumns(c *ui.Context, p *pluginApp, pl *pluginPlayer, prefix string, drawerW float32) {
+// pluginVideoDrawerTabs draws a video's side rail: the UP's avatar and ID at
+// the top, tabs for 往期视频, 评论 and 为你推荐 below it, and the list of the
+// tab picked under them.
+func (a *app) pluginVideoDrawerTabs(c *ui.Context, p *pluginApp, pl *pluginPlayer, prefix string, drawerW float32) {
 	card := pluginVideoSideCard(pl)
 	a.pluginEnsureVideoSide(p, pl)
 	authorID := strings.TrimSpace(card.AuthorID)
@@ -3203,13 +3194,25 @@ func (a *app) pluginVideoDrawerColumns(c *ui.Context, p *pluginApp, pl *pluginPl
 	if len(card.Actors) > 0 && strings.TrimSpace(card.Actors[0]) != "" {
 		authorName = strings.TrimSpace(card.Actors[0])
 	}
-	authorW := min(max(drawerW*0.26, 188), 280)
-	relatedW := min(max(drawerW*0.27, 196), 300)
 	_, commentsOK := p.commentsCapable()
+	if commentsOK && pl.comments == nil {
+		pl.comments = newPluginComments(pluginFirstNonEmpty(card.ID, pl.card.ID))
+	}
+	type sideTab struct {
+		id    string
+		label string
+	}
+	tabs := []sideTab{{"up", "往期视频"}}
 	if commentsOK {
-		if pl.comments == nil {
-			pl.comments = newPluginComments(pluginFirstNonEmpty(card.ID, pl.card.ID))
-		}
+		tabs = append(tabs, sideTab{"cm", "评论"})
+	}
+	tabs = append(tabs, sideTab{"rec", "为你推荐"})
+	tab := pl.side.tab
+	if tab == "" {
+		tab = "up"
+	}
+	if tab == "cm" && !commentsOK {
+		tab = "up"
 	}
 	retryUp := func() {
 		pl.side.upLoaded = false
@@ -3224,52 +3227,55 @@ func (a *app) pluginVideoDrawerColumns(c *ui.Context, p *pluginApp, pl *pluginPl
 
 	ui.Column(c.Key(prefix+"-drawer")).Width(drawerW).Shrink(0).MinHeight(0).Radius(12).
 		Background(pal.raised).Border(1, pal.cardBorder).Clip().Children(func() {
-		ui.Row(c.Key(prefix + "-drawer-cols")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c.Key(prefix + "-col-up")).Width(authorW).Shrink(0).MinHeight(0).Children(func() {
-				ui.Row(c.Key(prefix+"-up-head")).Height(52).Padding(8, 10, 8, 10).Gap(9).AlignItems(ui.Center).Children(func() {
-					a.pluginAvatar(c, p, card.AvatarURL, authorName, 34)
-					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-						rawText(c, authorName).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine()
-						uid := "UID " + authorID
-						if authorID == "" {
-							uid = tl("载入中…")
-						}
-						ui.Text(c, uid).FontSize(11).TextColor(pal.faint).SingleLine()
-					})
-				})
-				ui.Box(c).Height(1).Background(pal.hairline)
-				ui.Row(c.Key(prefix+"-past-head")).Height(34).Padding(0, 12, 0, 12).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, tl("往期视频")).FontSize(12).FontWeight(600).TextColor(pal.muted).SingleLine()
-				})
-				a.pluginVideoSideList(c, p, prefix+"-past", &pl.side.upScroll, pl.side.upVideos,
-					pl.side.upLoading, pl.side.upLoaded, pl.side.upErr, "暂无往期视频", retryUp, authorW)
-			})
-			if commentsOK {
-				ui.Box(c).Width(1).Background(pal.hairline)
-				ui.Column(c.Key(prefix + "-col-cm")).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-					ui.Row(c.Key(prefix+"-cm-head")).Height(44).Padding(0, 12, 0, 14).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, tl("评论")).FontSize(14).FontWeight(700).TextColor(pal.strong).Grow(1)
-					})
-					ui.Box(c).Height(1).Background(pal.hairline)
-					ui.Scroll(c.Key(prefix+"-cm-col")).Grow(1).MinHeight(0).Padding(10, 12, 12, 12).
-						TrackScroll(&pl.side.cmScroll).Children(func() {
-						a.pluginCommentsSection(c, p, pl.comments, "")
-					})
-				})
-			}
-			ui.Box(c).Width(1).Background(pal.hairline)
-			ui.Column(c.Key(prefix + "-col-rec")).Width(relatedW).Shrink(0).MinHeight(0).Children(func() {
-				ui.Row(c.Key(prefix+"-rec-head")).Height(44).Padding(0, 4, 0, 14).Gap(4).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, tl("为你推荐")).FontSize(14).FontWeight(700).TextColor(pal.strong).Grow(1)
-					if iconButton(c.Key(prefix+"-drawer-close"), iconClose, 14, pal.muted, "收起侧栏").Clicked() {
-						pl.drawerOpen = false
-					}
-				})
-				ui.Box(c).Height(1).Background(pal.hairline)
-				a.pluginVideoSideList(c, p, prefix+"-rec", &pl.side.relScroll, pl.side.related,
-					pl.side.relLoading, pl.side.relLoaded, pl.side.relErr, "暂无推荐", retryRel, relatedW)
+		ui.Row(c.Key(prefix + "-up-head")).Height(54).PaddingX(10).Gap(9).AlignItems(ui.Center).Children(func() {
+			a.pluginAvatar(c, p, card.AvatarURL, authorName, 36)
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+				rawText(c, authorName).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine()
+				uid := "UID " + authorID
+				if authorID == "" {
+					uid = tl("载入中…")
+				}
+				ui.Text(c, uid).FontSize(11).TextColor(pal.faint).SingleLine()
 			})
 		})
+		ui.Row(c.Key(prefix + "-side-tabs")).Height(40).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
+			for _, t := range tabs {
+				on := t.id == tab
+				label := tl(t.label)
+				b := ui.ButtonBase(c.Key(prefix + "-side-tab:" + t.id)).Grow(1).Basis(0).Height(30).
+					Radius(8).FocusRing(false).Label(label)
+				switch {
+				case on:
+					b.Background(pal.accent.Alpha(0.1))
+				case b.Hovered():
+					b.Background(pal.hover)
+				}
+				b.Children(func() {
+					ui.Text(c, label).FontSize(13).FontWeight(onOff(on, 700, 500)).
+						TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
+				})
+				if b.Clicked() {
+					pl.side.tab = t.id
+				}
+			}
+			if iconButton(c.Key(prefix+"-drawer-close"), iconClose, 14, pal.muted, "收起侧栏").Clicked() {
+				pl.drawerOpen = false
+			}
+		})
+		ui.Box(c).Height(1).Background(pal.hairline)
+		switch tab {
+		case "cm":
+			ui.Scroll(c.Key(prefix+"-cm-col")).Grow(1).MinHeight(0).Padding(10, 12, 12, 12).
+				TrackScroll(&pl.side.cmScroll).Children(func() {
+				a.pluginCommentsSection(c, p, pl.comments, "")
+			})
+		case "rec":
+			a.pluginVideoSideList(c, p, prefix+"-rec", &pl.side.relScroll, pl.side.related,
+				pl.side.relLoading, pl.side.relLoaded, pl.side.relErr, "暂无推荐", retryRel, drawerW)
+		default:
+			a.pluginVideoSideList(c, p, prefix+"-past", &pl.side.upScroll, pl.side.upVideos,
+				pl.side.upLoading, pl.side.upLoaded, pl.side.upErr, "暂无往期视频", retryUp, drawerW)
+		}
 	})
 }
 
@@ -3350,8 +3356,8 @@ func (a *app) pluginSideVideoRow(c *ui.Context, p *pluginApp, key string, card p
 
 func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawerW float32) {
 	prefix := "pl-" + p.id
-	if pluginVideoColumns(p, pl) && drawerW >= 560 {
-		a.pluginVideoDrawerColumns(c, p, pl, prefix, drawerW)
+	if pluginVideoColumns(p, pl) {
+		a.pluginVideoDrawerTabs(c, p, pl, prefix, drawerW)
 		return
 	}
 	ui.Column(c.Key(prefix+"-drawer")).Width(drawerW).Shrink(0).MinHeight(0).Radius(12).
@@ -3941,7 +3947,7 @@ func (a *app) pluginControls(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, 
 	hasAudio := pl.hasAudioTracks()
 	hasDM := pluginHasDanmaku(p, pl)
 	winW, _ := a.roomSize(c)
-	fit := a.fitFor(c, pl.pl.vp, w, pluginPlayerBarBase, a.drawerPanel(&pl.drawerOpen, pluginPlayerDrawerWidth(p, pl, winW)))
+	fit := a.fitFor(c, pl.pl.vp, w, pluginPlayerBarBase, a.drawerPanel(&pl.drawerOpen, sideW(winW)))
 	show := fitBar(w-fit.width(), pluginPlayerBarBase, []float32{
 		pluginPlayerBarDrawer:     onOff(uiEnglish.Load(), float32(112), 61),
 		pluginPlayerBarSkip:       onOff(canSkip, dramaSkipWidth(), 0),

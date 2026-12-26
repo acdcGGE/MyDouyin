@@ -155,11 +155,11 @@ type Manifest struct {
 	Capabilities []string         `json:"capabilities,omitempty"`
 	Channels     []ChannelSpec    `json:"channels,omitempty"`
 	CatalogTabs  []CatalogTabSpec `json:"catalogTabs,omitempty"`
-	// VideoColumns lays a single video's player side panel out as columns:
-	// the UP's avatar and ID over their past videos, the comments, and
-	// 为你推荐, instead of 选集与季数 over the comments. The plugin serves the
-	// first two lists through BrowseCatalog Filters["list"]:
-	// "user:<authorID>:videos" and "related:<workID>".
+	// VideoColumns gives a single video's player side panel the UP's avatar
+	// and ID over tabs for 往期视频, the comments and 为你推荐, instead of
+	// 选集与季数 over the comments. The plugin serves the first two lists
+	// through BrowseCatalog Filters["list"]: "user:<authorID>:videos" and
+	// "related:<workID>".
 	VideoColumns     bool           `json:"videoColumns,omitempty"`
 	Routes           []RouteSpec    `json:"routes,omitempty"`
 	CatalogFilters   []FilterGroup  `json:"catalogFilters,omitempty"`
