@@ -2782,7 +2782,9 @@ func (a *app) pluginPlayerInteract(p *pluginApp, pl *pluginPlayer, action string
 				a.toast = onOff(wantOn, "点赞成功", "已取消点赞")
 			case plugin.InteractCollect:
 				s.Collected = wantOn
-				if wantOn {
+				if pluginTheaterWork(pl) {
+					a.toast = onOff(wantOn, "已加入追剧", "已取消追剧")
+				} else if wantOn {
 					s.Collects++
 				} else if s.Collects > 0 {
 					s.Collects--
@@ -2838,7 +2840,11 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 				if pl.detail.Social != nil {
 					collects = pl.detail.Social.Collects
 				}
+				theater := pluginTheaterWork(pl)
 				colLbl := onOff(collected, "已收藏", "收藏")
+				if theater {
+					colLbl = onOff(collected, "已追剧", "追剧")
+				}
 				colBtn := ui.ButtonBase(c.Key(prefix + "-head-collect")).Height(24).PaddingX(10).Gap(4).Radius(6).
 					AlignItems(ui.Center).FocusRing(false).Disabled(pl.interactBusy[plugin.InteractCollect]).Label(tl(colLbl))
 				if collected {
@@ -2848,7 +2854,7 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 				}
 				colBtn.Children(func() {
 					ui.Text(c, tl(colLbl)).FontSize(11.5).FontWeight(600).TextColor(onOff(collected, pal.accent, pal.text)).SingleLine()
-					if collects > 0 {
+					if collects > 0 && !theater {
 						ui.Text(c, tl(biliCount(collects))).FontSize(10.5).FontWeight(600).TextColor(onOff(collected, pal.accent, pal.muted)).SingleLine()
 					}
 				})
@@ -3172,6 +3178,16 @@ func pluginVideoColumns(p *pluginApp, pl *pluginPlayer) bool {
 	default:
 		return false
 	}
+}
+
+// pluginTheaterWork reports whether the work is an AcFun 剧场 series: its
+// 收藏 button follows the series (追剧) instead of saving a single video.
+func pluginTheaterWork(pl *pluginPlayer) bool {
+	if pl == nil {
+		return false
+	}
+	workID := strings.TrimSpace(pluginFirstNonEmpty(pl.detail.Card.WorkID, pl.detail.Card.ID, pl.card.WorkID, pl.card.ID))
+	return strings.HasPrefix(workID, "theater:") || strings.HasPrefix(workID, "bangumi:")
 }
 
 // pluginSocialReactions reports whether Liked/Bananas are the work's real

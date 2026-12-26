@@ -622,6 +622,10 @@ func init() {
 	enText["问题回答"] = "Answers"
 	enText["结果"] = "Results"
 	enText["返回%s"] = "Back to %s"
+	enText["追剧"] = "Follow series"
+	enText["已追剧"] = "Following"
+	enText["已加入追剧"] = "Added to following"
+	enText["已取消追剧"] = "Unfollowed"
 
 	// Per-plugin theme override (#1326).
 	enText["插件主题"] = "Plugin Theme"

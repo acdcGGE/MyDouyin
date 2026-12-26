@@ -137,6 +137,10 @@ func (f *fakeVideoColumnsPlugin) listsAsked() []string {
 // openVideoColumnsPlayer opens a single video of a fake plugin that opts in
 // (or not) to the videoColumns side panel.
 func openVideoColumnsPlayer(t *testing.T, videoColumns bool, episodes int, authorID string) (*pluginTestEnv, *pluginApp, *fakeVideoColumnsPlugin) {
+	return openVideoColumnsWork(t, videoColumns, episodes, authorID, "ac12345", "当前视频")
+}
+
+func openVideoColumnsWork(t *testing.T, videoColumns bool, episodes int, authorID, id, title string) (*pluginTestEnv, *pluginApp, *fakeVideoColumnsPlugin) {
 	t.Helper()
 	env := newPluginTestEnv(t)
 	t.Cleanup(env.a.pluginsClose)
@@ -166,7 +170,7 @@ func openVideoColumnsPlayer(t *testing.T, videoColumns bool, episodes int, autho
 	}
 
 	env.a.pluginOpenCardFor(p, plugin.CatalogCard{
-		ID: "ac12345", Title: "当前视频", ContentKind: "video", Playable: true,
+		ID: id, Title: title, ContentKind: "video", Playable: true,
 		AuthorID: authorID, Actors: []string{"UP主"},
 	})
 	env.wait(t, "the video to play", func() bool {
@@ -298,6 +302,56 @@ func TestPluginDrawerSocialReactionsForSeries(t *testing.T) {
 	}
 	env.wait(t, "banana toast", func() bool {
 		return env.tt.HasText("投蕉成功，喂了 1 根香蕉")
+	})
+}
+
+func TestPluginTheaterFollowReplacesCollect(t *testing.T) {
+	// A 剧场 series' 收藏 is really 追剧: the header labels it so and its
+	// state follows the series, not a saved video.
+	env, p, fake := openVideoColumnsWork(t, false, 2, "999", "theater:12345", "剧场剧名")
+	env.tt.Frame()
+	shows := func(want string) bool {
+		for _, s := range env.tt.Texts() {
+			if s == want {
+				return true
+			}
+		}
+		return false
+	}
+	for _, gone := range []string{"收藏", "已收藏"} {
+		if shows(gone) {
+			t.Errorf("theater header still shows %q: %q", gone, env.tt.Texts())
+		}
+	}
+	if !shows("追剧") {
+		t.Fatalf("theater header missing 追剧: %q", env.tt.Texts())
+	}
+	pl := p.player
+	if err := env.tt.Click("追剧"); err != nil {
+		t.Fatalf("click 追剧: %v", err)
+	}
+	env.wait(t, "series followed", func() bool {
+		return pl.detail.Social != nil && pl.detail.Social.Collected
+	})
+	calls := fake.interactCalls()
+	if len(calls) == 0 || calls[len(calls)-1] != (fakeVideoInteractCall{workID: "theater:12345", action: plugin.InteractCollect, on: true}) {
+		t.Errorf("follow interact = %+v", calls)
+	}
+	env.wait(t, "follow toast and label", func() bool {
+		return shows("已追剧") && shows("已加入追剧")
+	})
+	if err := env.tt.Click("已追剧"); err != nil {
+		t.Fatalf("click 已追剧: %v", err)
+	}
+	env.wait(t, "series unfollowed", func() bool {
+		return pl.detail.Social != nil && !pl.detail.Social.Collected
+	})
+	calls = fake.interactCalls()
+	if len(calls) < 2 || calls[len(calls)-1] != (fakeVideoInteractCall{workID: "theater:12345", action: plugin.InteractCollect, on: false}) {
+		t.Errorf("unfollow interact = %+v", calls)
+	}
+	env.wait(t, "unfollow toast and label", func() bool {
+		return shows("追剧") && shows("已取消追剧")
 	})
 }
 
