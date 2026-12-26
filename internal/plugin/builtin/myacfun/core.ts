@@ -93,6 +93,48 @@ export function formEncode(pairs: Array<[string, string]>): string {
 
 // ---------- HTTP ----------
 
+// cookieHeaderFor returns the cookies a request to rawURL carries. AcFun's
+// session cookies are stored for www.acfun.cn (imported from login), while
+// the token service on id.app.acfun.cn and the interaction host on
+// kuaishouzt.com need that same session; merge the site's cookies into any
+// AcFun-owned host the way the Go client sends its whole jar.
+function cookieHeaderFor(rawURL: string): string {
+  const own = host.getCookieHeader(rawURL) || "";
+  let hostname = "";
+  try {
+    hostname = new URL(rawURL).hostname.toLowerCase();
+  } catch (_) {
+    return own;
+  }
+  const acfunHost =
+    hostname === "acfun.cn" ||
+    hostname.endsWith(".acfun.cn") ||
+    hostname === "kuaishouzt.com" ||
+    hostname.endsWith(".kuaishouzt.com");
+  if (!acfunHost) return own;
+  const site = host.getCookieHeader(ACFUN + "/") || "";
+  if (!site) return own;
+  const pairs: string[] = [];
+  const seen: Record<string, number> = {};
+  const add = (hdr: string) => {
+    for (const part of hdr.split(";")) {
+      const p = part.trim();
+      const i = p.indexOf("=");
+      if (i <= 0) continue;
+      const name = p.slice(0, i).trim();
+      if (seen[name] !== undefined) {
+        pairs[seen[name]] = p;
+      } else {
+        seen[name] = pairs.length;
+        pairs.push(p);
+      }
+    }
+  };
+  add(site);
+  add(own);
+  return pairs.join("; ");
+}
+
 export function browserHeaders(
   url: string,
   extra?: Record<string, string>,
@@ -117,7 +159,7 @@ export function browserHeaders(
         Origin: origin,
       };
   h["Referer"] = ACFUN + "/";
-  const ck = host.getCookieHeader(url);
+  const ck = cookieHeaderFor(url);
   if (ck) h["Cookie"] = ck;
   if (extra) for (const k in extra) h[k] = extra[k];
   return h;
