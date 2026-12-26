@@ -175,6 +175,17 @@ func TestAcFunPluginBundleCompiles(t *testing.T) {
 	if got, want := mineTabVals, []string{"dynamic", "history", "favorites", "shows", "notices"}; !slices.Equal(got, want) {
 		t.Errorf("mineTab options = %v, want %v", got, want)
 	}
+	// 文章 is its own tab, so the 分区 filter no longer offers channel 63 文章.
+	for _, fg := range m.CatalogFilters {
+		if fg.Key != "channel" {
+			continue
+		}
+		for _, opt := range fg.Options {
+			if opt.Value == "63" || opt.Label == "文章" {
+				t.Errorf("channel filter still offers 文章: %+v", opt)
+			}
+		}
+	}
 	if id, _, _, ok := m.MatchOpen("https://www.acfun.cn/v/ac12345678"); !ok || id != "12345678" {
 		t.Errorf("MatchOpen = (%q, %v), want (12345678, true)", id, ok)
 	}

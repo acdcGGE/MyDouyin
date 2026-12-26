@@ -87,8 +87,7 @@
             { "value": "70", "label": "科技" },
             { "value": "68", "label": "影视" },
             { "value": "69", "label": "体育" },
-            { "value": "125", "label": "鱼塘" },
-            { "value": "63", "label": "文章" }
+            { "value": "125", "label": "鱼塘" }
           ]
         }
       ]
@@ -122,8 +121,7 @@
             { "value": "70", "label": "科技" },
             { "value": "68", "label": "影视" },
             { "value": "69", "label": "体育" },
-            { "value": "125", "label": "鱼塘" },
-            { "value": "63", "label": "文章" }
+            { "value": "125", "label": "鱼塘" }
           ]
         },
         {
@@ -270,8 +268,7 @@
         { "value": "70", "label": "科技" },
         { "value": "68", "label": "影视" },
         { "value": "69", "label": "体育" },
-        { "value": "125", "label": "鱼塘" },
-        { "value": "63", "label": "文章" }
+        { "value": "125", "label": "鱼塘" }
       ]
     },
     {
