@@ -281,6 +281,7 @@ func (a *app) pluginDock(c *ui.Context, p *pluginApp, winH float32) {
 		icon  *ui.SVG
 		label string
 		root  pluginRootKind
+		tab   string // manifest.CatalogTabs id; splits the catalog into dock entries
 	}
 	var items []pluginDockItem
 	for _, root := range p.availableRoots() {
@@ -288,6 +289,18 @@ func (a *app) pluginDock(c *ui.Context, p *pluginApp, winH float32) {
 		case pluginRootHome:
 			items = append(items, pluginDockItem{key: "home", icon: iconCompass, label: "推荐", root: pluginRootHome})
 		case pluginRootCatalog:
+			if tabs := p.catalogTabs(); len(tabs) > 0 {
+				for _, tab := range tabs {
+					items = append(items, pluginDockItem{
+						key:   "catalog:" + tab.ID,
+						icon:  pluginCatalogTabIcon(tab.Icon),
+						label: pluginFirstNonEmpty(tab.Title, tab.ID),
+						root:  pluginRootCatalog,
+						tab:   tab.ID,
+					})
+				}
+				continue
+			}
 			catLbl := onOff(p.hasCap(plugin.CapReader) || p.hasCap(plugin.CapComic), "分类", onOff(isRadioPlugin(p), "电台库", "影视库"))
 			items = append(items, pluginDockItem{key: "catalog", icon: iconGrid, label: catLbl, root: pluginRootCatalog})
 		case pluginRootShortDrama:
@@ -355,13 +368,40 @@ func (a *app) pluginDock(c *ui.Context, p *pluginApp, winH float32) {
 			a.openHubBookmarks()
 		}
 		ui.Box(c.Key(prefix+"-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
+		activeTab := ""
+		if tab, ok := p.activeCatalogTab(); ok {
+			activeTab = strings.TrimSpace(tab.ID)
+		}
 		for _, it := range items {
 			on := len(p.stack) == 0 && p.root == it.root
+			if it.tab != "" {
+				on = on && strings.TrimSpace(it.tab) == activeTab
+			}
 			if dockRow(c, prefix+":"+it.key, it.icon, it.label, on, pal.accent, look, "") {
-				a.pluginSelectRootFor(p, it.root)
+				if it.tab != "" {
+					a.pluginSelectCatalogTabFor(p, it.tab)
+				} else {
+					a.pluginSelectRootFor(p, it.root)
+				}
 			}
 		}
 	})
+}
+
+// pluginCatalogTabIcon maps a CatalogTabSpec.Icon name to a dock icon.
+func pluginCatalogTabIcon(name string) *ui.SVG {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "video", "film":
+		return iconFilm
+	case "article", "book":
+		return iconBookOpen
+	case "live":
+		return iconLive
+	case "theater", "drama":
+		return iconDrama
+	default:
+		return iconGrid
+	}
 }
 
 func (a *app) pluginTopBar(c *ui.Context, p *pluginApp) {
@@ -1038,7 +1078,7 @@ func (a *app) pluginPosterCardWithAspect(
 			if hasScore || card.Watched {
 				ui.Row(c).Absolute().Top(8).Right(8).Gap(4).AlignItems(ui.Center).Children(func() {
 					if card.Watched {
-						ui.Row(c.Key(key+":watched")).Height(20).PaddingX(6).Radius(5).
+						ui.Row(c.Key(key + ":watched")).Height(20).PaddingX(6).Radius(5).
 							AlignItems(ui.Center).Background(ui.Hex("#10B981").Alpha(0.88)).Children(func() {
 							ui.Text(c, tl("已看")).FontSize(10.5).FontWeight(700).TextColor(white).SingleLine()
 						})
@@ -1086,7 +1126,7 @@ func (a *app) pluginPosterCardWithAspect(
 			if hasProgress {
 				accent := pal.accent
 				frac := progFrac
-				ui.Box(c.Key(key+":progress")).Absolute().Left(0).Right(0).Bottom(0).Height(4).PassThrough().Draw(func(painter *ui.Painter, rect ui.Rect) {
+				ui.Box(c.Key(key + ":progress")).Absolute().Left(0).Right(0).Bottom(0).Height(4).PassThrough().Draw(func(painter *ui.Painter, rect ui.Rect) {
 					painter.Fill(rect, ui.RGBA(0, 0, 0, 0.45), 0)
 					fillW := rect.W * frac
 					if fillW > 0 {
@@ -1380,7 +1420,7 @@ func (a *app) pluginCatalogView(c *ui.Context, p *pluginApp) {
 		bar := pluginStickyBarContainer(c, barPrefix+"-cat-filters", floating, 14, 16, 10, 12)
 		bar.Children(func() {
 			if len(dynChs) > 0 {
-				ui.Row(c.Key(barPrefix+"-cat-channels")).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Row(c.Key(barPrefix + "-cat-channels")).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 					ui.Text(c, tl("媒体库")).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
 					for _, ch := range dynChs {
 						chItem := ch
@@ -1439,6 +1479,9 @@ func (a *app) pluginCatalogView(c *ui.Context, p *pluginApp) {
 
 		if (p.catalog.loading || p.dynChannelsLoading) && len(p.catalog.items) == 0 {
 			loadMsg := onOff(p.hasCap(plugin.CapComic), "正在加载漫画分类…", onOff(p.hasCap(plugin.CapReader), "正在加载分类内容…", onOff(isRadioPlugin(p), "正在检索电台库…", "正在检索影视库…")))
+			if len(p.catalogTabs()) > 0 {
+				loadMsg = "正在加载…"
+			}
 			ui.Text(c, tl(loadMsg)).FontSize(13.5).TextColor(pal.muted).Padding(20, 0)
 			return
 		}
@@ -1456,6 +1499,9 @@ func (a *app) pluginCatalogView(c *ui.Context, p *pluginApp) {
 				}
 			}
 			emptyMsg := onOff(p.hasCap(plugin.CapComic), "没有符合筛选条件的漫画", onOff(p.hasCap(plugin.CapReader), "没有符合筛选条件的内容", onOff(isRadioPlugin(p), "没有符合筛选条件的电台", "没有符合筛选条件的影视")))
+			if len(p.catalogTabs()) > 0 {
+				emptyMsg = "暂无内容"
+			}
 			ui.Text(c, tl(emptyMsg)).FontSize(13.5).TextColor(pal.muted).Padding(20, 0)
 			return
 		}

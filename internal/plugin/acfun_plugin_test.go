@@ -125,6 +125,40 @@ func TestAcFunPluginBundleCompiles(t *testing.T) {
 			t.Errorf("manifest channels = %v, missing %s", channelIDs, want)
 		}
 	}
+	// The dock splits the catalog into 视频 / 文章 / 直播 / 剧场 tabs, so those
+	// sections leave the 版块 filter inside 视频.
+	var tabIDs []string
+	for _, tab := range m.CatalogTabs {
+		tabIDs = append(tabIDs, tab.ID)
+	}
+	if got, want := tabIDs, []string{"video", "article", "live", "theater"}; !slices.Equal(got, want) {
+		t.Errorf("catalogTabs = %v, want %v", got, want)
+	}
+	var kindVals, groupKeys []string
+	for _, fg := range m.CatalogFilters {
+		groupKeys = append(groupKeys, fg.Key)
+		if fg.Key != "kind" {
+			continue
+		}
+		for _, opt := range fg.Options {
+			kindVals = append(kindVals, opt.Value)
+		}
+	}
+	for _, moved := range []string{"article", "live", "live_follow", "theater"} {
+		if slices.Contains(kindVals, moved) {
+			t.Errorf("catalogFilters kind still offers moved section %q: %v", moved, kindVals)
+		}
+	}
+	for _, want := range []string{"all", "rank", "channel", "dynamic", "monkey"} {
+		if !slices.Contains(kindVals, want) {
+			t.Errorf("catalogFilters kind = %v, missing %q", kindVals, want)
+		}
+	}
+	for _, key := range []string{"liveTab", "theaterKind"} {
+		if !slices.Contains(groupKeys, key) {
+			t.Errorf("catalogFilters groups = %v, missing %q for its tab's filter bar", groupKeys, key)
+		}
+	}
 	if id, _, _, ok := m.MatchOpen("https://www.acfun.cn/v/ac12345678"); !ok || id != "12345678" {
 		t.Errorf("MatchOpen = (%q, %v), want (12345678, true)", id, ok)
 	}

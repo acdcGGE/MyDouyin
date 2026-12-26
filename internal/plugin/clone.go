@@ -131,6 +131,28 @@ func cloneChannelSpecs(in []ChannelSpec) []ChannelSpec {
 	return out
 }
 
+func cloneCatalogTabs(in []CatalogTabSpec) []CatalogTabSpec {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]CatalogTabSpec, len(in))
+	for i, tab := range in {
+		out[i] = CatalogTabSpec{
+			ID:          strings.Clone(tab.ID),
+			Title:       strings.Clone(tab.Title),
+			Icon:        strings.Clone(tab.Icon),
+			ShowFilters: cloneStringSlice(tab.ShowFilters),
+		}
+		if len(tab.Filters) > 0 {
+			out[i].Filters = make(map[string]string, len(tab.Filters))
+			for k, v := range tab.Filters {
+				out[i].Filters[strings.Clone(k)] = strings.Clone(v)
+			}
+		}
+	}
+	return out
+}
+
 func cloneRouteSpecs(in []RouteSpec) []RouteSpec {
 	if len(in) == 0 {
 		return nil
@@ -160,6 +182,7 @@ func cloneManifest(m Manifest) Manifest {
 	out.Aliases = cloneStringSlice(m.Aliases)
 	out.Capabilities = cloneStringSlice(m.Capabilities)
 	out.Channels = cloneChannelSpecs(m.Channels)
+	out.CatalogTabs = cloneCatalogTabs(m.CatalogTabs)
 	out.Routes = cloneRouteSpecs(m.Routes)
 	out.CatalogFilters = cloneFilterGroups(m.CatalogFilters)
 	out.ShortSortOptions = cloneFilterOptions(m.ShortSortOptions)

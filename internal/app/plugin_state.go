@@ -215,6 +215,10 @@ func pluginSubtitle(m plugin.Manifest) string {
 		catalogLbl = "分类"
 	} else if m.EffectiveGroup() == plugin.GroupReadListen || strings.TrimSpace(m.ID) == "radio" {
 		catalogLbl = "电台库"
+	} else if len(m.CatalogTabs) > 0 {
+		if t := strings.TrimSpace(m.CatalogTabs[0].Title); t != "" {
+			catalogLbl = t
+		}
 	}
 	parts := []string{pluginDisplayLabel(m)}
 	for _, entry := range []struct {
@@ -642,6 +646,7 @@ type pluginApp struct {
 	homePreload   pluginHomePreload
 
 	catFilters         map[string]string
+	catTab             string // active manifest.CatalogTabs entry ("" = plain catalog)
 	catalog            *pluginCardList
 	dynChannels        []plugin.ChannelSpec
 	dynChannelsLoaded  bool
@@ -724,9 +729,13 @@ func newPluginApp(id string, manifest plugin.Manifest, inst plugin.Instance, his
 		calDay:       "全部",
 		suggestDelay: pluginSuggestDelay,
 	}
-	for _, fg := range p.catalogFilterGroups() {
-		if len(fg.Options) > 0 {
-			p.catFilters[fg.Key] = fg.Options[0].Value
+	if tabs := p.catalogTabs(); len(tabs) > 0 {
+		p.applyCatalogTab(tabs[0])
+	} else {
+		for _, fg := range p.catalogBaseFilterGroups() {
+			if len(fg.Options) > 0 {
+				p.catFilters[fg.Key] = fg.Options[0].Value
+			}
 		}
 	}
 	if sOpts := p.shortSortOptions(); len(sOpts) > 0 {
@@ -879,7 +888,64 @@ func (p *pluginApp) resetCatalogFiltersForChannel(ch plugin.ChannelSpec) {
 	}
 }
 
-func (p *pluginApp) catalogFilterGroups() []plugin.FilterGroup {
+func (p *pluginApp) catalogTabs() []plugin.CatalogTabSpec {
+	if p == nil {
+		return nil
+	}
+	return p.manifest.CatalogTabs
+}
+
+func (p *pluginApp) catalogTab(id string) (plugin.CatalogTabSpec, bool) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return plugin.CatalogTabSpec{}, false
+	}
+	for _, tab := range p.catalogTabs() {
+		if strings.TrimSpace(tab.ID) == id {
+			return tab, true
+		}
+	}
+	return plugin.CatalogTabSpec{}, false
+}
+
+// activeCatalogTab is the dock tab the catalog is showing; a tabbed plugin
+// with no pick yet starts on its first tab.
+func (p *pluginApp) activeCatalogTab() (plugin.CatalogTabSpec, bool) {
+	if p == nil {
+		return plugin.CatalogTabSpec{}, false
+	}
+	if tab, ok := p.catalogTab(p.catTab); ok {
+		return tab, true
+	}
+	tabs := p.catalogTabs()
+	if len(tabs) == 0 {
+		return plugin.CatalogTabSpec{}, false
+	}
+	return tabs[0], true
+}
+
+// applyCatalogTab switches the catalog to tab: its filters land on top of the
+// first option of every catalog filter group so the filter pills keep a value.
+func (p *pluginApp) applyCatalogTab(tab plugin.CatalogTabSpec) {
+	if p == nil {
+		return
+	}
+	p.catTab = strings.TrimSpace(tab.ID)
+	filters := map[string]string{}
+	for _, fg := range p.catalogBaseFilterGroups() {
+		if len(fg.Options) > 0 {
+			filters[fg.Key] = fg.Options[0].Value
+		}
+	}
+	for k, v := range tab.Filters {
+		if k = strings.TrimSpace(k); k != "" {
+			filters[k] = v
+		}
+	}
+	p.catFilters = filters
+}
+
+func (p *pluginApp) catalogBaseFilterGroups() []plugin.FilterGroup {
 	if p != nil {
 		if ch, ok := p.activeCatalogChannel(); ok {
 			if len(ch.Filters) > 0 {
@@ -895,6 +961,30 @@ func (p *pluginApp) catalogFilterGroups() []plugin.FilterGroup {
 		}
 	}
 	return defaultPluginCatalogFilters
+}
+
+func (p *pluginApp) catalogFilterGroups() []plugin.FilterGroup {
+	groups := p.catalogBaseFilterGroups()
+	tab, ok := p.activeCatalogTab()
+	if !ok {
+		return groups
+	}
+	if len(tab.ShowFilters) == 0 {
+		return nil
+	}
+	show := make(map[string]bool, len(tab.ShowFilters))
+	for _, k := range tab.ShowFilters {
+		if k = strings.TrimSpace(k); k != "" {
+			show[k] = true
+		}
+	}
+	var out []plugin.FilterGroup
+	for _, fg := range groups {
+		if show[strings.TrimSpace(fg.Key)] {
+			out = append(out, fg)
+		}
+	}
+	return out
 }
 
 func (p *pluginApp) channelAspectFor(ids ...string) string {
@@ -1399,6 +1489,32 @@ func (a *app) pluginSelectRootFor(p *pluginApp, root pluginRootKind) {
 	if sameRoot {
 		a.pluginRefreshRootFor(p)
 		return
+	}
+	a.pluginEnsureLoadedFor(p)
+}
+
+// pluginSelectCatalogTabFor switches a catalog plugin to one of its dock tabs
+// (视频 / 文章 / 直播 / 剧场 …), popping any open page first.
+func (a *app) pluginSelectCatalogTabFor(p *pluginApp, tabID string) {
+	if p == nil {
+		return
+	}
+	tab, ok := p.catalogTab(tabID)
+	if !ok {
+		return
+	}
+	same := len(p.stack) == 0 && p.root == pluginRootCatalog && p.catTab == strings.TrimSpace(tab.ID)
+	for len(p.stack) > 0 {
+		a.pluginPopFor(p)
+	}
+	p.root = pluginRootCatalog
+	p.applyCatalogTab(tab)
+	if same {
+		a.pluginRefreshRootFor(p)
+		return
+	}
+	if p.catalog != nil {
+		p.catalog.reset()
 	}
 	a.pluginEnsureLoadedFor(p)
 }

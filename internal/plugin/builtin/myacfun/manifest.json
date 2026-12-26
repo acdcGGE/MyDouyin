@@ -245,10 +245,6 @@
         { "value": "rank", "label": "排行榜" },
         { "value": "channel", "label": "分区" },
         { "value": "dynamic", "label": "关注动态" },
-        { "value": "live", "label": "直播" },
-        { "value": "live_follow", "label": "关注直播" },
-        { "value": "theater", "label": "剧场" },
-        { "value": "article", "label": "文章" },
         { "value": "monkey", "label": "猴子推荐" },
         { "value": "monkey_banana", "label": "视频香蕉榜" },
         { "value": "monkey_banana_article", "label": "文章香蕉榜" },
@@ -298,6 +294,14 @@
       ]
     },
     {
+      "key": "liveTab",
+      "label": "直播",
+      "options": [
+        { "value": "all", "label": "全部直播" },
+        { "value": "follow", "label": "关注直播" }
+      ]
+    },
+    {
       "key": "theaterKind",
       "label": "剧场类型",
       "options": [
@@ -318,6 +322,35 @@
         { "value": "likes", "label": "赞" },
         { "value": "notices", "label": "公告" }
       ]
+    }
+  ],
+  "catalogTabs": [
+    {
+      "id": "video",
+      "title": "视频",
+      "icon": "video",
+      "filters": { "kind": "all" },
+      "showFilters": ["kind", "period", "channel", "sort"]
+    },
+    {
+      "id": "article",
+      "title": "文章",
+      "icon": "article",
+      "filters": { "kind": "article" }
+    },
+    {
+      "id": "live",
+      "title": "直播",
+      "icon": "live",
+      "filters": { "kind": "live" },
+      "showFilters": ["liveTab"]
+    },
+    {
+      "id": "theater",
+      "title": "剧场",
+      "icon": "theater",
+      "filters": { "kind": "theater" },
+      "showFilters": ["theaterKind"]
     }
   ],
   "open": {

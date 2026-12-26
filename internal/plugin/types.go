@@ -113,6 +113,18 @@ type ChannelSpec struct {
 	Filters     []FilterGroup       `json:"filters,omitempty"`
 }
 
+// CatalogTabSpec is one dock entry of a plugin that splits its catalog into
+// named sections (e.g. 视频 / 文章 / 直播 / 剧场). Selecting the tab starts
+// the catalog on Filters, and ShowFilters names the CatalogFilters groups
+// kept in the filter bar (empty hides the bar).
+type CatalogTabSpec struct {
+	ID          string            `json:"id"`
+	Title       string            `json:"title"`
+	Icon        string            `json:"icon,omitempty"`
+	Filters     map[string]string `json:"filters,omitempty"`
+	ShowFilters []string          `json:"showFilters,omitempty"`
+}
+
 type OpenMatcher struct {
 	URLHosts          []string `json:"urlHosts,omitempty"`
 	IDPattern         string   `json:"idPattern,omitempty"`
@@ -134,22 +146,23 @@ type Manifest struct {
 	// channels in its sidebar and their notes as a masonry of covers, as
 	// xiaohongshu.com does. Layout "timeline" (LayoutTimeline): 3-column
 	// microblog stream, as x.com does.
-	Layout           string         `json:"layout,omitempty"`
-	CardAspect       string         `json:"cardAspect,omitempty"`
-	Entry            string         `json:"entry,omitempty"`
-	Icon             string         `json:"icon,omitempty"`
-	IconPNG          string         `json:"iconPng,omitempty"`
-	Network          NetworkPolicy  `json:"network,omitempty"`
-	Capabilities     []string       `json:"capabilities,omitempty"`
-	Channels         []ChannelSpec  `json:"channels,omitempty"`
-	Routes           []RouteSpec    `json:"routes,omitempty"`
-	CatalogFilters   []FilterGroup  `json:"catalogFilters,omitempty"`
-	ShortSortOptions []FilterOption `json:"shortSortOptions,omitempty"`
-	CalendarKinds    []FilterOption `json:"calendarKinds,omitempty"`
-	AIExamplePrompts []string       `json:"aiExamplePrompts,omitempty"`
-	SearchHint       string         `json:"searchHint,omitempty"`
-	Open             OpenMatcher    `json:"open,omitempty"`
-	Auth             *AuthSpec      `json:"auth,omitempty"`
+	Layout           string           `json:"layout,omitempty"`
+	CardAspect       string           `json:"cardAspect,omitempty"`
+	Entry            string           `json:"entry,omitempty"`
+	Icon             string           `json:"icon,omitempty"`
+	IconPNG          string           `json:"iconPng,omitempty"`
+	Network          NetworkPolicy    `json:"network,omitempty"`
+	Capabilities     []string         `json:"capabilities,omitempty"`
+	Channels         []ChannelSpec    `json:"channels,omitempty"`
+	CatalogTabs      []CatalogTabSpec `json:"catalogTabs,omitempty"`
+	Routes           []RouteSpec      `json:"routes,omitempty"`
+	CatalogFilters   []FilterGroup    `json:"catalogFilters,omitempty"`
+	ShortSortOptions []FilterOption   `json:"shortSortOptions,omitempty"`
+	CalendarKinds    []FilterOption   `json:"calendarKinds,omitempty"`
+	AIExamplePrompts []string         `json:"aiExamplePrompts,omitempty"`
+	SearchHint       string           `json:"searchHint,omitempty"`
+	Open             OpenMatcher      `json:"open,omitempty"`
+	Auth             *AuthSpec        `json:"auth,omitempty"`
 
 	Builtin   bool              `json:"builtin,omitempty"`
 	SourceDir string            `json:"-"`
