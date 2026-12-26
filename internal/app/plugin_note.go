@@ -33,6 +33,7 @@ type pluginNoteState struct {
 	busy         map[string]bool
 	touched      map[string]bool
 	detailMerged bool
+	bananaSent   int // 投蕉 presses this session, capped like the video rail
 	err          string
 }
 
@@ -60,6 +61,48 @@ func (a *app) pluginInteract(p *pluginApp, st *pluginNoteState, workID, action s
 		return
 	}
 	s := &st.social
+	// 投蕉 and 鼓励 aren't toggles: each press hands the work one banana, up to
+	// the same per-session cap as the video side rail.
+	if action == plugin.InteractBanana || action == plugin.InteractEncourage {
+		if st.bananaSent >= pluginVideoBananaLimit {
+			a.toast = fmt.Sprintf("投蕉上限为 %d 根", pluginVideoBananaLimit)
+			return
+		}
+		prevBananaed, prevBananas := s.Bananaed, s.Bananas
+		st.bananaSent++
+		s.Bananaed = true
+		s.Bananas++
+		if st.touched == nil {
+			st.touched = map[string]bool{}
+		}
+		st.touched[action] = true
+		st.busy[action] = true
+		st.err = ""
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
+			err := ia.Interact(ctx, workID, action, true)
+			cancel()
+			a.post(func() {
+				if !a.pluginAlive(p) {
+					return
+				}
+				st.busy[action] = false
+				if err != nil {
+					st.bananaSent--
+					s.Bananaed, s.Bananas = prevBananaed, prevBananas
+					st.err = err.Error()
+					a.toast = err.Error()
+					return
+				}
+				if action == plugin.InteractEncourage {
+					a.toast = "已鼓励 UP 主"
+				} else {
+					a.toast = "投蕉成功，喂了 1 根香蕉"
+				}
+			})
+		}()
+		return
+	}
 	var on bool
 	flip := func() {
 		switch action {

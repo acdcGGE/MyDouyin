@@ -1207,6 +1207,8 @@ async function articleDetail(articleID: string): Promise<WorkDetail> {
       likes: a.likeCount || undefined,
       collects: a.stowCount || undefined,
       comments: countOf(a.comments) || undefined,
+      bananas: a.bananaCount || undefined,
+      bananaed: a.bananaed || undefined,
       liked: a.liked || undefined,
       collected: a.favorited || undefined,
       following: a.authorFollowing || undefined,

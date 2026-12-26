@@ -216,7 +216,7 @@ func newAcFunFullServer(t *testing.T) (*httptest.Server, *acfunMockRecorder) {
 				_, _ = fmt.Fprint(w, `{"result":11,"error_msg":"no article"}`)
 				return
 			}
-			_, _ = fmt.Fprint(w, `{"result":0,"articleId":"4001","title":"测试文章","coverUrl":"https://cdn.acfun.cn/art.jpg","description":"文章摘要","user":{"id":"999","name":"文章作者","headUrl":"https://cdn.acfun.cn/a.png"},"createTime":"2026-01-01","channel":{"name":"动画"},"formatViewCount":"1万","formatCommentCount":"2","likeCount":5,"stowCount":3,"tagList":[{"name":"动画"}],"parts":[{"content":"<p>正文内容</p><img src=\"https://cdn.acfun.cn/p1.jpg\">"}]}`)
+			_, _ = fmt.Fprint(w, `{"result":0,"articleId":"4001","title":"测试文章","coverUrl":"https://cdn.acfun.cn/art.jpg","description":"文章摘要","user":{"id":"999","name":"文章作者","headUrl":"https://cdn.acfun.cn/a.png","isFollowing":true},"createTime":"2026-01-01","channel":{"name":"动画"},"formatViewCount":"1万","formatCommentCount":"2","likeCount":5,"stowCount":3,"bananaCount":7,"isLike":true,"isFavorite":true,"isThrowBanana":true,"tagList":[{"name":"动画"}],"parts":[{"content":"<p>正文内容</p><img src=\"https://cdn.acfun.cn/p1.jpg\">"}]}`)
 		case "/rest/pc-direct/live/followLiveUsers":
 			_, _ = fmt.Fprint(w, `{"result":0,"liveUsers":[{"liveId":"L200","title":"关注的主播","coverUrls":["https://cdn.acfun.cn/l2.jpg"],"user":{"name":"关注主播"},"formatOnlineCount":"5万","authorId":"778"}]}`)
 		case "/rest/app/visitor/login":
@@ -407,7 +407,10 @@ func TestAcFunPluginFullCatalogDetailPlay(t *testing.T) {
 	if len(ad.Tags) != 1 || ad.Tags[0].Label != "动画" {
 		t.Errorf("article tags = %+v", ad.Tags)
 	}
-	if ad.Social == nil || ad.Social.Likes != 5 || ad.Social.Collects != 3 {
+	if ad.Social == nil || ad.Social.Likes != 5 || ad.Social.Collects != 3 || ad.Social.Bananas != 7 ||
+		!ad.Social.Liked || !ad.Social.Collected || !ad.Social.Bananaed || !ad.Social.Following ||
+		ad.Social.AuthorID != "999" || ad.Social.AuthorName != "文章作者" ||
+		ad.Social.AuthorAvatar != "https://cdn.acfun.cn/a.png" {
 		t.Errorf("article social = %+v", ad.Social)
 	}
 
