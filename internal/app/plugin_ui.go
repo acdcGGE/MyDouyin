@@ -399,6 +399,8 @@ func pluginCatalogTabIcon(name string) *ui.SVG {
 		return iconLive
 	case "theater", "drama":
 		return iconDrama
+	case "mine", "user", "profile":
+		return iconUser
 	default:
 		return iconGrid
 	}

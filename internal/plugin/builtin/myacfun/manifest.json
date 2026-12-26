@@ -216,9 +216,9 @@
           "key": "mineTab",
           "label": "我的",
           "options": [
+            { "value": "dynamic", "label": "关注动态" },
             { "value": "history", "label": "观看历史" },
             { "value": "favorites", "label": "我的收藏" },
-            { "value": "favfolders", "label": "收藏夹" },
             { "value": "shows", "label": "我的追剧" },
             { "value": "notices", "label": "我的消息" }
           ]
@@ -244,15 +244,9 @@
         { "value": "all", "label": "全部视频" },
         { "value": "rank", "label": "排行榜" },
         { "value": "channel", "label": "分区" },
-        { "value": "dynamic", "label": "关注动态" },
         { "value": "monkey", "label": "猴子推荐" },
         { "value": "monkey_banana", "label": "视频香蕉榜" },
-        { "value": "monkey_banana_article", "label": "文章香蕉榜" },
-        { "value": "mine_history", "label": "观看历史" },
-        { "value": "mine_favorites", "label": "我的收藏" },
-        { "value": "mine_favfolders", "label": "收藏夹" },
-        { "value": "mine_shows", "label": "我的追剧" },
-        { "value": "mine_notices", "label": "我的消息" }
+        { "value": "monkey_banana_article", "label": "文章香蕉榜" }
       ]
     },
     {
@@ -314,6 +308,17 @@
       ]
     },
     {
+      "key": "mineTab",
+      "label": "我的",
+      "options": [
+        { "value": "dynamic", "label": "关注动态" },
+        { "value": "history", "label": "观看历史" },
+        { "value": "favorites", "label": "我的收藏" },
+        { "value": "shows", "label": "我的追剧" },
+        { "value": "notices", "label": "我的消息" }
+      ]
+    },
+    {
       "key": "noticesKind",
       "label": "消息类型",
       "options": [
@@ -351,6 +356,13 @@
       "icon": "theater",
       "filters": { "kind": "theater" },
       "showFilters": ["theaterKind"]
+    },
+    {
+      "id": "mine",
+      "title": "我的",
+      "icon": "mine",
+      "filters": { "kind": "mine", "mineTab": "dynamic" },
+      "showFilters": ["mineTab", "noticesKind"]
     }
   ],
   "open": {

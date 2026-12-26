@@ -416,15 +416,19 @@ func TestAcFunPluginFullCatalogDetailPlay(t *testing.T) {
 		t.Errorf("banana article cards = %v", cardIDs(pg))
 	}
 
-	// 我的: 历史 / 收藏 / 收藏夹 / 追剧 / 消息
+	// 我的: 关注动态 / 历史 / 收藏（含收藏夹）/ 追剧 / 消息
+	if pg := browse(BrowseQuery{Kind: "mine", Filters: map[string]string{"mineTab": "dynamic"}}); len(pg.Cards) == 0 {
+		t.Errorf("mine dynamic cards = %v", cardIDs(pg))
+	}
 	if pg := browse(BrowseQuery{Kind: "mine", Filters: map[string]string{"mineTab": "history"}}); !hasCard(pg, "12345") {
 		t.Errorf("history cards = %v", cardIDs(pg))
 	}
-	if pg := browse(BrowseQuery{Kind: "mine", Filters: map[string]string{"mineTab": "favorites"}}); !hasCard(pg, "12345") || !hasCard(pg, "article:4001") {
+	// 我的收藏 and 收藏夹 are merged: folder cards plus the first folder's items.
+	if pg := browse(BrowseQuery{Kind: "mine", Filters: map[string]string{"mineTab": "favorites"}}); !hasCard(pg, "favfolder:11") || !hasCard(pg, "12345") || !hasCard(pg, "article:4001") {
 		t.Errorf("favorites cards = %v", cardIDs(pg))
 	}
-	if pg := browse(BrowseQuery{Kind: "mine", Filters: map[string]string{"mineTab": "favfolders"}}); !hasCard(pg, "favfolder:11") {
-		t.Errorf("favfolders cards = %v", cardIDs(pg))
+	if pg := browse(BrowseQuery{Kind: "mine", Filters: map[string]string{"mineTab": "favfolders"}}); !hasCard(pg, "favfolder:11") || !hasCard(pg, "12345") {
+		t.Errorf("favfolders alias should merge into favorites: %v", cardIDs(pg))
 	}
 	if pg := browse(BrowseQuery{Kind: "mine", Filters: map[string]string{"mineTab": "shows"}}); !hasCard(pg, "theater:1001") {
 		t.Errorf("shows cards = %v", cardIDs(pg))

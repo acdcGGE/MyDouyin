@@ -64,12 +64,14 @@ func tabTestManifest() plugin.Manifest {
 			{ID: "article", Title: "文章", Icon: "article", Filters: map[string]string{"kind": "article"}},
 			{ID: "live", Title: "直播", Icon: "live", Filters: map[string]string{"kind": "live"}, ShowFilters: []string{"liveTab"}},
 			{ID: "theater", Title: "剧场", Icon: "theater", Filters: map[string]string{"kind": "theater"}, ShowFilters: []string{"theaterKind"}},
+			{ID: "mine", Title: "我的", Icon: "mine", Filters: map[string]string{"kind": "mine", "mineTab": "dynamic"}, ShowFilters: []string{"mineTab"}},
 		},
 		CatalogFilters: []plugin.FilterGroup{
 			{Key: "kind", Label: "版块", Options: []plugin.FilterOption{{Value: "video", Label: "全部视频"}, {Value: "rank", Label: "排行榜"}}},
 			{Key: "sort", Label: "排序", Options: []plugin.FilterOption{{Value: "newest", Label: "最新发布"}, {Value: "hot", Label: "最多播放"}}},
 			{Key: "liveTab", Label: "直播", Options: []plugin.FilterOption{{Value: "all", Label: "所有直播"}, {Value: "follow", Label: "关注主播"}}},
 			{Key: "theaterKind", Label: "剧场类型", Options: []plugin.FilterOption{{Value: "60", Label: "全部剧集"}, {Value: "61", Label: "番剧"}}},
+			{Key: "mineTab", Label: "我的", Options: []plugin.FilterOption{{Value: "dynamic", Label: "关注动态"}, {Value: "favorites", Label: "我的收藏"}}},
 		},
 	}
 }
@@ -95,7 +97,7 @@ func TestPluginCatalogTabsSplitDockAndFilterBar(t *testing.T) {
 		return p != nil && p.id == "tabtester" && p.homeLoaded
 	})
 	p := env.a.activePlugin()
-	for _, want := range []string{"推荐", "视频", "文章", "直播", "剧场"} {
+	for _, want := range []string{"推荐", "视频", "文章", "直播", "剧场", "我的"} {
 		if !env.tt.HasText(want) {
 			t.Fatalf("tabbed plugin dock missing %q: %q", want, env.tt.Texts())
 		}
@@ -202,7 +204,24 @@ func TestPluginCatalogTabsSplitDockAndFilterBar(t *testing.T) {
 		return p.catalog.loaded && q.Kind == "theater" && q.Filters["theaterKind"] == "61"
 	})
 
-	// 5. Back to 视频: the tab filters reset to its own defaults.
+	// 5. 我的 tab: kind=mine with mineTab=dynamic; only the 我的 group.
+	if err := env.tt.Click("我的"); err != nil {
+		t.Fatal(err)
+	}
+	env.wait(t, "mine tab loaded", func() bool {
+		q := fake.lastBrowse()
+		return p.catalog.loaded && p.catTab == "mine" && q.Kind == "mine" && q.Filters["mineTab"] == "dynamic"
+	})
+	for _, want := range []string{"关注动态", "我的收藏"} {
+		if !env.tt.HasText(want) {
+			t.Fatalf("mine tab missing filter %q: %q", want, env.tt.Texts())
+		}
+	}
+	if env.tt.HasText("全部视频") || env.tt.HasText("番剧") || env.tt.HasText("所有直播") {
+		t.Fatalf("mine tab shows unrelated filters: %q", env.tt.Texts())
+	}
+
+	// 6. Back to 视频: the tab filters reset to its own defaults.
 	if err := env.tt.Click("视频"); err != nil {
 		t.Fatal(err)
 	}

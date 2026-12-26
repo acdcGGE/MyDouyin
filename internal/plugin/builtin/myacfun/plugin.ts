@@ -20,7 +20,7 @@ import {
 import type { Article, Profile, UserDynamic, UserBrief } from "./api-user";
 import {
   history, signIn, favoriteFolders, favoriteFolderVideos,
-  favoriteFolderArticles, favorites, favoriteArticles, followedShows,
+  favoriteFolderArticles, followedShows,
   setTheaterShow, messages, followFeed,
 } from "./api-mine";
 import type { HistoryItem, Message, UserDynamic as MineUserDynamic } from "./api-mine";
@@ -852,6 +852,9 @@ async function favoriteFolderPage(folderID: string, page: number): Promise<Brows
 
 async function minePage(tab: string, page: number, noticesKind: string): Promise<BrowsePage> {
   const t = trim(tab).toLowerCase();
+  if (t === "dynamic" || t === "follow" || t === "feed") {
+    return await dynamicPage(page);
+  }
   if (t === "history" || t === "hist") {
     const pg = await history(page);
     const cards: CatalogCard[] = [];
@@ -861,20 +864,23 @@ async function minePage(tab: string, page: number, noticesKind: string): Promise
     }
     return { cards, page, has_more: pg.hasMore };
   }
-  if (t === "favfolders" || t === "folders" || t === "folder") {
+  if (t === "favorites" || t === "fav" || t === "favfolders" || t === "folders" || t === "folder") {
+    // 我的收藏 and 收藏夹 are one page: every folder is a card and the
+    // default (first) folder's videos and articles are listed inline.
     const folders = await favoriteFolders();
-    return { cards: folders.map(folderCard), page, has_more: false };
-  }
-  if (t === "favorites" || t === "fav") {
-    const rv = await attempt(() => favorites());
-    const ra = await attempt(() => favoriteArticles());
-    if (!rv && !ra) throw new Error("acfun: 加载我的收藏失败");
-    const cards: CatalogCard[] = [];
-    if (rv) for (const v of rv) if (!v.invalid) cards.push(videoCard(v));
-    if (ra) {
-      for (const a of ra) {
-        if (a.invalid) continue;
-        cards.push(articleCardFrom(a));
+    const cards: CatalogCard[] = folders.map(folderCard);
+    if (folders.length) {
+      const rv = await attempt(() => favoriteFolderVideos(folders[0].id, 1));
+      const ra = await attempt(() => favoriteFolderArticles(folders[0].id, 1));
+      if (!rv && !ra) throw new Error("acfun: 加载我的收藏失败");
+      if (rv) {
+        for (const v of rv) if (!v.invalid) cards.push(videoCard(v));
+      }
+      if (ra) {
+        for (const a of ra) {
+          if (a.invalid) continue;
+          cards.push(articleCardFrom(a));
+        }
       }
     }
     return { cards, page, has_more: false };
@@ -886,8 +892,8 @@ async function minePage(tab: string, page: number, noticesKind: string): Promise
   if (t === "notices" || t === "notice" || t === "messages" || t === "message") {
     return await messagesPage(noticesKind || "comments", page);
   }
-  // unknown tab falls back to 观看历史
-  return await minePage("history", page, noticesKind);
+  // unknown tab falls back to 关注动态
+  return await minePage("dynamic", page, noticesKind);
 }
 
 async function userPage(userID: string, tab: string, page: number): Promise<BrowsePage> {
@@ -1018,7 +1024,7 @@ async function browseList(list: string, page: number): Promise<BrowsePage> {
     case "banana":
       return await monkeyBananaPage(parts[1] === "article" ? 3 : 2, parts[2] || "day");
     case "mine":
-      return await minePage(parts[1] || "history", page, parts[2] || "comments");
+      return await minePage(parts[1] || "dynamic", page, parts[2] || "comments");
     case "user": {
       if (parts.length < 2 || !parts[1]) return { cards: [], page, has_more: false };
       return await userPage(parts[1], parts.slice(2).join(":") || "videos", page);
@@ -1073,13 +1079,15 @@ export async function browseCatalog(q: BrowseQuery): Promise<BrowsePage> {
     case "monkey_banana_article":
       return await monkeyBananaPage(3, trim(filters.period) || "day");
     case "mine":
-      return await minePage(trim(filters.mineTab) || tab || "history", page, trim(filters.noticesKind));
+      return await minePage(trim(filters.mineTab) || tab || "dynamic", page, trim(filters.noticesKind));
+    case "mine_dynamic":
+      return await minePage("dynamic", page, trim(filters.noticesKind));
     case "mine_history":
       return await minePage("history", page, trim(filters.noticesKind));
     case "mine_favorites":
       return await minePage("favorites", page, trim(filters.noticesKind));
     case "mine_favfolders":
-      return await minePage("favfolders", page, trim(filters.noticesKind));
+      return await minePage("favorites", page, trim(filters.noticesKind));
     case "mine_shows":
       return await minePage("shows", page, trim(filters.noticesKind));
     case "mine_notices":

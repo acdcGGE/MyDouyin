@@ -125,14 +125,17 @@ func TestAcFunPluginBundleCompiles(t *testing.T) {
 			t.Errorf("manifest channels = %v, missing %s", channelIDs, want)
 		}
 	}
-	// The dock splits the catalog into 视频 / 文章 / 直播 / 剧场 tabs, so those
-	// sections leave the 版块 filter inside 视频.
+	// The dock splits the catalog into 视频 / 文章 / 直播 / 剧场 / 我的 tabs, so
+	// those sections leave the 版块 filter inside 视频.
 	var tabIDs []string
 	for _, tab := range m.CatalogTabs {
 		tabIDs = append(tabIDs, tab.ID)
 	}
-	if got, want := tabIDs, []string{"video", "article", "live", "theater"}; !slices.Equal(got, want) {
+	if got, want := tabIDs, []string{"video", "article", "live", "theater", "mine"}; !slices.Equal(got, want) {
 		t.Errorf("catalogTabs = %v, want %v", got, want)
+	}
+	if mine, ok := m.CatalogTabs[4].Filters["kind"]; !ok || mine != "mine" {
+		t.Errorf("mine tab filters = %v, want kind=mine", m.CatalogTabs[4].Filters)
 	}
 	var kindVals, groupKeys []string
 	for _, fg := range m.CatalogFilters {
@@ -144,20 +147,36 @@ func TestAcFunPluginBundleCompiles(t *testing.T) {
 			kindVals = append(kindVals, opt.Value)
 		}
 	}
-	for _, moved := range []string{"article", "live", "live_follow", "theater"} {
+	for _, moved := range []string{
+		"article", "live", "live_follow", "theater",
+		"dynamic", "mine_history", "mine_favorites", "mine_favfolders", "mine_shows", "mine_notices",
+	} {
 		if slices.Contains(kindVals, moved) {
 			t.Errorf("catalogFilters kind still offers moved section %q: %v", moved, kindVals)
 		}
 	}
-	for _, want := range []string{"all", "rank", "channel", "dynamic", "monkey"} {
+	for _, want := range []string{"all", "rank", "channel", "monkey"} {
 		if !slices.Contains(kindVals, want) {
 			t.Errorf("catalogFilters kind = %v, missing %q", kindVals, want)
 		}
 	}
-	for _, key := range []string{"liveTab", "theaterKind"} {
+	for _, key := range []string{"liveTab", "theaterKind", "mineTab"} {
 		if !slices.Contains(groupKeys, key) {
 			t.Errorf("catalogFilters groups = %v, missing %q for its tab's filter bar", groupKeys, key)
 		}
+	}
+	var mineTabVals []string
+	for _, fg := range m.CatalogFilters {
+		if fg.Key != "mineTab" {
+			continue
+		}
+		for _, opt := range fg.Options {
+			mineTabVals = append(mineTabVals, opt.Value)
+		}
+	}
+	// 我的收藏 merged with 收藏夹: five entries, no standalone favfolders option.
+	if got, want := mineTabVals, []string{"dynamic", "history", "favorites", "shows", "notices"}; !slices.Equal(got, want) {
+		t.Errorf("mineTab options = %v, want %v", got, want)
 	}
 	if id, _, _, ok := m.MatchOpen("https://www.acfun.cn/v/ac12345678"); !ok || id != "12345678" {
 		t.Errorf("MatchOpen = (%q, %v), want (12345678, true)", id, ok)
