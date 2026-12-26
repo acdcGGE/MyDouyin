@@ -50,6 +50,26 @@ export interface TheaterSeries {
   cover: string;
   mkey: string;
   episodes: TheaterEpisode[];
+  likes: number;
+  bananas: number;
+  liked: boolean;
+  bananaed: boolean;
+  collected: boolean;
+}
+
+// The episode of each 剧场 series resolved last: likes and bananas go to the
+// episode playing, while the counters belong to the series page.
+const theaterCurrent: Record<string, string> = {};
+
+export function rememberTheaterVideo(bangumiID: string, videoID: string): void {
+  const bid = String(bangumiID == null ? "" : bangumiID).trim();
+  const vid = String(videoID == null ? "" : videoID).trim();
+  if (bid !== "" && vid !== "") theaterCurrent[bid] = vid;
+}
+
+export function currentTheaterVideo(bangumiID: string): string {
+  const bid = String(bangumiID == null ? "" : bangumiID).trim();
+  return bid === "" ? "" : theaterCurrent[bid] || "";
 }
 
 // ---------- local helpers ----------
@@ -272,6 +292,11 @@ export async function theaterSeries(bangumiID: string): Promise<TheaterSeries> {
     true,
   );
   const data = jsonObjectAfter(raw, "window.pageInfo = window.bangumiData") || {};
+  // The series-level counters the web theater page shows; per-episode banana
+  // counts can be smaller or missing, so prefer the bangumi totals.
+  let bananas = countOf(data.bananaCount);
+  const seriesBananas = countOf(data.bangumiBananaCount);
+  if (seriesBananas > bananas) bananas = seriesBananas;
   const out: TheaterSeries = {
     id: flex(data.bangumiId),
     title: plainText(data.bangumiTitle),
@@ -279,6 +304,11 @@ export async function theaterSeries(bangumiID: string): Promise<TheaterSeries> {
     cover: cleanCover(firstNonEmpty(data.bangumiCoverImageV, data.image)),
     mkey: data.mkey == null ? "" : String(data.mkey),
     episodes: [],
+    likes: countOf(data.bangumiLikeCount),
+    bananas,
+    liked: !!data.bangumiIsLike,
+    bananaed: !!data.isThrowBanana,
+    collected: !!data.isFavorite,
   };
 
   const list = jsonObjectAfter(raw, "window.bangumiList") || {};

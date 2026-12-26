@@ -31,6 +31,7 @@ import {
 import type { LiveRoom, LivePlay } from "./api-live";
 import {
   theaters, theaterSeries, theaterPlay, searchTheaters, searchLive,
+  rememberTheaterVideo, currentTheaterVideo,
 } from "./api-theater";
 import type { Theater, TheaterEpisode, TheaterSeries } from "./api-theater";
 import {
@@ -102,6 +103,9 @@ interface Social {
   liked?: boolean;
   collected?: boolean;
   following?: boolean;
+  bananas?: number;
+  bananaed?: boolean;
+  reactions?: boolean;
 }
 
 interface WorkDetail {
@@ -1212,6 +1216,7 @@ async function articleDetail(articleID: string): Promise<WorkDetail> {
       liked: a.liked || undefined,
       collected: a.favorited || undefined,
       following: a.authorFollowing || undefined,
+      reactions: true,
     },
   };
 }
@@ -1233,6 +1238,14 @@ async function theaterDetail(bangumiID: string): Promise<WorkDetail> {
     card,
     description: trim(s.intro) || undefined,
     total_episode_count: s.episodes.length || undefined,
+    social: {
+      likes: s.likes || undefined,
+      bananas: s.bananas || undefined,
+      liked: s.liked || undefined,
+      bananaed: s.bananaed || undefined,
+      collected: s.collected || undefined,
+      reactions: true,
+    },
   };
 }
 
@@ -1327,6 +1340,7 @@ async function videoDetail(acID: string): Promise<WorkDetail> {
       following: p.authorFollowing || undefined,
       bananas: p.bananaCount || undefined,
       bananaed: p.bananaed || undefined,
+      reactions: true,
     },
   };
 }
@@ -1486,6 +1500,7 @@ export async function resolveEpisode(episodeToken: string): Promise<any> {
   if (parts.kind === "theater") {
     const bid = parts.bangumiID || "";
     const vid = parts.videoID || "";
+    rememberTheaterVideo(bid, vid);
     const p = await theaterPlay(vid, bid, parts.mkey || "");
     const lines = linesFromSources(p.sources, urlKind);
     let displayName = p.title || "AcFun 剧场";
@@ -1574,6 +1589,7 @@ export async function resolvePlayable(episodeToken: string, preferredProviderID:
   if (parts.kind === "theater") {
     const bid = parts.bangumiID || "";
     const vid = parts.videoID || "";
+    rememberTheaterVideo(bid, vid);
     const p = await theaterPlay(vid, bid, parts.mkey || "");
     const lines = linesFromSources(p.sources, urlKind);
     const chosen = chooseLine(lines, preferredProviderID);
@@ -1785,7 +1801,22 @@ export async function interact(workID: string, action: string, on: boolean): Pro
   }
   if (w.indexOf("theater:") === 0 || w.indexOf("bangumi:") === 0) {
     const id = w.slice(w.indexOf(":") + 1);
-    if (act === "collect" || act === "follow") await setTheaterShow(id, on);
+    if (act === "collect" || act === "follow") {
+      await setTheaterShow(id, on);
+      return;
+    }
+    if (act === "like" || ((act === "banana" || act === "encourage") && on)) {
+      // Likes and bananas land on the episode playing; the counters shown
+      // are the series' own from the bangumi page.
+      let vid = currentTheaterVideo(id);
+      if (!vid) {
+        const s = await theaterSeries(id);
+        vid = s.episodes.length ? s.episodes[0].videoID : "";
+      }
+      if (!vid) throw new Error("acfun: no theater episode");
+      if (act === "like") await setLike(vid, on);
+      else await throwBanana(vid, 1);
+    }
     return;
   }
   if (w.indexOf("live:") === 0) {

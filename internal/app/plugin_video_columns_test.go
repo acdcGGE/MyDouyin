@@ -48,7 +48,7 @@ func (f *fakeVideoColumnsPlugin) Detail(_ context.Context, variantID string) (pl
 			AuthorID:    f.authorID,
 			AvatarURL:   "https://cdn.example.com/avatar.png",
 		},
-		Social:            &plugin.NoteSocial{Likes: 31, Bananas: 22, Collects: 11},
+		Social:            &plugin.NoteSocial{Likes: 31, Bananas: 22, Collects: 11, Reactions: true},
 		TotalEpisodeCount: f.episodes,
 	}, nil
 }
@@ -245,6 +245,59 @@ func TestPluginVideoSideColumnsForSingleVideo(t *testing.T) {
 	}
 	env.wait(t, "back on the 往期视频 tab", func() bool {
 		return env.tt.HasText("往期视频甲")
+	})
+}
+
+func TestPluginDrawerSocialReactionsForSeries(t *testing.T) {
+	// A multi-episode work (AcFun's 剧场) has no single-video rail; its
+	// 选集与季数 drawer carries 点赞 / 投蕉 with the series' counts instead.
+	env, p, fake := openVideoColumnsPlayer(t, true, 2, "999")
+	env.tt.Frame()
+	for _, want := range []string{"选集与季数", "点赞", "投蕉", "31", "22"} {
+		if !env.tt.HasText(want) {
+			t.Fatalf("series drawer missing %q: %q", want, env.tt.Texts())
+		}
+	}
+	if env.tt.HasText("往期视频") {
+		t.Errorf("series drawer should not show the video side tabs: %q", env.tt.Texts())
+	}
+	pl := p.player
+	lastCall := func() fakeVideoInteractCall {
+		t.Helper()
+		calls := fake.interactCalls()
+		if len(calls) == 0 {
+			t.Fatal("no interact call recorded")
+		}
+		return calls[len(calls)-1]
+	}
+
+	if err := env.tt.Click("点赞"); err != nil {
+		t.Fatalf("click 点赞: %v", err)
+	}
+	env.wait(t, "series liked", func() bool {
+		return pl.detail.Social != nil && pl.detail.Social.Liked && pl.detail.Social.Likes == 32
+	})
+	if got := lastCall(); got != (fakeVideoInteractCall{workID: "ac12345", action: plugin.InteractLike, on: true}) {
+		t.Errorf("like interact = %+v", got)
+	}
+	// 标记已看 must neither read nor clear the series' like.
+	if err := env.tt.Click("标记已看"); err != nil {
+		t.Fatalf("click 标记已看: %v", err)
+	}
+	env.wait(t, "series watched without touching the like", func() bool {
+		return pl.detail.Card.Watched && pl.detail.Social.Liked && pl.detail.Social.Likes == 32
+	})
+	if err := env.tt.Click("投蕉"); err != nil {
+		t.Fatalf("click 投蕉: %v", err)
+	}
+	env.wait(t, "series banana thrown", func() bool {
+		return pl.detail.Social != nil && pl.detail.Social.Bananaed && pl.detail.Social.Bananas == 23
+	})
+	if got := lastCall(); got != (fakeVideoInteractCall{workID: "ac12345", action: plugin.InteractBanana, on: true}) {
+		t.Errorf("banana interact = %+v", got)
+	}
+	env.wait(t, "banana toast", func() bool {
+		return env.tt.HasText("投蕉成功，喂了 1 根香蕉")
 	})
 }
 

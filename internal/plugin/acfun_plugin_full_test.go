@@ -15,12 +15,13 @@ import (
 )
 
 type acfunMockRecorder struct {
-	mu          sync.Mutex
-	commentForm map[string]string
-	favorite    map[string]string
-	followForm  map[string]string
-	bananaForm  map[string]string
-	liveLiked   bool
+	mu           sync.Mutex
+	commentForm  map[string]string
+	favorite     map[string]string
+	followForm   map[string]string
+	bananaForm   map[string]string
+	interactForm map[string]string
+	liveLiked    bool
 }
 
 func (r *acfunMockRecorder) recordComment(form map[string]string) {
@@ -41,6 +42,11 @@ func (r *acfunMockRecorder) recordFollow(form map[string]string) {
 func (r *acfunMockRecorder) recordBanana(form map[string]string) {
 	r.mu.Lock()
 	r.bananaForm = form
+	r.mu.Unlock()
+}
+func (r *acfunMockRecorder) recordInteract(form map[string]string) {
+	r.mu.Lock()
+	r.interactForm = form
 	r.mu.Unlock()
 }
 func (r *acfunMockRecorder) markLiveLiked() {
@@ -85,7 +91,7 @@ func newAcFunFullServer(t *testing.T) (*httptest.Server, *acfunMockRecorder) {
 	liveRes, _ := json.Marshal(`{"liveAdaptiveManifest":[{"adaptationSet":{"representation":[{"url":"https://live.kuaishouzt.com/xx.flv","bitrate":2000000,"name":"高清"}]}}]}`)
 	liveStart := fmt.Sprintf(`{"result":1,"data":{"liveId":"L1","videoPlayRes":%s}}`, liveRes)
 
-	bangumiHTML := `<html><script>window.pageInfo = window.bangumiData = {"bangumiId":"1001","bangumiTitle":"剧场剧名","bangumiIntro":"剧场简介","bangumiCoverImageV":"https://cdn.acfun.cn/b.jpg","mkey":"MK"}; window.bangumiList = {"items":[{"itemId":1,"videoId":2001,"title":"第1集","episodeName":"EP1"},{"itemId":2,"videoId":2002,"title":"第2集","episodeName":"EP2"}]};</script></html>`
+	bangumiHTML := `<html><script>window.pageInfo = window.bangumiData = {"bangumiId":"1001","bangumiTitle":"剧场剧名","bangumiIntro":"剧场简介","bangumiCoverImageV":"https://cdn.acfun.cn/b.jpg","mkey":"MK","bangumiLikeCount":"42","bangumiBananaCount":"7","bananaCount":"3","bangumiIsLike":true,"isThrowBanana":false,"isFavorite":true}; window.bangumiList = {"items":[{"itemId":1,"videoId":2001,"title":"第1集","episodeName":"EP1"},{"itemId":2,"videoId":2002,"title":"第2集","episodeName":"EP2"}]};</script></html>`
 	theaterListHTML := `<html><ul><li class="ac-mod-li" data-aid="1001"><div class="ac-mod-title" title="剧场剧名"></div><img src="https://cdn.acfun.cn/b.jpg" class="ac-mod-cover"/><em>更新至第2集</em><span class="ac-mod-cover-stats">1.2万</span></li></ul></html>`
 
 	searchBangumiHTML := `<div class="search-bangumi"><a href="/bangumi/aa1001"></a><div class="bangumi__main__title"><a>剧场剧名</a></div><div class="bangumi__cover"><img src="https://cdn.acfun.cn/b.jpg"></div><div class="episode-info">更新至第2集</div><span class="info__sub-count">1.2万</span></div>`
@@ -181,6 +187,9 @@ func newAcFunFullServer(t *testing.T) (*httptest.Server, *acfunMockRecorder) {
 		case "/rest/pc-direct/relation/follow":
 			rec.recordFollow(formMap(r))
 			_, _ = fmt.Fprint(w, `{"result":0}`)
+		case "/rest/zt/interact/add", "/rest/zt/interact/delete":
+			rec.recordInteract(formMap(r))
+			_, _ = fmt.Fprint(w, `{"result":1}`)
 		case "/rest/pc-direct/favorite":
 			rec.recordFavorite(formMap(r))
 			_, _ = fmt.Fprint(w, `{"result":0}`)
@@ -368,6 +377,10 @@ func TestAcFunPluginFullCatalogDetailPlay(t *testing.T) {
 	td, err := inst.Detail(ctx, "theater:1001")
 	if err != nil || td.Card.Title != "剧场剧名" || td.TotalEpisodeCount != 2 {
 		t.Fatalf("Detail(theater): %v, %+v", err, td)
+	}
+	if td.Social == nil || td.Social.Likes != 42 || td.Social.Bananas != 7 ||
+		!td.Social.Liked || td.Social.Bananaed || !td.Social.Collected || !td.Social.Reactions {
+		t.Fatalf("Detail(theater) social = %+v", td.Social)
 	}
 	teps, err := inst.Episodes(ctx, "theater:1001", 0, 10)
 	if err != nil || len(teps.Episodes) != 2 || teps.TotalCount != 2 || teps.HasMore {
@@ -651,6 +664,7 @@ func TestAcFunPluginCommentsInteractSettings(t *testing.T) {
 		{"12345", InteractBanana, "12345", "2"},
 		{"12345", InteractEncourage, "12345", "2"},
 		{"article:4001", InteractBanana, "4001", "3"},
+		{"theater:1001", InteractBanana, "2001", "2"},
 	} {
 		if err := inst.Interact(ctx, tc.work, tc.action, true); err != nil {
 			t.Fatalf("Interact(%s %s): %v", tc.work, tc.action, err)
@@ -661,6 +675,23 @@ func TestAcFunPluginCommentsInteractSettings(t *testing.T) {
 		if bf["resourceId"] != tc.resourceID || bf["resourceType"] != tc.resourceType || bf["count"] != "1" {
 			t.Errorf("banana form (%s %s) = %+v", tc.work, tc.action, bf)
 		}
+	}
+	// 剧场 点赞 follows the episode playing (episode 2 resolves to video 2002).
+	teps, err := inst.Episodes(ctx, "theater:1001", 0, 10)
+	if err != nil || len(teps.Episodes) < 2 {
+		t.Fatalf("Episodes(theater): %v, %+v", err, teps)
+	}
+	if _, err := inst.ResolvePlayable(ctx, teps.Episodes[1].Token, ""); err != nil {
+		t.Fatalf("ResolvePlayable(theater ep2): %v", err)
+	}
+	if err := inst.Interact(ctx, "theater:1001", InteractLike, true); err != nil {
+		t.Fatalf("Interact(theater like): %v", err)
+	}
+	rec.mu.Lock()
+	lf := rec.interactForm
+	rec.mu.Unlock()
+	if lf["objectId"] != "2002" || lf["objectType"] != "2" || lf["interactType"] != "1" {
+		t.Errorf("theater like form = %+v", lf)
 	}
 	// Snapshot works ignore interactions.
 	if err := inst.Interact(ctx, "moment:abc", InteractLike, true); err != nil {

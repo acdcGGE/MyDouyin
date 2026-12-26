@@ -2735,10 +2735,11 @@ func (a *app) pluginPlayerInteract(p *pluginApp, pl *pluginPlayer, action string
 		cur := (social != nil && social.Collected) || (pl.card.Social != nil && pl.card.Social.Collected)
 		wantOn = !cur
 	case plugin.InteractWatched:
-		// Emby and Jellyfin mirror played into Social.Liked; a videoColumns
-		// plugin's Like is a real 点赞, not 已看.
+		// Emby and Jellyfin mirror played into Social.Liked; a work with real
+		// 点赞 reactions (its Social says so, or the rail is videoColumns)
+		// keeps Like and watched apart.
 		cur := pl.detail.Card.Watched || pl.card.Watched ||
-			(!pluginVideoColumns(p, pl) && social != nil && social.Liked)
+			(!pluginSocialReactions(p, pl) && social != nil && social.Liked)
 		wantOn = !cur
 	case plugin.InteractBanana, plugin.InteractEncourage:
 		if pl.side.bananaSent >= pluginVideoBananaLimit {
@@ -2790,7 +2791,7 @@ func (a *app) pluginPlayerInteract(p *pluginApp, pl *pluginPlayer, action string
 					pl.card.Social.Collected = wantOn
 				}
 			case plugin.InteractWatched:
-				if !pluginVideoColumns(p, pl) {
+				if !pluginSocialReactions(p, pl) {
 					s.Liked = wantOn
 				}
 				pl.detail.Card.Watched = wantOn
@@ -2856,9 +2857,9 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 				}
 
 				// Emby and Jellyfin mirror played into Social.Liked; a
-				// videoColumns plugin's Like is a real 点赞, not 已看.
+				// work with real 点赞 reactions keeps Like and watched apart.
 				watched := pl.detail.Card.Watched || pl.card.Watched ||
-					(pl.detail.Social != nil && pl.detail.Social.Liked && !pluginVideoColumns(p, pl))
+					(pl.detail.Social != nil && pl.detail.Social.Liked && !pluginSocialReactions(p, pl))
 				watchLbl := onOff(watched, "已看", "标记已看")
 				watchBtn := ui.ButtonBase(c.Key(prefix + "-head-watched")).Height(24).PaddingX(10).Radius(6).
 					AlignItems(ui.Center).FocusRing(false).Disabled(pl.interactBusy[plugin.InteractWatched]).Label(tl(watchLbl))
@@ -3173,6 +3174,18 @@ func pluginVideoColumns(p *pluginApp, pl *pluginPlayer) bool {
 	}
 }
 
+// pluginSocialReactions reports whether Liked/Bananas are the work's real
+// 点赞/投蕉 state (AcFun) rather than another app's played flag.
+func pluginSocialReactions(p *pluginApp, pl *pluginPlayer) bool {
+	if pl == nil {
+		return false
+	}
+	if pl.detail.Social != nil && pl.detail.Social.Reactions {
+		return true
+	}
+	return pluginVideoColumns(p, pl)
+}
+
 // pluginEnsureVideoSide asks the plugin for the UP's past videos and the
 // recommendations of the video playing, once each per video.
 func (a *app) pluginEnsureVideoSide(p *pluginApp, pl *pluginPlayer) {
@@ -3453,14 +3466,58 @@ func (a *app) pluginSideVideoRow(c *ui.Context, p *pluginApp, key string, card p
 	}
 }
 
+// pluginDrawerReactions draws the 点赞 and 投蕉 buttons, each with its
+// count, over a series' 选集与季数 drawer (AcFun's 剧场): the series page
+// reports the counters, and pressing them changes the work on the account.
+func (a *app) pluginDrawerReactions(c *ui.Context, p *pluginApp, pl *pluginPlayer, prefix string) {
+	social := pl.detail.Social
+	if social == nil {
+		return
+	}
+	act := func(key string, icon *ui.SVG, label string, count int64, on, busy bool, click func()) {
+		b := ui.ButtonBase(c.Key(prefix + "-drawer-" + key)).Grow(1).Basis(0).Height(30).PaddingX(6).Gap(4).Radius(8).
+			AlignItems(ui.Center).FocusRing(false).Disabled(busy).Label(tl(label))
+		if on {
+			b.Background(pal.accent.Alpha(0.12)).Border(1, pal.accent.Alpha(0.45))
+		} else {
+			b.Background(onOff(b.Hovered(), pal.pillHoverBg, pal.well)).Border(1, pal.pillBorder)
+		}
+		tc := onOff(on, pal.accent, pal.text)
+		b.Children(func() {
+			ui.Icon(c, icon).Size(13, 13).TextColor(tc)
+			ui.Text(c, tl(label)).FontSize(12).FontWeight(600).TextColor(tc).SingleLine()
+			if count > 0 {
+				ui.Text(c, tl(biliCount(count))).FontSize(11).FontWeight(600).
+					TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
+			}
+		})
+		if b.Clicked() {
+			click()
+		}
+	}
+	ui.Row(c.Key(prefix+"-drawer-social")).Padding(8, 10, 6, 10).Gap(6).AlignItems(ui.Center).Children(func() {
+		act("like", onOff(social.Liked, iconHeartFill, iconHeart), "点赞", social.Likes, social.Liked,
+			pl.interactBusy[plugin.InteractLike], func() { a.pluginPlayerInteract(p, pl, plugin.InteractLike) })
+		act("banana", iconBanana, "投蕉", social.Bananas, social.Bananaed,
+			pl.interactBusy[plugin.InteractBanana], func() { a.pluginPlayerInteract(p, pl, plugin.InteractBanana) })
+	})
+}
+
 func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawerW float32) {
 	prefix := "pl-" + p.id
 	if pluginVideoColumns(p, pl) {
 		a.pluginVideoDrawerTabs(c, p, pl, prefix, drawerW)
 		return
 	}
+	_, canInteract := p.inst.(plugin.Interactor)
+	showReactions := canInteract && p.hasCap(plugin.CapInteract) &&
+		pl.detail.Social != nil && pl.detail.Social.Reactions
 	ui.Column(c.Key(prefix+"-drawer")).Width(drawerW).Shrink(0).MinHeight(0).Radius(12).
 		Background(pal.raised).Border(1, pal.cardBorder).Clip().Children(func() {
+		if showReactions {
+			a.pluginDrawerReactions(c, p, pl, prefix)
+			ui.Box(c).Height(1).Background(pal.hairline)
+		}
 		ui.Row(c.Key(prefix+"-drawer-head")).Height(44).Padding(0, 10, 0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl("选集与季数")).FontSize(14).FontWeight(700).TextColor(pal.strong).Grow(1)
 			if len(pl.episodes) > 0 && pl.detail.Card.ContentKind != "movie" {

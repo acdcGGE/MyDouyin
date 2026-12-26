@@ -637,8 +637,12 @@ type NoteSocial struct {
 	Following          bool     `json:"following,omitempty"`
 	// Bananas is how many bananas a work has been given (AcFun 投蕉) and
 	// Bananaed whether the signed-in viewer gave any.
-	Bananas     int64  `json:"bananas,omitempty"`
-	Bananaed    bool   `json:"bananaed,omitempty"`
+	Bananas  int64 `json:"bananas,omitempty"`
+	Bananaed bool  `json:"bananaed,omitempty"`
+	// Reactions marks a work whose Liked/Bananas are real 点赞/投蕉 state
+	// and counts (AcFun), not another app's played flag, so the host offers
+	// the reaction buttons wherever the work has no video-columns rail.
+	Reactions   bool   `json:"reactions,omitempty"`
 	AuthorToken string `json:"author_token,omitempty"`
 	// AtUsers are the people the text mentions as "@name".
 	AtUsers []NoteUser `json:"at_users,omitempty"`
