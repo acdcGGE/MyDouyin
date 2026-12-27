@@ -18,7 +18,7 @@ import (
 // plugin_feed.go is the desktop split-pane reader for a plugin whose manifest
 // says "layout": "feed" (MyZhihu):
 //   - Left dock: unified MyDouyin sidebar dock hosting channels (关注 / 推荐 /
-//     热榜 / 专栏 / 圈子 / 视频) and history, matching all other modes.
+//     热榜 / 专栏 / 圈子 / 视频 / 主页) and history, matching all other modes.
 //   - Top bar: brand switcher (or narrow back), centered pill search box
 //     (with 大家都在搜 in the search dropdown), and the scale pill
 //     alongside the account and settings controls.
@@ -184,6 +184,8 @@ func pluginFeedDockIcon(id string) *ui.SVG {
 		return iconFriends
 	case "zvideo", "video":
 		return iconFilm
+	case "me":
+		return iconUser
 	default:
 		return iconGrid
 	}
@@ -233,14 +235,35 @@ func (p *pluginApp) feedChannel() (plugin.ChannelSpec, bool) {
 	return plugin.ChannelSpec{}, false
 }
 
+// feedTab is the filter chanID's tabs set and the tab it is at, both empty for
+// a channel without tabs. The tabs work as a waterfall channel's do.
+func (p *pluginApp) feedTab(chanID string) (key, tab string) {
+	for _, ch := range p.feedChannels() {
+		if ch.ID == chanID {
+			key, _ = waterfallTabs(ch)
+			return key, p.waterfallTab(ch)
+		}
+	}
+	return "", ""
+}
+
+// feedListID names the list chanID shows, one for each of its tabs.
+func (p *pluginApp) feedListID(chanID string) string {
+	if _, tab := p.feedTab(chanID); tab != "" {
+		return chanID + ":" + tab
+	}
+	return chanID
+}
+
 func (p *pluginApp) feedList(chanID string) *pluginCardList {
 	if p.feed.lists == nil {
 		p.feed.lists = map[string]*pluginCardList{}
 	}
-	l := p.feed.lists[chanID]
+	id := p.feedListID(chanID)
+	l := p.feed.lists[id]
 	if l == nil {
 		l = newPluginCardList()
-		p.feed.lists[chanID] = l
+		p.feed.lists[id] = l
 	}
 	return l
 }
@@ -392,6 +415,7 @@ func (a *app) pluginFeedLoadChannels(p *pluginApp, st int8) {
 			p.feed.chansAuth = st
 			if err == nil && len(specs) > 0 {
 				p.feed.chans = specs
+				a.pluginChannelsRead(p, specs, p.feed.chanID)
 			}
 		})
 	}()
@@ -402,7 +426,14 @@ func (a *app) pluginFeedLoad(p *pluginApp, chanID string, more bool) {
 	if chanID == "hot" {
 		limit = 50
 	}
-	a.pluginFeedLoadPage(p, p.feedList(chanID), plugin.BrowseQuery{Kind: chanID, Limit: limit}, more)
+	q := plugin.BrowseQuery{Kind: chanID, Limit: limit}
+	if key, tab := p.feedTab(chanID); key != "" {
+		q.Filters = map[string]string{key: tab}
+	}
+	if self := p.tl.selfProf; chanID == "me" && self != nil && self.prof == nil {
+		a.pluginLoadUserProfile(p, self) // it failed before
+	}
+	a.pluginFeedLoadPage(p, p.feedList(chanID), q, more)
 }
 
 func (a *app) pluginFeedLoadPage(p *pluginApp, l *pluginCardList, q plugin.BrowseQuery, more bool) {
@@ -444,7 +475,9 @@ func (a *app) pluginFeedLoadPage(p *pluginApp, l *pluginCardList, q plugin.Brows
 			}
 			q.Page++
 			cards = append(cards, res.Cards...)
-			if shown == nil || !res.HasMore || slices.ContainsFunc(cards, func(card plugin.CatalogCard) bool { return !shown[card.ID] }) {
+			// An empty page with more after it is not the end either: 赞同 finds
+			// its cards among everything else the user did.
+			if !res.HasMore || slices.ContainsFunc(cards, func(card plugin.CatalogCard) bool { return !shown[card.ID] }) {
 				break
 			}
 		}
@@ -469,7 +502,7 @@ func (a *app) pluginFeedLoadPage(p *pluginApp, l *pluginCardList, q plugin.Brows
 				a.keepPluginFeedShown(p, l.items[from:])
 			}
 			l.page = q.Page
-			l.hasMore = res.HasMore && added > 0
+			l.hasMore = res.HasMore && (added > 0 || len(cards) == 0)
 		})
 	}()
 }
@@ -980,7 +1013,7 @@ func (a *app) pluginFeedActiveContext(p *pluginApp) (scope string, items []plugi
 		if !okCh {
 			return "", nil, plugin.CatalogCard{}, false
 		}
-		scope = "chan:" + ch.ID
+		scope = "chan:" + p.feedListID(ch.ID)
 		items = p.feedList(ch.ID).items
 	}
 	if len(items) == 0 {
@@ -1314,7 +1347,7 @@ func (a *app) pluginSquareAvatar(c *ui.Context, p *pluginApp, avatarURL, author 
 		if len(r) > 0 {
 			initial = string(r[0])
 		}
-		rawText(c, initial).FontSize(size * 0.44).FontWeight(700).TextColor(feedBlueTextColor())
+		rawText(c, initial).FontSize(size * 0.44).FontWeight(boldWeight(700)).TextColor(feedBlueTextColor())
 	})
 }
 
@@ -1354,7 +1387,7 @@ func (a *app) pluginFeedTopBar(c *ui.Context, p *pluginApp) {
 				backBtn.Background(onOff(backBtn.Hovered(), pal.hover, pal.pillBg))
 				backBtn.Children(func() {
 					ui.Icon(c, iconBack).Size(15, 15).TextColor(pal.strong)
-					ui.Text(c, tl("列表")).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine()
+					ui.Text(c, tl("列表")).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine()
 				})
 				if backBtn.Clicked() {
 					p.feed.narrowReading = false
@@ -1366,7 +1399,7 @@ func (a *app) pluginFeedTopBar(c *ui.Context, p *pluginApp) {
 					a.pluginPopFor(p)
 				}
 				if top.kind != pluginPagePlayer && top.title != "" {
-					rawText(c, top.title).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
+					rawText(c, top.title).FontSize(15).FontWeight(boldWeight(600)).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
 				}
 			} else {
 				a.brandSwitcher(c)
@@ -1417,7 +1450,7 @@ func (a *app) pluginFeedTopBar(c *ui.Context, p *pluginApp) {
 			goBtn.Children(func() {
 				ui.Icon(c, iconSearch).Size(13.5, 13.5).TextColor(onOff(goBtn.Hovered(), pal.accent, pal.text))
 				if fieldW >= searchIconW+40 {
-					ui.Text(c, tl("搜索")).FontSize(12.5).FontWeight(600).TextColor(onOff(goBtn.Hovered(), pal.accent, pal.text)).SingleLine()
+					ui.Text(c, tl("搜索")).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(onOff(goBtn.Hovered(), pal.accent, pal.text)).SingleLine()
 				}
 			})
 			if goBtn.Clicked() {
@@ -1469,7 +1502,7 @@ func (a *app) pluginFeedHotSearchPopover(c *ui.Context, p *pluginApp, left, widt
 		if len(slice) > 0 || p.feed.hotSearchLoading {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Padding(2, 4).Children(func() {
 				ui.Icon(c, iconFlame).Size(14, 14).TextColor(feedHotColor())
-				ui.Text(c, tl("大家都在搜")).FontSize(12.5).FontWeight(700).TextColor(pal.strong).Grow(1).SingleLine()
+				ui.Text(c, tl("大家都在搜")).FontSize(12.5).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1).SingleLine()
 				rot := ui.Row(c.Key(prefix+":rot")).Padding(2, 6).Gap(4).Radius(5).AlignItems(ui.Center).
 					Cursor(ui.CursorPointer).Label(tl("换一换"))
 				if rot.Hovered() {
@@ -1530,7 +1563,7 @@ func (a *app) pluginFeedHotSearchPopover(c *ui.Context, p *pluginApp, left, widt
 					bBg := onOff(isNew, pal.accent.Alpha(onOff(pal.dark, float32(0.22), 0.12)), feedHotColor().Alpha(onOff(pal.dark, float32(0.22), 0.14)))
 					bFg := onOff(isNew, feedBlueTextColor(), feedHotColor())
 					ui.Box(c).Size(17, 17).Radius(3).Center().Shrink(0).Background(bBg).Children(func() {
-						rawText(c, badge).FontSize(10.5).FontWeight(600).TextColor(bFg).SingleLine()
+						rawText(c, badge).FontSize(10.5).FontWeight(boldWeight(600)).TextColor(bFg).SingleLine()
 					})
 				}
 			})
@@ -1559,9 +1592,9 @@ func (a *app) pluginFeedView(c *ui.Context, p *pluginApp) {
 	if !ok {
 		return
 	}
-	l := p.feedList(ch.ID)
-	if p.feed.scrollOwner != ch.ID {
-		p.feed.scrollOwner = ch.ID
+	l, listID := p.feedList(ch.ID), p.feedListID(ch.ID)
+	if p.feed.scrollOwner != listID {
+		p.feed.scrollOwner = listID
 		p.feed.scroll = ui.ScrollState{}
 	}
 
@@ -1587,15 +1620,46 @@ func (a *app) pluginFeedView(c *ui.Context, p *pluginApp) {
 		return
 	}
 
-	a.pluginFeedSplitWorkspace(c, p, "pl-"+p.id+"-feed:"+ch.ID, feedWorkspaceSource{
-		scope:      "chan:" + ch.ID,
-		title:      pluginFirstNonEmpty(ch.Title, ch.ID),
-		isHot:      ch.ID == "hot",
-		list:       l,
-		items:      l.items,
-		onRefresh:  func() { a.pluginFeedLoad(p, ch.ID, false) },
-		onLoadMore: func() { a.pluginFeedLoad(p, ch.ID, true) },
+	var head func(c *ui.Context)
+	if ch.ID == "me" && p.authInfo.SignedIn {
+		head = func(c *ui.Context) { a.pluginFeedMeHead(c, p, ch) }
+	}
+	a.pluginFeedSplitWorkspace(c, p, "pl-"+p.id+"-feed:"+listID, feedWorkspaceSource{
+		scope:       "chan:" + listID,
+		title:       pluginFirstNonEmpty(ch.Title, ch.ID),
+		isHot:       ch.ID == "hot",
+		headerExtra: head,
+		list:        l,
+		items:       l.items,
+		onRefresh:   func() { a.pluginFeedLoad(p, ch.ID, false) },
+		onLoadMore:  func() { a.pluginFeedLoad(p, ch.ID, true) },
 	}, &p.feed.scroll)
+}
+
+// pluginFeedMeHead tops 主页: who is signed in, over the channel's tabs.
+func (a *app) pluginFeedMeHead(c *ui.Context, p *pluginApp, ch plugin.ChannelSpec) {
+	key := "pl-" + p.id + "-me"
+	a.ensureTimelineSelfProfile(p)
+	a.pluginFeedUserCompactHeader(c, p, key, p.tl.selfProf)
+	_, tabs := waterfallTabs(ch)
+	cur := p.waterfallTab(ch)
+	ui.Row(c.Key(key+"-tabs")).FillWidth().Padding(0, 12, 10, 12).Gap(6).Wrap().Children(func() {
+		for _, tab := range tabs {
+			if !a.pluginPill(c, key+"-tab:"+tab.Value, pluginFirstNonEmpty(tab.Label, tab.Value), tab.Value == cur) {
+				continue
+			}
+			if tab.Value == cur {
+				p.feed.scrollOwner = ""
+				a.pluginFeedLoad(p, ch.ID, false)
+				continue
+			}
+			if p.wf.tab == nil {
+				p.wf.tab = map[string]string{}
+			}
+			p.wf.tab[ch.ID] = tab.Value
+			a.pluginEnsureLoadedFor(p)
+		}
+	})
 }
 
 func (a *app) pluginFeedSearchView(c *ui.Context, p *pluginApp, pg *pluginPage) {
@@ -1833,7 +1897,7 @@ func (a *app) pluginFeedLeftPane(c *ui.Context, p *pluginApp, key string, src fe
 			}
 			back.Children(func() {
 				ui.Icon(c, iconBack).Size(14, 14).TextColor(feedBlueTextColor())
-				rawText(c, fmt.Sprintf(tl("返回%s"), tl(src.drillOrigin))).FontSize(12.5).FontWeight(600).TextColor(feedBlueTextColor()).SingleLine()
+				rawText(c, fmt.Sprintf(tl("返回%s"), tl(src.drillOrigin))).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(feedBlueTextColor()).SingleLine()
 			})
 			if back.Clicked() {
 				src.onExitDrill()
@@ -1843,7 +1907,7 @@ func (a *app) pluginFeedLeftPane(c *ui.Context, p *pluginApp, key string, src fe
 				rawText(c, fmt.Sprintf(tl("%d 条回答"), len(src.items))).FontSize(12).TextColor(pal.faint).SingleLine()
 			}
 		} else {
-			rawText(c, src.title).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
+			rawText(c, src.title).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
 			if len(src.items) > 0 {
 				rawText(c, fmt.Sprintf(tl("%d 条"), len(src.items))).FontSize(12).TextColor(pal.faint).SingleLine()
 			}
@@ -1885,6 +1949,9 @@ func (a *app) pluginFeedLeftPane(c *ui.Context, p *pluginApp, key string, src fe
 			switch {
 			case l == nil || l.loading || (!l.loaded && l.err == ""):
 				ui.Text(c, tl("正在加载内容…")).FontSize(13).TextColor(pal.muted).Padding(16, 4)
+			case l.hasMore:
+				ui.Text(c, tl("最近的记录里还没有，可以继续往前找")).FontSize(13).TextColor(pal.muted).Padding(16, 4, 0, 4)
+				a.pluginLoadMoreBtn(c, key+":more", nil, 0, false, true, "", src.onLoadMore)
 			default:
 				ui.Text(c, tl("这里暂时没有内容")).FontSize(13).TextColor(pal.muted).Padding(16, 4)
 			}
@@ -1931,13 +1998,11 @@ func (a *app) pluginFeedListRow(c *ui.Context, p *pluginApp, key string, src fee
 	votes := max(int64(0), int64(card.HeatValue)+v.delta)
 	excerpt := strings.TrimSpace(card.Description)
 	title := pluginFirstNonEmpty(card.Title, card.ID)
-	if src.isDrill && author != "" {
-		// Inside a question's answer list, lead with author + excerpt so users
-		// scan respondents rapidly instead of repeating the same question title.
+	// Every answer in a question's list has the question's title, so a row
+	// there is who answered and what they say.
+	isAnswer := src.isDrill && author != ""
+	if isAnswer {
 		title = author
-		if hl := feedCardHeadline(card); hl != "" {
-			title = author + " · " + hl
-		}
 	}
 
 	row := ui.ButtonBase(c.Key(key)).FillWidth().Padding(tlPx(10, s), tlPx(12, s)).Radius(14).
@@ -1953,7 +2018,7 @@ func (a *app) pluginFeedListRow(c *ui.Context, p *pluginApp, key string, src fee
 			if src.isHot {
 				rkColor := onOff(rank <= 3, feedRankTopColor(), feedRankRestColor())
 				ui.Box(c).Width(20).Shrink(0).Padding(1, 0, 0, 0).Center().Children(func() {
-					rawText(c, strconv.Itoa(rank)).FontSize(tlFont(14, s)).FontWeight(700).TextColor(rkColor).SingleLine()
+					rawText(c, strconv.Itoa(rank)).FontSize(tlFont(14, s)).FontWeight(boldWeight(700)).TextColor(rkColor).SingleLine()
 				})
 			}
 
@@ -1967,9 +2032,20 @@ func (a *app) pluginFeedListRow(c *ui.Context, p *pluginApp, key string, src fee
 					titleColor = pal.muted
 					titleWeight = 500
 				}
-				rawText(c, title).FontSize(tlFont(13.5, s)).FontWeight(titleWeight).LineHeight(1.38).MaxLines(2).TextColor(titleColor)
+				if isAnswer {
+					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+						a.pluginAvatar(c, p, card.AvatarURL, author, tlPx(20, s))
+						rawText(c, author).FontSize(tlFont(12, s)).FontWeight(500).TextColor(feedMutedColor()).SingleLine().Shrink(1).MinWidth(0)
+					})
+					if excerpt != "" {
+						rawText(c, excerpt).FontSize(tlFont(13, s)).LineHeight(1.5).MaxLines(3).
+							TextColor(onOff(read && !active, pal.muted, pal.strong))
+					}
+				} else {
+					rawText(c, title).FontSize(tlFont(13.5, s)).FontWeight(boldWeight(titleWeight)).LineHeight(1.38).MaxLines(2).TextColor(titleColor)
+				}
 
-				if excerpt != "" {
+				if excerpt != "" && !isAnswer {
 					rawText(c, excerpt).FontSize(tlFont(12, s)).LineHeight(1.42).MaxLines(2).TextColor(feedMutedColor())
 				}
 
@@ -2023,7 +2099,7 @@ func (a *app) pluginFeedCompactGuestBar(c *ui.Context, p *pluginApp, key string)
 		btn := ui.ButtonBase(c.Key(key + ":login")).Height(24).PaddingX(10).Radius(12).Center().FocusRing(false).Label(tl("登录知乎"))
 		btn.Background(onOff(btn.Hovered(), pal.accent.Alpha(0.88), pal.accent))
 		btn.Children(func() {
-			ui.Text(c, tl("登录知乎")).FontSize(11.5).FontWeight(600).TextColor(white).SingleLine()
+			ui.Text(c, tl("登录知乎")).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 		})
 		if btn.Clicked() {
 			a.pluginOpenAuth(p)
@@ -2041,7 +2117,7 @@ func (a *app) pluginFeedUserCompactHeader(c *ui.Context, p *pluginApp, key strin
 	ui.Row(c.Key(key)).FillWidth().Padding(10, 12).Gap(10).AlignItems(ui.Center).Children(func() {
 		a.pluginAvatar(c, p, avatar, name, 40)
 		ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			rawText(c, name).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
+			rawText(c, name).FontSize(14).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 			if prof != nil && prof.Desc != "" {
 				rawText(c, prof.Desc).FontSize(12).TextColor(pal.muted).SingleLine()
 			}
@@ -2054,7 +2130,7 @@ func (a *app) pluginFeedUserCompactHeader(c *ui.Context, p *pluginApp, key strin
 			b := ui.ButtonBase(c.Key(key + ":follow")).Height(26).PaddingX(10).Radius(6).Center().FocusRing(false).Label(tl(lbl))
 			b.Background(onOff(following, pal.well, onOff(b.Hovered(), pal.accent.Alpha(0.88), pal.accent)))
 			b.Children(func() {
-				ui.Text(c, tl(lbl)).FontSize(12).FontWeight(600).TextColor(onOff(following, pal.muted, white)).SingleLine()
+				ui.Text(c, tl(lbl)).FontSize(12).FontWeight(boldWeight(600)).TextColor(onOff(following, pal.muted, white)).SingleLine()
 			})
 			if b.Clicked() {
 				a.pluginInteract(p, st, target, plugin.InteractFollow)
@@ -2071,6 +2147,8 @@ func feedContentKindLabel(card plugin.CatalogCard) string {
 		return "视频"
 	case card.ContentKind == plugin.ContentKindGallery:
 		return "图集"
+	case strings.HasPrefix(card.ID, "favlist:"):
+		return "收藏夹"
 	case card.ContentKind == plugin.ContentKindList || strings.HasPrefix(card.ID, "column:"):
 		return "专栏"
 	case card.ContentKind == "pin" || strings.HasPrefix(card.ID, "pin:"):
@@ -2153,7 +2231,7 @@ func (a *app) pluginFeedReaderPane(
 			}
 			backBtn.Children(func() {
 				ui.Icon(c, iconBack).Size(14, 14).TextColor(feedBlueTextColor())
-				ui.Text(c, tl("返回列表")).FontSize(12.5).FontWeight(600).TextColor(feedBlueTextColor()).SingleLine()
+				ui.Text(c, tl("返回列表")).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(feedBlueTextColor()).SingleLine()
 			})
 			if backBtn.Clicked() {
 				p.feed.narrowReading = false
@@ -2162,10 +2240,10 @@ func (a *app) pluginFeedReaderPane(
 			kindLbl := feedContentKindLabel(readCard)
 			ui.Box(c.Key(key + ":kind-pill")).Height(22).PaddingX(8).Radius(5).Center().Shrink(0).
 				Background(feedTopicBgColor()).Children(func() {
-				ui.Text(c, tl(kindLbl)).FontSize(11.5).FontWeight(600).TextColor(feedBlueTextColor()).SingleLine()
+				ui.Text(c, tl(kindLbl)).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(feedBlueTextColor()).SingleLine()
 			})
 			if p.feed.readerScroll.Y > tlPx(80, s) { // the sheet's own title is out of sight
-				rawText(c, sheetTitle).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
+				rawText(c, sheetTitle).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
 			}
 		}
 
@@ -2199,7 +2277,7 @@ func (a *app) pluginFeedReaderPane(
 			fFg := onOff(p.feed.focusMode, feedBlueTextColor(), onOff(fBtn.Hovered(), pal.strong, feedMutedColor()))
 			fBtn.Children(func() {
 				ui.Icon(c, iconFeedFocus).Size(13, 13).TextColor(fFg)
-				ui.Text(c, tl(focusLbl)).FontSize(12).FontWeight(onOff(p.feed.focusMode, 600, 500)).TextColor(fFg).SingleLine()
+				ui.Text(c, tl(focusLbl)).FontSize(12).FontWeight(boldWeight(onOff(p.feed.focusMode, 600, 500))).TextColor(fFg).SingleLine()
 			})
 			if fBtn.Clicked() {
 				p.feed.focusMode = !p.feed.focusMode
@@ -2260,7 +2338,7 @@ func (a *app) pluginFeedReaderPane(
 						if (canDrill || isList) && titleBtn.Hovered() {
 							color = feedLinkColor()
 						}
-						rawText(c, sheetTitle).FontSize(tlFont(20, s)).FontWeight(700).LineHeight(1.38).TextColor(color)
+						rawText(c, sheetTitle).FontSize(tlFont(20, s)).FontWeight(boldWeight(700)).LineHeight(1.38).TextColor(color)
 					})
 					if titleBtn.Clicked() {
 						if isList {
@@ -2288,7 +2366,7 @@ func (a *app) pluginFeedReaderPane(
 							ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 								a.pluginSquareAvatar(c, p, readCard.AvatarURL, author, tlPx(34, s), 7)
 								ui.Column(c).Gap(2).Shrink(1).MinWidth(0).Children(func() {
-									rawText(c, author).FontSize(tlFont(14.5, s)).FontWeight(600).
+									rawText(c, author).FontSize(tlFont(14.5, s)).FontWeight(boldWeight(600)).
 										TextColor(onOff(hovered, pal.accent, pal.strong)).SingleLine()
 									if headline != "" {
 										rawText(c, headline).FontSize(tlFont(12, s)).TextColor(feedMutedColor()).SingleLine()
@@ -2633,7 +2711,7 @@ func (a *app) pluginFeedGalleryBody(c *ui.Context, p *pluginApp, key string, car
 		Cursor(ui.CursorPointer).FocusRing(false).
 		Background(pal.accent.Alpha(0.11)).Label(tl("查看完整图集"))
 	btn.Children(func() {
-		ui.Text(c, tl("查看完整图集")).FontSize(13).FontWeight(600).TextColor(feedBlueTextColor()).SingleLine()
+		ui.Text(c, tl("查看完整图集")).FontSize(13).FontWeight(boldWeight(600)).TextColor(feedBlueTextColor()).SingleLine()
 	})
 	if btn.Clicked() {
 		a.pluginOpenCardFor(p, card)
@@ -2648,10 +2726,11 @@ func (a *app) pluginFeedListBody(c *ui.Context, p *pluginApp, key string, card p
 	if card.Remarks != "" {
 		rawText(c, card.Remarks).FontSize(12.5).TextColor(feedMutedColor())
 	}
+	open := onOff(strings.HasPrefix(card.ID, "favlist:"), "进入收藏夹 ›", "进入专栏 ›")
 	btn := ui.ButtonBase(c.Key(key + ":open")).Height(36).PaddingX(16).Radius(8).Center().FocusRing(false).
-		Background(pal.accent).Label(tl("进入专栏 ›"))
+		Background(pal.accent).Label(tl(open))
 	btn.Children(func() {
-		ui.Text(c, tl("进入专栏 ›")).FontSize(13.5).FontWeight(600).TextColor(white).SingleLine()
+		ui.Text(c, tl(open)).FontSize(13.5).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 	})
 	if btn.Clicked() {
 		a.pluginOpenListFor(p, card.Title, card.ID)
@@ -2674,7 +2753,7 @@ func (a *app) pluginFeedFollowButton(c *ui.Context, p *pluginApp, key string, ca
 	bg := onOff(following, pal.well, onOff(btn.Hovered(), pal.accent.Alpha(0.16), pal.accent.Alpha(0.10)))
 	fg := onOff(following, feedMutedColor(), feedBlueTextColor())
 	btn.Background(bg).Children(func() {
-		ui.Text(c, tl(lbl)).FontSize(12.5).FontWeight(600).TextColor(fg).SingleLine()
+		ui.Text(c, tl(lbl)).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(fg).SingleLine()
 	})
 	if btn.Clicked() {
 		a.pluginInteract(p, st, target, plugin.InteractFollow)
@@ -2809,7 +2888,7 @@ func (a *app) pluginFeedBottomBar(
 			upFg := onOff(v.voted, white, feedBlueTextColor())
 			upBtn.Background(upBg).Children(func() {
 				ui.Icon(c, iconVoteUp).Size(10.5, 10.5).TextColor(upFg)
-				rawText(c, upLbl).FontSize(13).FontWeight(600).TextColor(upFg).SingleLine()
+				rawText(c, upLbl).FontSize(13).FontWeight(boldWeight(600)).TextColor(upFg).SingleLine()
 			})
 			if upBtn.Clicked() {
 				a.pluginFeedToggleVote(p, readCard.ID, true)
@@ -2840,7 +2919,7 @@ func (a *app) pluginFeedBottomBar(
 		colFg := onOff(v.collected, feedBlueTextColor(), onOff(colBtn.Hovered(), pal.strong, feedMutedColor()))
 		colBtn.Children(func() {
 			ui.Icon(c, iconStar).Size(14, 14).TextColor(colFg)
-			ui.Text(c, tl(colLbl)).FontSize(13).FontWeight(onOff(v.collected, 600, 500)).TextColor(colFg).SingleLine()
+			ui.Text(c, tl(colLbl)).FontSize(13).FontWeight(boldWeight(onOff(v.collected, 600, 500))).TextColor(colFg).SingleLine()
 		})
 		if colBtn.Clicked() {
 			a.pluginFeedToggleCollect(p, readCard.ID)
@@ -2861,7 +2940,7 @@ func (a *app) pluginFeedBottomBar(
 			cmFg := onOff(p.feed.commentsOpen, pal.strong, onOff(cmBtn.Hovered(), pal.strong, feedMutedColor()))
 			cmBtn.Children(func() {
 				ui.Icon(c, iconComment).Size(14, 14).TextColor(cmFg)
-				rawText(c, cmLbl).FontSize(13).FontWeight(onOff(p.feed.commentsOpen, 600, 500)).TextColor(cmFg).SingleLine()
+				rawText(c, cmLbl).FontSize(13).FontWeight(boldWeight(onOff(p.feed.commentsOpen, 600, 500))).TextColor(cmFg).SingleLine()
 			})
 			if cmBtn.Clicked() {
 				p.feed.commentsOpen = !p.feed.commentsOpen
@@ -2936,7 +3015,7 @@ func (a *app) pluginFeedCommentsPane(c *ui.Context, p *pluginApp, key string, ca
 
 	// Header: count + [ 默认 | 最新 ] + close ×
 	feedHeader(c, key+":head", "评论顶栏", &p.feed.cmScroll).Padding(0, 8, 0, 16).Children(func() {
-		rawText(c, headTitle).FontSize(13).FontWeight(600).TextColor(pal.strong).Grow(1).SingleLine()
+		rawText(c, headTitle).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.strong).Grow(1).SingleLine()
 		segBg := pal.hover
 		ui.Row(c.Key(key + ":sort")).Height(28).Padding(3).Gap(2).Radius(14).AlignItems(ui.Center).Background(segBg).Children(func() {
 			sortOpt := func(id, lbl string, latest bool) {
@@ -2946,7 +3025,7 @@ func (a *app) pluginFeedCommentsPane(c *ui.Context, p *pluginApp, key string, ca
 					b.Background(onOff(pal.dark, pal.raised, white))
 				}
 				b.Children(func() {
-					ui.Text(c, tl(lbl)).FontSize(11.5).FontWeight(onOff(active, 600, 400)).
+					ui.Text(c, tl(lbl)).FontSize(11.5).FontWeight(boldWeight(onOff(active, 600, 400))).
 						TextColor(onOff(active, pal.strong, onOff(b.Hovered(), pal.strong, feedMutedColor()))).SingleLine()
 				})
 				if b.Clicked() && box.sortLatest != latest {
@@ -3019,7 +3098,7 @@ func (a *app) pluginFeedCommentsPane(c *ui.Context, p *pluginApp, key string, ca
 				Padding(8, 14).Gap(4).Radius(16).Material(glassLook()).ZIndex(5).Children(func() {
 				if cm.replyTo != "" {
 					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, tl("回复 @"+cm.replyName)).FontSize(11.5).FontWeight(600).TextColor(pal.accent).Grow(1).SingleLine()
+						ui.Text(c, tl("回复 @"+cm.replyName)).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(pal.accent).Grow(1).SingleLine()
 						if iconButton(c.Key(key+":post:cancel"), iconClose, 11, pal.muted, "取消回复").Clicked() {
 							cm.replyTo = ""
 							cm.replyName = ""
@@ -3110,7 +3189,7 @@ func (a *app) pluginFeedReplyItem(c *ui.Context, p *pluginApp, cm *pluginComment
 		ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Wrap().Children(func() {
 				a.pluginPersonButton(c, p, key+":name", who, func(hovered bool) {
-					rawText(c, r.Author).FontSize(tlFont(12.5, s)).FontWeight(600).
+					rawText(c, r.Author).FontSize(tlFont(12.5, s)).FontWeight(boldWeight(600)).
 						TextColor(onOff(hovered, pal.accent, pal.strong)).SingleLine()
 				})
 				if r.IsAuthor {
@@ -3118,7 +3197,7 @@ func (a *app) pluginFeedReplyItem(c *ui.Context, p *pluginApp, cm *pluginComment
 				}
 				if r.ReplyTo != "" {
 					ui.Text(c, tl("回复")).FontSize(12).TextColor(feedMutedColor()).SingleLine()
-					rawText(c, r.ReplyTo).FontSize(tlFont(12.5, s)).FontWeight(600).TextColor(pal.strong).SingleLine()
+					rawText(c, r.ReplyTo).FontSize(tlFont(12.5, s)).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine()
 				}
 			})
 			a.pluginRichText(c, p, key+":txt", r.Text, tlFont(13, s), true).LineHeight(1.58).TextColor(pal.text).Selectable()
@@ -3200,7 +3279,7 @@ func (a *app) pluginFeedCommentItem(c *ui.Context, p *pluginApp, key string, cm 
 			ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 					a.pluginPersonButton(c, p, key+":name", who, func(hovered bool) {
-						rawText(c, it.Author).FontSize(tlFont(13, s)).FontWeight(600).
+						rawText(c, it.Author).FontSize(tlFont(13, s)).FontWeight(boldWeight(600)).
 							TextColor(onOff(hovered, pal.accent, pal.strong)).SingleLine()
 					})
 					if it.IsAuthor {
@@ -3261,7 +3340,7 @@ func (a *app) pluginFeedCommentComposer(c *ui.Context, p *pluginApp, key string,
 			FocusRing(false).Disabled(disabled).Label(tl("发布"))
 		sendBtn.Background(onOff(disabled, pal.press, onOff(sendBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent)))
 		sendBtn.Children(func() {
-			ui.Text(c, tl(onOff(cm.sending, "…", "发布"))).FontSize(12.5).FontWeight(600).TextColor(onOff(disabled, pal.faint, white)).SingleLine()
+			ui.Text(c, tl(onOff(cm.sending, "…", "发布"))).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(onOff(disabled, pal.faint, white)).SingleLine()
 		})
 		if sendBtn.Clicked() {
 			a.pluginPostComment(p, cm)
@@ -3325,13 +3404,13 @@ func (a *app) pluginFeedAuthPromptCard(c *ui.Context, p *pluginApp, key string) 
 	ui.Column(c.Key(key)).FillWidth().Padding(28, 20).Gap(12).Radius(10).AlignItems(ui.Center).
 		Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		ui.Icon(c, iconUser).Size(24, 24).TextColor(pal.accent)
-		ui.Text(c, tl("需要登录知乎账号才能查看该频道内容")).FontSize(14).FontWeight(600).TextColor(pal.strong)
+		ui.Text(c, tl("需要登录知乎账号才能查看该频道内容")).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.strong)
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			loginBtn := ui.ButtonBase(c.Key(key + ":login")).Height(32).PaddingX(16).Radius(7).Center().
 				FocusRing(false).Label(tl("登录知乎"))
 			loginBtn.Background(onOff(loginBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent))
 			loginBtn.Children(func() {
-				ui.Text(c, tl("登录知乎")).FontSize(13).FontWeight(600).TextColor(white).SingleLine()
+				ui.Text(c, tl("登录知乎")).FontSize(13).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 			})
 			if loginBtn.Clicked() {
 				a.pluginOpenAuth(p)

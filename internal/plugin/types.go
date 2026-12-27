@@ -6,6 +6,8 @@ package plugin
 import (
 	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -81,6 +83,25 @@ type NetworkPolicy struct {
 	AllowedHosts           []string `json:"allowedHosts,omitempty"`
 	AllowConfiguredOrigins bool     `json:"allowConfiguredOrigins,omitempty"`
 	ImageReferer           string   `json:"imageReferer,omitempty"`
+	// UserAgent, when set, is the user agent of the plugin's built-in login
+	// pages and of every request its script makes, replacing one the script
+	// sets: Cloudflare ties cf_clearance to the user agent that earned it.
+	// Streams and covers, which the app loads itself, keep their own.
+	UserAgent string `json:"userAgent,omitempty"`
+}
+
+// UnmarshalJSON refuses a userAgent that is not printable ASCII, which could
+// split a header or reach the site differently from a WebView and from fetch.
+func (n *NetworkPolicy) UnmarshalJSON(raw []byte) error {
+	type plain NetworkPolicy
+	if err := json.Unmarshal(raw, (*plain)(n)); err != nil {
+		return err
+	}
+	n.UserAgent = strings.Trim(n.UserAgent, " ")
+	if strings.ContainsFunc(n.UserAgent, func(r rune) bool { return r < ' ' || r > '~' }) {
+		return errors.New("network.userAgent must be printable ASCII")
+	}
+	return nil
 }
 
 type RouteSpec struct {
@@ -113,18 +134,6 @@ type ChannelSpec struct {
 	Filters     []FilterGroup       `json:"filters,omitempty"`
 }
 
-// CatalogTabSpec is one dock entry of a plugin that splits its catalog into
-// named sections (e.g. 视频 / 文章 / 直播 / 剧场). Selecting the tab starts
-// the catalog on Filters, and ShowFilters names the CatalogFilters groups
-// kept in the filter bar (empty hides the bar).
-type CatalogTabSpec struct {
-	ID          string            `json:"id"`
-	Title       string            `json:"title"`
-	Icon        string            `json:"icon,omitempty"`
-	Filters     map[string]string `json:"filters,omitempty"`
-	ShowFilters []string          `json:"showFilters,omitempty"`
-}
-
 type OpenMatcher struct {
 	URLHosts          []string `json:"urlHosts,omitempty"`
 	IDPattern         string   `json:"idPattern,omitempty"`
@@ -133,8 +142,10 @@ type OpenMatcher struct {
 }
 
 type Manifest struct {
-	ID          string   `json:"id"`
-	Version     string   `json:"version,omitempty"`
+	ID      string `json:"id"`
+	Version string `json:"version,omitempty"`
+	// APIVersion is the plugin interface the plugin was written for, 0 for 1.
+	APIVersion  int      `json:"apiVersion,omitempty"`
 	Name        string   `json:"name"`
 	Label       string   `json:"label"`
 	Aliases     []string `json:"aliases,omitempty"`
@@ -146,21 +157,15 @@ type Manifest struct {
 	// channels in its sidebar and their notes as a masonry of covers, as
 	// xiaohongshu.com does. Layout "timeline" (LayoutTimeline): 3-column
 	// microblog stream, as x.com does.
-	Layout       string           `json:"layout,omitempty"`
-	CardAspect   string           `json:"cardAspect,omitempty"`
-	Entry        string           `json:"entry,omitempty"`
-	Icon         string           `json:"icon,omitempty"`
-	IconPNG      string           `json:"iconPng,omitempty"`
-	Network      NetworkPolicy    `json:"network,omitempty"`
-	Capabilities []string         `json:"capabilities,omitempty"`
-	Channels     []ChannelSpec    `json:"channels,omitempty"`
-	CatalogTabs  []CatalogTabSpec `json:"catalogTabs,omitempty"`
-	// VideoColumns gives a single video's player side panel the UP's avatar
-	// and ID over tabs for 往期视频, the comments and 为你推荐, instead of
-	// 选集与季数 over the comments. The plugin serves the first two lists
-	// through BrowseCatalog Filters["list"]: "user:<authorID>:videos" and
-	// "related:<workID>".
-	VideoColumns     bool           `json:"videoColumns,omitempty"`
+	Layout           string         `json:"layout,omitempty"`
+	Player           PlayerSpec     `json:"player,omitzero"`
+	CardAspect       string         `json:"cardAspect,omitempty"`
+	Entry            string         `json:"entry,omitempty"`
+	Icon             string         `json:"icon,omitempty"`
+	IconPNG          string         `json:"iconPng,omitempty"`
+	Network          NetworkPolicy  `json:"network,omitempty"`
+	Capabilities     []string       `json:"capabilities,omitempty"`
+	Channels         []ChannelSpec  `json:"channels,omitempty"`
 	Routes           []RouteSpec    `json:"routes,omitempty"`
 	CatalogFilters   []FilterGroup  `json:"catalogFilters,omitempty"`
 	ShortSortOptions []FilterOption `json:"shortSortOptions,omitempty"`
@@ -611,6 +616,8 @@ type WorkDetail struct {
 	EpisodeProgressText string           `json:"episode_progress_text,omitempty"`
 	Variants            []SeasonVariant  `json:"variants,omitempty"`
 	Tags                []TagLink        `json:"tags,omitempty"`
+	// Related are works to watch next, which the player page lists.
+	Related []CatalogCard `json:"related,omitempty"`
 	// Social is a social note's author, counts and the viewer's own likes,
 	// for a detail laid out as the site's note page (MyXHS).
 	Social *NoteSocial `json:"social,omitempty"`
@@ -635,15 +642,7 @@ type NoteSocial struct {
 	Collected          bool     `json:"collected,omitempty"`
 	Reposted           bool     `json:"reposted,omitempty"`
 	Following          bool     `json:"following,omitempty"`
-	// Bananas is how many bananas a work has been given (AcFun 投蕉) and
-	// Bananaed whether the signed-in viewer gave any.
-	Bananas  int64 `json:"bananas,omitempty"`
-	Bananaed bool  `json:"bananaed,omitempty"`
-	// Reactions marks a work whose Liked/Bananas are real 点赞/投蕉 state
-	// and counts (AcFun), not another app's played flag, so the host offers
-	// the reaction buttons wherever the work has no video-columns rail.
-	Reactions   bool   `json:"reactions,omitempty"`
-	AuthorToken string `json:"author_token,omitempty"`
+	AuthorToken        string   `json:"author_token,omitempty"`
 	// AtUsers are the people the text mentions as "@name".
 	AtUsers []NoteUser `json:"at_users,omitempty"`
 }
@@ -699,11 +698,6 @@ const (
 	InteractFollow  = "follow"
 	InteractRepost  = "repost"
 	InteractWatched = "watched"
-	// InteractBanana throws a banana at a work (AcFun's 投蕉); on is true.
-	InteractBanana = "banana"
-	// InteractEncourage encourages a work's author (AcFun's 鼓励), which
-	// hands the UP a banana; on is true.
-	InteractEncourage = "encourage"
 )
 
 // Emojier is optionally implemented by plugin runtimes whose texts carry
@@ -718,45 +712,6 @@ type Emojier interface {
 // on false undoes it.
 type Interactor interface {
 	Interact(ctx context.Context, workID, action string, on bool) error
-}
-
-// LiveUser is one entry of a live room's audience, contributor or guard list.
-type LiveUser struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Avatar     string `json:"avatar,omitempty"`
-	Note       string `json:"note,omitempty"`
-	MedalClub  string `json:"medal_club,omitempty"`
-	MedalLevel int    `json:"medal_level,omitempty"`
-	Friendship int    `json:"friendship,omitempty"`
-}
-
-// LiveGift is one gift a live room offers.
-type LiveGift struct {
-	ID    int64  `json:"id"`
-	Name  string `json:"name"`
-	Pic   string `json:"pic,omitempty"`
-	Price int    `json:"price,omitempty"`
-}
-
-// LiveSidePage is one list of a live room's side rail: the viewers,
-// contributors or guards (Users), or the gifts on offer (Gifts).
-type LiveSidePage struct {
-	Users []LiveUser `json:"users,omitempty"`
-	Gifts []LiveGift `json:"gifts,omitempty"`
-}
-
-// LiveSideProvider is optionally implemented by plugin runtimes that fill a
-// live room's side rail lists (plugin hook liveSide); tab is "viewers",
-// "contributors", "guards" or "gifts" and workID is the room's work id.
-type LiveSideProvider interface {
-	LiveSide(ctx context.Context, workID, tab string) (LiveSidePage, error)
-}
-
-// LiveGifter is optionally implemented by plugin runtimes that send a live
-// room's gift (plugin hook sendLiveGift).
-type LiveGifter interface {
-	SendLiveGift(ctx context.Context, workID string, giftID int64, count int) error
 }
 
 // CollectionBoard is a user's named collection folder (e.g. a Xiaohongshu
@@ -1104,6 +1059,19 @@ type CommentsPage struct {
 	Replies      []CommentReplyItem `json:"replies,omitempty"`
 	ReplyCursor  string             `json:"reply_cursor,omitempty"`
 	ReplyHasMore bool               `json:"reply_has_more,omitempty"`
+	// AvatarsCursor, given to Comments as its cursor, brings the pictures this
+	// page came without (WithAvatarsLater), in Avatars by CommentItem.AuthorID.
+	AvatarsCursor string            `json:"avatars_cursor,omitempty"`
+	Avatars       map[string]string `json:"avatars,omitempty"`
+}
+
+type avatarsLaterKey struct{}
+
+// WithAvatarsLater lets Comments return before it has the people's pictures,
+// where a site gives them apart (Reddit). The caller then asks for them with
+// CommentsPage.AvatarsCursor.
+func WithAvatarsLater(ctx context.Context) context.Context {
+	return context.WithValue(ctx, avatarsLaterKey{}, true)
 }
 
 // CommentPostInput is one comment or reply submitted to the plugin.

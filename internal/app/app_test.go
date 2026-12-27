@@ -3876,7 +3876,7 @@ func TestDanmakuPlaybackSpeedCompensationAndStyleControls(t *testing.T) {
 	if !a.dmSettingsOpen {
 		t.Fatal("弹幕设置 popover did not open")
 	}
-	for _, label := range []string{"字重：粗体", "描边：45°投影"} {
+	for _, label := range []string{"粗细：中等", "描边：45°投影"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("click %s: %v (texts=%q)", label, err, tt.Texts())
 		}
@@ -3896,7 +3896,7 @@ func TestDanmakuPlaybackSpeedCompensationAndStyleControls(t *testing.T) {
 		tt.Frame()
 	}
 	got := a.danmakuStyle()
-	if got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightNormal || got.Stroke != dmStrokeShadow || got.Opacity != 0.2 || got.Area != 1 {
+	if got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightMedium || got.Stroke != dmStrokeShadow || got.Opacity != 0.2 || got.Area != 1 {
 		t.Fatalf("style after clicks: %+v", got)
 	}
 	if !tt.HasText("0.75x") || !tt.HasText("20%") || !tt.HasText("100%") || !tt.HasText("21") {
@@ -4223,11 +4223,11 @@ func TestVolumeWheelDoesNotStepFeed(t *testing.T) {
 		t.Fatal("missing volume button")
 	}
 	tt.Wheel(b.X+b.W/2, b.Y+b.H/2, 0, 40)
-	if a.feed.idx != 0 || a.volume != 0.4 {
+	if a.feed.idx != 0 || a.volume != 0.45 {
 		t.Fatalf("wheel over volume: index=%d volume=%v", a.feed.idx, a.volume)
 	}
 	tt.Wheel(650, 300, 0, 40)
-	if a.feed.idx != 1 || a.volume != 0.4 {
+	if a.feed.idx != 1 || a.volume != 0.45 {
 		t.Fatalf("wheel over picture: index=%d volume=%v", a.feed.idx, a.volume)
 	}
 }

@@ -296,6 +296,7 @@ type hgApp struct {
 	resRev              uint64
 	trackCache          hgTrackCache
 	updates             hgTrackUpdates
+	releases            hgReleases
 	trackWaterfall      bool            // cached copy of settingsSave.hgTrackWaterfall for showsGrid()
 	trackExpanded       map[string]bool // keyed by "<tab>:<groupKey>", whether multi-season group is expanded
 
@@ -337,6 +338,7 @@ func newHGApp(cfg hg.Config) *hgApp {
 	return &hgApp{
 		cfg:            cfg,
 		updates:        loadHGTrackUpdates(cfg.ProfileDir),
+		releases:       loadHGReleases(cfg.ProfileDir),
 		discChannel:    hgDiscoverChannels[0],
 		discPages:      map[string]*hgSeriesList{},
 		feedSeen:       map[string]bool{},
@@ -499,7 +501,8 @@ func (a *app) hgPop() {
 	a.hg.stack = a.hg.stack[:len(a.hg.stack)-1]
 	if a.hg.root == hgRootFeed && len(a.hg.stack) == 0 {
 		if leftFeed {
-			a.hg.root = a.hg.feedFrom
+			a.hg.root = hgRootKind(a.shownDockRoot(modeHongguo, int(a.hg.feedFrom)))
+			a.hgEnsureRootLoaded()
 		} else { // back from 看完整 (#251): 刷剧 again on the drama it left
 			a.hgFeedEnsure()
 		}
@@ -1458,7 +1461,6 @@ func (a *app) hgOpenDetail(seed hg.Series) {
 	}
 	h := a.ensureHG()
 	a.hgCheckAuth()
-	a.hgSeenRelease(seed.ID)
 	h.seenTrackUpdate(seed.ID)
 	title := seed.Title
 	if title == "" {
@@ -1690,6 +1692,9 @@ func (a *app) hgLoadDetail(p *hgPage) {
 			p.series = mergeHGSeries(p.series, detail)
 			hgSettleRelease(h, &p.series)
 			h.listedEpisodes(id, detail.EpisodeCount)
+			if _, tracked := h.releases.byID[id]; tracked {
+				h.noteReleases(nil, []hg.Series{detail}, time.Now())
+			}
 			if h.top() == p {
 				h.seenTrackUpdate(id)
 			}

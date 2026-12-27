@@ -45,6 +45,7 @@ struct ModeID: RawRepresentable, Hashable, Sendable, Codable, WireDefaultable, E
     var group: ModeGroup { info.group }
     var content: ModeContent { info.content }
     var layout: ModeLayout { info.layout }
+    var player: CorePluginPlayer { info.player }
     var capabilities: Set<PluginCapability> { info.capabilities }
     var isPlugin: Bool { info.isPlugin }
     var needsProxy: Bool { info.needsProxy }
@@ -73,6 +74,8 @@ struct ModeID: RawRepresentable, Hashable, Sendable, Codable, WireDefaultable, E
     var supportsAccount: Bool { info.supportsAccount }
     /// Whether the mode's search answers (built-ins always; a plugin when it declares `search`).
     var supportsSearch: Bool { !isPlugin || capabilities.contains(.search) }
+    /// Whether the site has a collect of its own; a plugin without one (懂片帝) has only 本地收藏 (#1586).
+    var siteCollects: Bool { !isPlugin || capabilities.contains(.interact) }
 }
 
 /// What a mode's works are, which decides the page a card of it opens.
@@ -148,6 +151,7 @@ struct ModeDescriptor: Hashable, Sendable {
     var group: ModeGroup
     var content: ModeContent
     var layout: ModeLayout = .standard
+    var player = CorePluginPlayer()
     var capabilities: Set<PluginCapability> = []
     var isPlugin: Bool = false
     var needsProxy: Bool = false
@@ -184,6 +188,7 @@ struct ModeDescriptor: Hashable, Sendable {
         self.group = ModeGroup(rawValue: info.group) ?? Self.fallbackGroup(content: content, layout: layout)
         self.content = content
         self.layout = layout
+        self.player = info.player
         self.capabilities = caps
         self.isPlugin = true
         self.needsProxy = info.needsProxy
@@ -230,7 +235,7 @@ struct ModeDescriptor: Hashable, Sendable {
         ModeDescriptor(id: .youtube, brandName: "MyYouTube", label: "YouTube", tagline: "纯原生硬解 · 双语字幕与章节", group: .videoCommunity, needsProxy: true),
         ModeDescriptor(id: .renren, brandName: "MyRenren", label: "人人视频", tagline: "美剧、韩剧、日剧、电影与动漫", group: .vodDrama),
         ModeDescriptor(id: .tvbox, brandName: "MyTV", label: "TVBox 影视", shortLabel: "影视", tagline: "订阅源、网盘与 M3U 直播", group: .vodDrama, supportsAccount: false),
-        ModeDescriptor(id: .live, brandName: "MyLive", label: "聚合直播", tagline: "虎牙、斗鱼、B 站、抖音、Twitch 直播", group: .liveHub),
+        ModeDescriptor(id: .live, brandName: "MyLive", label: "聚合直播", tagline: "虎牙、斗鱼、B 站、抖音、Twitch、Kick、SOOP 直播", group: .liveHub),
         ModeDescriptor(id: .fanqie, brandName: "MyFanqie", label: "番茄小说", shortLabel: "番茄", tagline: "免登录直读免费章节与听书", group: .readListen, content: .reader),
         ModeDescriptor(id: .ximalaya, brandName: "MyXimalaya", label: "喜马拉雅", tagline: "有声书与播客 · 后台常驻续播", group: .readListen, content: .audio),
     ].map { ($0.id, $0) })

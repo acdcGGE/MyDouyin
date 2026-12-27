@@ -299,7 +299,7 @@ private sealed interface LongSheet {
     data object Comments : LongSheet
 }
 
-private enum class SettingsSection { SPEED, SUBTITLES, DANMAKU }
+private enum class SettingsSection { SPEED, SUBTITLES, DANMAKU, SKIP }
 
 private data class ScrubState(val startMs: Long, val targetMs: Long, val durationMs: Long, val chapter: String?)
 
@@ -460,6 +460,7 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
         share = share,
         openPicker = { sheet = LongSheet.Picker(it) },
         openSubtitles = { sheet = LongSheet.Settings(SettingsSection.SUBTITLES) },
+        openSkip = { sheet = LongSheet.Settings(SettingsSection.SKIP) },
         openChannels = if (vm.liveList != null) ({ sheet = LongSheet.Channels(addToGrid = false) }) else null,
         gridMode = pool.mode,
         setGridMode = if (gridSupported) ::setGrid else null,
@@ -811,7 +812,7 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                 LongSheet.More -> session?.let { MoreSheet(vm, it, card, grid, onOpen = { next -> sheet = next }) { sheet = null } }
                 is LongSheet.Picker -> session?.let { PhoneLongPickerSheet(vm, it, open.tab) { sheet = null } }
                 is LongSheet.Settings -> session?.let { SettingsSheet(vm, it, open.section) { sheet = null } }
-                is LongSheet.Channels -> ChannelsSheet(vm, open.addToGrid, onAddRoom = { pool.addRoom(it) }) { sheet = null }
+                is LongSheet.Channels -> ChannelsSheet(vm, pool, open.addToGrid) { sheet = null }
                 LongSheet.Comments -> comments?.let { PhoneCommentsSheet(it, core, vm::startVerification) { sheet = null } }
             }
         }
@@ -1134,7 +1135,8 @@ private fun StageTopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StageIconButton(PhoneIcons.ArrowLeft, if (fullscreen) "退出全屏" else "返回", onBack)
-        val title = vm.playback.switchingTo?.title ?: session?.title ?: card?.title.orEmpty()
+        val hidden = (session?.source ?: card?.source)?.let { vm.modeInfo(it).player.hidesTitle } == true
+        val title = if (hidden) "" else vm.playback.switchingTo?.title ?: session?.title ?: card?.title.orEmpty()
         PhoneText(
             title, Modifier.weight(1f).padding(horizontal = 4.dp),
             style = PhoneTypography.label.copy(fontWeight = FontWeight.SemiBold, fontSize = if (fullscreen) 15.sp else 13.sp),
@@ -1177,6 +1179,7 @@ private fun StageTopBar(
             }
         }
         if (showGridToggle) StageIconButton(PhoneIcons.Grid, "多屏直播：${grid.label}", onGrid)
+        if (session != null && grid == LiveGridMode.SINGLE) StageIconButton(PhoneIcons.Tv, "投屏", vm::openCastModal)
         if (showPip) PipButton(onPip)
         StageIconButton(PhoneIcons.More, "更多", onMore)
     }
@@ -1660,9 +1663,7 @@ private fun MoreSheet(vm: AppViewModel, s: PlaySession, card: MediaCard?, grid: 
             if (s.subtitles.isNotEmpty()) SubtitleSection(vm, s)
             if (s.danmaku.supported) DanmakuSection(vm)
             if (!s.isLive) SwitchRow("自动连播", "播完自动播放下一集", vm.settings.autoplayNext) { on -> vm.updateSettings { it.copy(autoplayNext = on) } }
-            if (s.skipIntroSec > 0 || s.skipOutroSec > 0) SwitchRow("跳过片头片尾", "片头 ${s.skipIntroSec}s · 片尾 ${s.skipOutroSec}s", vm.settings.skipIntroOutro) { on ->
-                vm.updateSettings { it.copy(skipIntroOutro = on) }
-            }
+            if (s.hasSkip || s.setsSkip) SkipSection(vm, s)
             SwitchRow("后台听视频", "锁屏或切到后台时继续播放声音", vm.playback.backgroundVideoAudio) { on ->
                 vm.playback.backgroundVideoAudio = on
                 vm.showToast(if (on) "已开启后台听视频（锁屏/切后台继续播放声音）" else "已关闭后台听视频")
@@ -1686,13 +1687,14 @@ private fun MoreSheet(vm: AppViewModel, s: PlaySession, card: MediaCard?, grid: 
 @Composable
 private fun SettingsSheet(vm: AppViewModel, s: PlaySession, section: SettingsSection, onDismiss: () -> Unit) {
     PhoneBottomSheet(onDismiss = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             when (section) {
                 SettingsSection.SPEED -> SpeedSection(vm)
                 SettingsSection.SUBTITLES -> if (s.subtitles.isEmpty()) {
                     PhoneText("这个视频没有字幕", style = PhoneTypography.caption, color = MyDouyinColors.current.textSecondary)
                 } else SubtitleSection(vm, s)
                 SettingsSection.DANMAKU -> DanmakuSection(vm)
+                SettingsSection.SKIP -> SkipSection(vm, s)
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -1712,6 +1714,31 @@ private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChang
             PhoneText(subtitle, style = PhoneTypography.meta, color = MyDouyinColors.current.textTertiary)
         }
         PhoneSwitch(checked, onChange)
+    }
+}
+
+/** 跳过片头片尾 and, for a MyTV title, how long they are: set by hand, kept for the whole title (#1542). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SkipSection(vm: AppViewModel, s: PlaySession) {
+    val pb = vm.playback
+    SwitchRow("跳过片头片尾", skipSummary(s.skipIntroSec, s.skipOutroSec), vm.settings.skipIntroOutro) { on ->
+        vm.updateSettings { it.copy(skipIntroOutro = on) }
+    }
+    if (!s.setsSkip) return
+    for ((name, now, set) in listOf(
+        Triple("片头", s.skipIntroSec) { sec: Int -> vm.setSkip(sec, s.skipOutroSec) },
+        Triple("片尾", s.skipOutroSec) { sec: Int -> vm.setSkip(s.skipIntroSec, sec) },
+    )) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PhoneChip("${name}不跳", now == 0, { set(0) })
+        listOf(30, 60, 90, 120).forEach { sec -> PhoneChip("$name ${sec}s", now == sec, { set(sec) }) }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PhoneSecondaryButton("当前进度设为片头", { vm.setSkip((pb.positionMs() / 1000).toInt(), s.skipOutroSec) })
+        PhoneSecondaryButton("剩余时间设为片尾", {
+            val left = ((pb.durationMs() - pb.positionMs()) / 1000).toInt()
+            if (left > 0) vm.setSkip(s.skipIntroSec, left)
+        })
     }
 }
 
@@ -1762,9 +1789,9 @@ internal fun DanmakuSection(vm: AppViewModel) {
     row("不透明度", listOf(0.5f to "50%", 0.85f to "85%", 1f to "100%"), settings.danmakuOpacity) { o -> vm.updateSettings { it.copy(danmakuOpacity = o) } }
 }
 
-/** Live channels: switches the main room, or with [addToGrid] adds one beside it. */
+/** Live channels: switches the room that is heard (#1508), or with [addToGrid] adds one beside the rest. */
 @Composable
-private fun ChannelsSheet(vm: AppViewModel, addToGrid: Boolean, onAddRoom: (MediaCard) -> Boolean, onDismiss: () -> Unit) {
+private fun ChannelsSheet(vm: AppViewModel, pool: MultiLivePlayerPool, addToGrid: Boolean, onDismiss: () -> Unit) {
     val tokens = MyDouyinColors.current
     val live = vm.liveList
     PhoneBottomSheet(onDismiss = onDismiss, detent = 0.65f) {
@@ -1774,7 +1801,12 @@ private fun ChannelsSheet(vm: AppViewModel, addToGrid: Boolean, onAddRoom: (Medi
             PhoneText("没有可切换的直播间", Modifier.padding(16.dp), style = PhoneTypography.caption, color = tokens.textSecondary)
             return@PhoneBottomSheet
         }
-        val currentId = vm.playback.session?.id
+        val main = vm.currentPlayerCard()
+        val grid = pool.mode != LiveGridMode.SINGLE
+        if (grid && !addToGrid) PhoneText(
+            "选中的频道会放进红框窗格（第 ${pool.activeIndex + 1} 格）", Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+            style = PhoneTypography.meta, color = tokens.textTertiary,
+        )
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
             var flat = 0
             live.groups.forEach { (group, cards) ->
@@ -1785,13 +1817,14 @@ private fun ChannelsSheet(vm: AppViewModel, addToGrid: Boolean, onAddRoom: (Medi
                 }
                 itemsIndexed(cards, key = { i, c -> "c:${offset + i}:${c.id}" }) { i, ch ->
                     val index = offset + i
-                    val current = ch.id == currentId
+                    val inMain = main != null && ch.source == main.source && ch.id == main.id
+                    val current = inMain || pool.shows(ch)
                     Row(
                         Modifier.fillMaxWidth().clickable(enabled = !(addToGrid && current)) {
                             if (addToGrid) {
-                                if (!onAddRoom(ch)) vm.showToast("这个直播间已在屏上或没有空位")
-                            } else if (!current) {
-                                vm.playLiveChannel(index)
+                                if (!pool.addRoom(ch)) vm.showToast("这个直播间已在屏上或没有空位")
+                            } else pool.pick(ch, main)?.let { next ->
+                                vm.playLiveChannel(live.flat.indexOfFirst { it.source == next.source && it.id == next.id }, keepLive = grid)
                             }
                             close()
                         }.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1829,16 +1862,20 @@ private fun shareSession(context: Context, s: PlaySession?, card: MediaCard?) {
 private fun enqueueLongDownload(vm: AppViewModel, s: PlaySession, card: MediaCard?) {
     val core = vm.client ?: return vm.showToast("离线下载暂不可用")
     val r = vm.playback.request
+    val episode = s.episodes.firstOrNull { it.index == s.currentEpisodeIndex }
     val request = DownloadRequest(
         source = s.source,
-        id = r?.id ?: s.id,
-        title = s.title.ifBlank { card?.title.orEmpty() },
+        // MyTV may have been asked for a title and opened a site's film: its record and its other downloads go by that.
+        id = if (s.source == Mode.TVBOX) s.id else r?.id ?: s.id,
+        // Some MyTV sites leave the name out of a film's detail (#1542).
+        title = s.title.ifBlank { card?.title.orEmpty() }.ifBlank { vm.playOrigin?.title.orEmpty() },
+        subtitle = if (s.source == Mode.TVBOX) episode?.title.orEmpty() else "",
         author = s.author.ifBlank { card?.author.orEmpty() },
         cover = s.cover.ifBlank { card?.cover.orEmpty() },
         aspect = if (s.isVertical) "9:16" else "16:9",
         routeId = r?.routeId.orEmpty(),
         episodeIndex = s.currentEpisodeIndex,
-        episodeId = s.episodes.firstOrNull { it.index == s.currentEpisodeIndex }?.id.orEmpty(),
+        episodeId = episode?.id.orEmpty(),
         quality = s.qualities.firstOrNull { it.active }?.id.orEmpty(),
     )
     vm.viewModelScope.launch {

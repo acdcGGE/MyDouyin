@@ -58,6 +58,7 @@ func pluginGalleryAllowsTextOnly(waterfall bool, detail plugin.WorkDetail) bool 
 func (g *pluginGallery) applyDetail(waterfall bool, detail plugin.WorkDetail) {
 	hasText := pluginGalleryAllowsTextOnly(waterfall, detail)
 	g.card.Title = pluginFirstNonEmpty(detail.Card.Title, g.card.Title)
+	g.card.Area = pluginFirstNonEmpty(detail.Card.Area, g.card.Area)
 	g.card.Remarks = pluginFirstNonEmpty(detail.Card.Remarks, g.card.Remarks)
 	g.card.Description = pluginFirstNonEmpty(detail.Description, detail.Card.Description, g.card.Description)
 	if len(g.card.Actors) == 0 && len(detail.Card.Actors) > 0 {
@@ -68,6 +69,12 @@ func (g *pluginGallery) applyDetail(waterfall bool, detail plugin.WorkDetail) {
 	g.card.AuthorToken = pluginFirstNonEmpty(detail.Card.AuthorToken, g.card.AuthorToken)
 	g.card.AuthorHandle = pluginFirstNonEmpty(detail.Card.AuthorHandle, g.card.AuthorHandle)
 	g.card.TimeText = pluginFirstNonEmpty(detail.Card.TimeText, g.card.TimeText)
+	if len(detail.Card.Badges) > 0 {
+		g.card.Badges = detail.Card.Badges
+	}
+	if detail.Card.LinkCard != nil {
+		g.card.LinkCard = detail.Card.LinkCard
+	}
 	if len(g.card.Media) == 0 && len(detail.Card.Media) > 0 {
 		g.card.Media = detail.Card.Media
 	}
@@ -163,8 +170,7 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 			info.Width(min(380, width*0.34))
 		}
 		info.Children(func() {
-			a.pluginGallerySocial(c, p, prefix, g)
-			rawText(c, g.card.Title).FontSize(19).FontWeight(700).TextColor(pal.strong)
+			rawText(c, g.card.Title).FontSize(19).FontWeight(boldWeight(700)).TextColor(pal.strong)
 			if g.card.Remarks != "" {
 				rawText(c, g.card.Remarks).FontSize(13).TextColor(pal.muted)
 			}
@@ -179,73 +185,6 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 				a.pluginCommentsSection(c, p, g.comments, "评论")
 			}
 		})
-	})
-}
-
-// pluginGallerySocial heads a gallery page whose plugin reports who wrote it
-// and how it is doing (AcFun's articles): the UP's avatar, name and UID, then
-// 点赞 / 投蕉 / 收藏 with their counts, which change the work on the account.
-func (a *app) pluginGallerySocial(c *ui.Context, p *pluginApp, prefix string, g *pluginGallery) {
-	if g.detail == nil || g.detail.Social == nil {
-		return
-	}
-	social := g.detail.Social
-	name := strings.TrimSpace(social.AuthorName)
-	if len(g.card.Actors) > 0 {
-		name = pluginFirstNonEmpty(name, strings.TrimSpace(g.card.Actors[0]))
-	}
-	avatar := pluginFirstNonEmpty(strings.TrimSpace(social.AuthorAvatar), g.card.AvatarURL)
-	authorID := pluginFirstNonEmpty(strings.TrimSpace(social.AuthorID), g.card.AuthorID)
-	if name == "" {
-		name = authorID
-	}
-	if name != "" || authorID != "" {
-		who := plugin.NoteUser{ID: authorID, Name: name, Token: g.card.AuthorToken}
-		a.pluginPersonButton(c, p, prefix+"-gallery-who", who, func(hovered bool) {
-			a.pluginAvatar(c, p, avatar, name, 38)
-			ui.Column(c).Gap(2).Shrink(1).MinWidth(0).Children(func() {
-				rawText(c, name).FontSize(14.5).FontWeight(600).TextColor(onOff(hovered, pal.accent, pal.strong)).SingleLine()
-				if authorID != "" {
-					ui.Text(c, fmt.Sprintf("UID %s", authorID)).FontSize(11).TextColor(pal.faint).SingleLine()
-				} else {
-					ui.Text(c, tl("载入中…")).FontSize(11).TextColor(pal.faint).SingleLine()
-				}
-			})
-		})
-	}
-	if !p.hasCap(plugin.CapInteract) {
-		return
-	}
-	st := p.noteState(g.card.ID, social)
-	s := &st.social
-	act := func(key string, icon *ui.SVG, label string, count int64, on, busy bool, click func()) {
-		b := ui.ButtonBase(c.Key(prefix + "-gallery-" + key)).Grow(1).Basis(0).Height(32).PaddingX(6).Gap(4).Radius(8).
-			AlignItems(ui.Center).FocusRing(false).Disabled(busy).Label(tl(label))
-		if on {
-			b.Background(pal.accent.Alpha(0.12)).Border(1, pal.accent.Alpha(0.45))
-		} else {
-			b.Background(onOff(b.Hovered(), pal.pillHoverBg, pal.well)).Border(1, pal.pillBorder)
-		}
-		tc := onOff(on, pal.accent, pal.text)
-		b.Children(func() {
-			ui.Icon(c, icon).Size(14, 14).TextColor(tc)
-			ui.Text(c, tl(label)).FontSize(11.5).FontWeight(600).TextColor(tc).SingleLine()
-			if count > 0 {
-				ui.Text(c, tl(biliCount(count))).FontSize(10.5).FontWeight(600).
-					TextColor(onOff(on, pal.accent, pal.muted)).SingleLine()
-			}
-		})
-		if b.Clicked() {
-			click()
-		}
-	}
-	ui.Row(c.Key(prefix + "-gallery-actions")).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-		act("like", onOff(s.Liked, iconHeartFill, iconHeart), "点赞", s.Likes, s.Liked,
-			st.busy[plugin.InteractLike], func() { a.pluginInteract(p, st, g.card.ID, plugin.InteractLike) })
-		act("banana", iconBanana, "投蕉", s.Bananas, s.Bananaed,
-			st.busy[plugin.InteractBanana], func() { a.pluginInteract(p, st, g.card.ID, plugin.InteractBanana) })
-		act("collect", onOff(s.Collected, iconStar, iconStarLine), "收藏", s.Collects, s.Collected,
-			st.busy[plugin.InteractCollect], func() { a.pluginInteract(p, st, g.card.ID, plugin.InteractCollect) })
 	})
 }
 
@@ -348,7 +287,7 @@ func (a *app) pluginGalleryPicture(c *ui.Context, p *pluginApp, g *pluginGallery
 		return
 	}
 	ui.Box(c).Absolute().Bottom(12).Right(12).Radius(14).Padding(5, 11).Background(ui.RGBA(0, 0, 0, 0.58)).PassThrough().Children(func() {
-		rawText(c, fmt.Sprintf("%d / %d", g.index+1, n)).FontSize(12).FontWeight(600).TextColor(white)
+		rawText(c, fmt.Sprintf("%d / %d", g.index+1, n)).FontSize(12).FontWeight(boldWeight(600)).TextColor(white)
 	})
 	if isInsPlugin(p) {
 		dots := min(n, 10)
@@ -412,7 +351,7 @@ func (a *app) pluginGalleryTextStage(c *ui.Context, p *pluginApp, prefix string,
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					a.pluginAvatar(c, p, avatar, author, 34)
 					ui.Column(c).Gap(2).Shrink(1).MinWidth(0).Children(func() {
-						rawText(c, author).FontSize(14.5).FontWeight(600).TextColor(pal.strong).SingleLine()
+						rawText(c, author).FontSize(14.5).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine()
 						if meta != "" {
 							rawText(c, meta).FontSize(12).TextColor(pal.faint).SingleLine()
 						}
@@ -428,7 +367,7 @@ func (a *app) pluginGalleryTextStage(c *ui.Context, p *pluginApp, prefix string,
 					rawText(c, desc).FontSize(18).LineHeight(1.65).TextColor(pal.strong).Selectable()
 				} else {
 					if title != "" {
-						rawText(c, title).FontSize(19).FontWeight(700).LineHeight(1.45).TextColor(pal.strong).Selectable()
+						rawText(c, title).FontSize(19).FontWeight(boldWeight(700)).LineHeight(1.45).TextColor(pal.strong).Selectable()
 					}
 					if desc != "" {
 						rawText(c, desc).FontSize(16).LineHeight(1.65).TextColor(pal.text).Selectable()

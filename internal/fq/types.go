@@ -117,9 +117,10 @@ type Config struct {
 	// in-memory store when nil.
 	Secrets SecretStore
 
-	// Paused reports 无痕模式 (#1151). While it is on, reading keeps its place
-	// in memory only: the shelf file and the cloud hear nothing of it.
-	Paused func() bool
+	// Paused reports 无痕模式 (#1151) for a source's books. While it is on,
+	// reading keeps its place in memory only: the shelf file and the cloud
+	// hear nothing of it.
+	Paused func(sourceID string) bool
 
 	// Sidecar configures an optional external HTTP chapter resolver.
 	Sidecar SidecarConfig
@@ -276,6 +277,7 @@ type Directory struct {
 	FetchedAt      time.Time     `json:"fetched_at,omitempty"`
 	Cached         bool          `json:"cached,omitempty"`
 	SourceName     string        `json:"source_name,omitempty"`
+	Format         int           `json:"format,omitempty"` // sourcePagesFormat from a custom source
 }
 
 // ChapterContent holds sanitized plain-text paragraphs for a single chapter.

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -36,29 +35,15 @@ type pluginComments struct {
 	auto      autoPager // a note's next page of comments loads as its end shows
 	sending   bool
 	postErr   string
-	// live marks a live room's chat: the list and composer speak of 弹幕
-	// instead of 评论.
-	live bool
-	// liveSeq numbers a live room's chat lines, local and streamed, for stable
-	// keys; livePending holds lines just sent that the live feed will echo back.
-	liveSeq     int
-	livePending []pluginLivePending
-}
-
-// pluginLivePending is a chat line posted from the composer and still waiting
-// for its echo on the live feed, which is then folded instead of shown twice.
-type pluginLivePending struct {
-	text   string
-	author string
-	at     time.Time
+	trans     pluginCommentTrans // 一键翻译 and 自动双语 (comment_bilingual_1510.go)
 }
 
 type pluginReplyState struct {
-	items   []plugin.CommentReplyItem
-	cursor  string
-	hasMore bool
-	loading bool
-	err     string
+	items     []plugin.CommentReplyItem
+	cursor    string
+	hasMore   bool
+	loading   bool
+	err       string
 }
 
 // openReplies returns root's replies unfolded, starting from those the
@@ -107,62 +92,9 @@ func newPluginComments(workID string) *pluginComments {
 	return &pluginComments{workID: workID, expanded: map[string]*pluginReplyState{}}
 }
 
-// addLiveItem appends one live chat line at the bottom, numbering it when it
-// has no id, and keeps only the newest pluginLiveChatMax lines.
-func (cm *pluginComments) addLiveItem(item plugin.CommentItem) {
-	cm.live = true
-	cm.loaded = true
-	cm.loading = false
-	cm.err = ""
-	cm.liveSeq++
-	if item.ID == "" {
-		item.ID = fmt.Sprintf("live:%d", cm.liveSeq)
-	}
-	cm.items = append(cm.items, item)
-	if n := len(cm.items); n > pluginLiveChatMax {
-		cm.items = cm.items[n-pluginLiveChatMax:]
-	}
-}
-
-// rememberLivePending records a sent line until its feed echo arrives.
-func (cm *pluginComments) rememberLivePending(author, text string) {
-	cm.livePending = append(cm.livePending, pluginLivePending{text: text, author: author, at: time.Now()})
-	if n := len(cm.livePending); n > 16 {
-		cm.livePending = cm.livePending[n-16:]
-	}
-}
-
-// consumeLivePending reports whether (author, text) is the echo of a line
-// just sent from the composer, dropping that pending entry.
-func (cm *pluginComments) consumeLivePending(author, text string) bool {
-	if len(cm.livePending) == 0 {
-		return false
-	}
-	now := time.Now()
-	kept := cm.livePending[:0]
-	matched := false
-	for _, p := range cm.livePending {
-		if now.Sub(p.at) > 20*time.Second {
-			continue
-		}
-		if !matched && p.text == text && (p.author == "" || p.author == "我" || author == "" || p.author == author) {
-			matched = true
-			continue
-		}
-		kept = append(kept, p)
-	}
-	cm.livePending = kept
-	return matched
-}
-
 func (a *app) pluginLoadComments(p *pluginApp, cm *pluginComments, reset bool) {
 	cmer, ok := p.commentsCapable()
 	if !ok || cm.loading {
-		return
-	}
-	if cm.live { // live chat is streamed by pluginEnsureLiveChat, not paged here
-		cm.loading = false
-		cm.loaded = true
 		return
 	}
 	if cm.cancel != nil {
@@ -180,7 +112,7 @@ func (a *app) pluginLoadComments(p *pluginApp, cm *pluginComments, reset bool) {
 	cm.err = ""
 	go func() {
 		defer cancel()
-		page, err := cmer.Comments(ctx, cm.workID, cursor, "", "")
+		page, err := cmer.Comments(plugin.WithAvatarsLater(ctx), cm.workID, cursor, "", "")
 		a.post(func() {
 			if cm.gen != gen {
 				return
@@ -198,6 +130,7 @@ func (a *app) pluginLoadComments(p *pluginApp, cm *pluginComments, reset bool) {
 			cm.cursor = page.Cursor
 			cm.hasMore = page.HasMore
 			cm.loaded = true
+			a.pluginLoadCommentAvatars(cmer, cm, page.AvatarsCursor)
 		})
 	}()
 }
@@ -215,7 +148,7 @@ func (a *app) pluginLoadReplies(p *pluginApp, cm *pluginComments, root plugin.Co
 	rs.err = ""
 	cursor := rs.cursor
 	go func() {
-		page, err := cmer.Comments(context.Background(), cm.workID, "", root.ID, cursor)
+		page, err := cmer.Comments(plugin.WithAvatarsLater(context.Background()), cm.workID, "", root.ID, cursor)
 		a.post(func() {
 			rs.loading = false
 			if err != nil {
@@ -225,8 +158,45 @@ func (a *app) pluginLoadReplies(p *pluginApp, cm *pluginComments, root plugin.Co
 			rs.add(page.Replies)
 			rs.cursor = page.ReplyCursor
 			rs.hasMore = page.ReplyHasMore
+			a.pluginLoadCommentAvatars(cmer, cm, page.AvatarsCursor)
 		})
 	}()
+}
+
+// pluginLoadCommentAvatars brings the pictures that comments already shown
+// came without.
+func (a *app) pluginLoadCommentAvatars(cmer plugin.Commenter, cm *pluginComments, cursor string) {
+	if cursor == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
+		defer cancel()
+		page, err := cmer.Comments(ctx, cm.workID, cursor, "", "")
+		if err != nil || len(page.Avatars) == 0 {
+			return
+		}
+		a.post(func() { cm.setAvatars(page.Avatars) })
+	}()
+}
+
+func (cm *pluginComments) setAvatars(byAuthor map[string]string) {
+	set := func(it *plugin.CommentItem) {
+		if it.Avatar == "" {
+			it.Avatar = byAuthor[it.AuthorID]
+		}
+	}
+	for i := range cm.items {
+		set(&cm.items[i])
+		for j := range cm.items[i].Replies {
+			set(&cm.items[i].Replies[j].CommentItem)
+		}
+	}
+	for _, rs := range cm.expanded {
+		for i := range rs.items {
+			set(&rs.items[i].CommentItem)
+		}
+	}
 }
 
 func (a *app) pluginPostComment(p *pluginApp, cm *pluginComments) {
@@ -264,17 +234,23 @@ func (a *app) pluginPostComment(p *pluginApp, cm *pluginComments) {
 				}
 			}
 			if target == "" {
-				if cm.live {
-					cm.rememberLivePending(item.Author, item.Text)
-					cm.addLiveItem(item)
-				} else {
-					cm.items = append([]plugin.CommentItem{item}, cm.items...)
-				}
+				cm.items = append([]plugin.CommentItem{item}, cm.items...)
 			} else {
 				rep := plugin.CommentReplyItem{CommentItem: item, ReplyTo: replyName}
 				rs := cm.expanded[target]
 				for i := range cm.items {
 					if cm.items[i].ID == target {
+						rs = cm.openReplies(cm.items[i])
+						cm.items[i].ReplyCount++
+						break
+					}
+					if rootRS := cm.expanded[cm.items[i].ID]; rootRS != nil &&
+						slices.ContainsFunc(rootRS.items, func(r plugin.CommentReplyItem) bool { return r.ID == target }) {
+						rs = rootRS
+						cm.items[i].ReplyCount++
+						break
+					}
+					if slices.ContainsFunc(cm.items[i].Replies, func(r plugin.CommentReplyItem) bool { return r.ID == target }) {
 						rs = cm.openReplies(cm.items[i])
 						cm.items[i].ReplyCount++
 						break
@@ -312,14 +288,10 @@ func (a *app) pluginCommentsSection(c *ui.Context, p *pluginApp, cm *pluginComme
 	ui.Column(c.Key(prefix)).Gap(10).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			if title != "" {
-				ui.Text(c, tl(title)).FontSize(13).FontWeight(700).TextColor(pal.strong)
+				ui.Text(c, tl(title)).FontSize(13).FontWeight(boldWeight(700)).TextColor(pal.strong)
 			}
 			if cm.loading && len(cm.items) == 0 {
-				loadLbl := "载入中…"
-				if cm.live {
-					loadLbl = "正在连接弹幕…"
-				}
-				ui.Text(c, tl(loadLbl)).FontSize(12).TextColor(pal.muted)
+				ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.muted)
 			}
 		})
 
@@ -327,12 +299,8 @@ func (a *app) pluginCommentsSection(c *ui.Context, p *pluginApp, cm *pluginComme
 			a.pluginErrorBanner(c, prefix, cm.err, func() { a.pluginLoadComments(p, cm, true) })
 			return
 		}
-		if cm.loaded && len(cm.items) == 0 && cm.err == "" && !cm.loading {
-			empty := "还没有评论，来抢沙发"
-			if cm.live {
-				empty = "等待弹幕…"
-			}
-			ui.Text(c, tl(empty)).FontSize(12.5).TextColor(pal.muted)
+		if cm.loaded && len(cm.items) == 0 && cm.err == "" {
+			ui.Text(c, tl("还没有评论，来抢沙发")).FontSize(12.5).TextColor(pal.muted)
 		}
 
 		for _, it := range cm.items {
@@ -347,7 +315,7 @@ func (a *app) pluginCommentsSection(c *ui.Context, p *pluginApp, cm *pluginComme
 			if ui.Button(c.Key(prefix+"-more"), tl(btnLbl)).Disabled(cm.loading).Clicked() {
 				a.pluginLoadComments(p, cm, false)
 			}
-		} else if len(cm.items) > 0 && !cm.live {
+		} else if len(cm.items) > 0 {
 			ui.Text(c, tl("没有更多评论了")).FontSize(11.5).TextColor(pal.faint)
 		}
 
@@ -364,12 +332,12 @@ func (a *app) pluginCommentRow(c *ui.Context, p *pluginApp, cm *pluginComments, 
 			a.pluginAvatar(c, p, it.Avatar, it.Author, 30)
 			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					rawText(c, it.Author).FontSize(12.5).FontWeight(600).TextColor(pal.muted).SingleLine()
+					rawText(c, it.Author).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(pal.muted).SingleLine()
 					if it.IsAuthor {
-						ui.Text(c, tl("作者")).FontSize(10.5).FontWeight(600).TextColor(pal.accent)
+						ui.Text(c, tl("作者")).FontSize(10.5).FontWeight(boldWeight(600)).TextColor(pal.accent)
 					}
 					if it.Pinned {
-						ui.Text(c, tl("置顶")).FontSize(10.5).FontWeight(600).TextColor(pal.accent)
+						ui.Text(c, tl("置顶")).FontSize(10.5).FontWeight(boldWeight(600)).TextColor(pal.accent)
 					}
 				})
 				a.pluginRichText(c, p, prefix+":"+it.ID+":txt", it.Text, 13.5, false).LineHeight(1.45).TextColor(pal.text)
@@ -388,10 +356,10 @@ func (a *app) pluginCommentRow(c *ui.Context, p *pluginApp, cm *pluginComments, 
 					if it.LikeCount > 0 {
 						ui.Text(c, tl(fmt.Sprintf("赞 %d", it.LikeCount))).FontSize(11).TextColor(pal.faint)
 					}
-					if _, ok := p.commentsPoster(); ok && !cm.live {
+					if _, ok := p.commentsPoster(); ok {
 						rep := ui.ButtonBase(c.Key(prefix + "-rep:" + it.ID)).FocusRing(false).Label(tl("回复"))
 						rep.Children(func() {
-							ui.Text(c, tl("回复")).FontSize(11).FontWeight(600).TextColor(onOff(rep.Hovered(), pal.accent, pal.faint))
+							ui.Text(c, tl("回复")).FontSize(11).FontWeight(boldWeight(600)).TextColor(onOff(rep.Hovered(), pal.accent, pal.faint))
 						})
 						if rep.Clicked() {
 							cm.replyTo = it.ID
@@ -400,9 +368,7 @@ func (a *app) pluginCommentRow(c *ui.Context, p *pluginApp, cm *pluginComments, 
 						}
 					}
 				})
-				if cm.live {
-					// live chat lines have no replies
-				} else if pluginIsFeed(p) {
+				if pluginIsFeed(p) {
 					a.pluginFeedReplies(c, p, cm, prefix+":"+it.ID, it, nil)
 				} else if it.ReplyCount > 0 {
 					a.pluginReplyBlock(c, p, cm, it, cm.expanded[it.ID])
@@ -417,11 +383,11 @@ func (a *app) pluginReplyBlock(c *ui.Context, p *pluginApp, cm *pluginComments, 
 	prefix := "pl-" + p.id + "-cm"
 	if rs == nil {
 		lbl := fmt.Sprintf("展开 %d 条回复", root.ReplyCount)
-		ui.Row(c.Key(prefix + "-exp-row:" + root.ID)).FillWidth().AlignItems(ui.Center).Justify(ui.Start).Children(func() {
+		ui.Row(c.Key(prefix+"-exp-row:"+root.ID)).FillWidth().AlignItems(ui.Center).Justify(ui.Start).Children(func() {
 			btn := ui.ButtonBase(c.Key(prefix+"-exp:"+root.ID)).Row().Gap(6).Padding(2, 0).
 				AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorPointer).FocusRing(false).Label(tl(lbl))
 			btn.Children(func() {
-				ui.Text(c, tl(lbl)).FontSize(11.5).FontWeight(600).
+				ui.Text(c, tl(lbl)).FontSize(11.5).FontWeight(boldWeight(600)).
 					TextColor(pal.accent).SingleLine()
 			})
 			if btn.Clicked() {
@@ -440,7 +406,7 @@ func (a *app) pluginReplyBlock(c *ui.Context, p *pluginApp, cm *pluginComments, 
 					if rep.ReplyTo != "" {
 						name += " 回复 " + rep.ReplyTo
 					}
-					rawText(c, name).FontSize(11.5).FontWeight(600).TextColor(pal.muted).SingleLine()
+					rawText(c, name).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(pal.muted).SingleLine()
 					a.pluginRichText(c, p, prefix+"-rr:"+rep.ID+":txt", rep.Text, 12.5, false).LineHeight(1.4).TextColor(pal.text)
 					a.pluginNoteCommentPics(c, p, prefix+"-rr:"+rep.ID, rep.CommentItem)
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -453,7 +419,7 @@ func (a *app) pluginReplyBlock(c *ui.Context, p *pluginApp, cm *pluginComments, 
 						if _, ok := p.commentsPoster(); ok {
 							rbtn := ui.ButtonBase(c.Key(prefix + "-rr-rep:" + rep.ID)).FocusRing(false).Label(tl("回复"))
 							rbtn.Children(func() {
-								ui.Text(c, tl("回复")).FontSize(10.5).FontWeight(600).
+								ui.Text(c, tl("回复")).FontSize(10.5).FontWeight(boldWeight(600)).
 									TextColor(onOff(rbtn.Hovered(), pal.accent, pal.faint))
 							})
 							if rbtn.Clicked() {
@@ -478,7 +444,7 @@ func (a *app) pluginReplyBlock(c *ui.Context, p *pluginApp, cm *pluginComments, 
 				btn := ui.ButtonBase(c.Key(prefix+"-expmore:"+root.ID)).Row().Padding(2, 0).
 					AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorPointer).FocusRing(false).Label(tl("继续展开回复"))
 				btn.Children(func() {
-					ui.Text(c, tl("继续展开回复")).FontSize(11.5).FontWeight(600).
+					ui.Text(c, tl("继续展开回复")).FontSize(11.5).FontWeight(boldWeight(600)).
 						TextColor(pal.accent).SingleLine()
 				})
 				if btn.Clicked() {
@@ -520,7 +486,7 @@ func (a *app) pluginAvatar(c *ui.Context, p *pluginApp, avatarURL, author string
 		if len(r) > 0 {
 			initial = string(r[0])
 		}
-		rawText(c, initial).FontSize(size * 0.44).FontWeight(700).TextColor(pal.muted)
+		rawText(c, initial).FontSize(size * 0.44).FontWeight(boldWeight(700)).TextColor(pal.muted)
 	})
 }
 
@@ -530,7 +496,7 @@ func (a *app) pluginComposer(c *ui.Context, p *pluginApp, cm *pluginComments) {
 		ui.Box(c).Height(1).Background(pal.hairline)
 		if cm.replyTo != "" {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl("回复 @"+cm.replyName)).FontSize(11).FontWeight(600).TextColor(pal.accent).Grow(1)
+				ui.Text(c, tl("回复 @"+cm.replyName)).FontSize(11).FontWeight(boldWeight(600)).TextColor(pal.accent).Grow(1)
 				if iconButton(c.Key(prefix+"-rep-cancel"), iconClose, 11, pal.muted, "取消回复").Clicked() {
 					cm.replyTo = ""
 					cm.replyName = ""
@@ -539,18 +505,11 @@ func (a *app) pluginComposer(c *ui.Context, p *pluginApp, cm *pluginComments) {
 		}
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ph := "发一条友善的评论…"
-			inLabel := "评论输入框"
-			sendLabel := "发布"
-			if cm.live {
-				ph = "发一条弹幕吧"
-				inLabel = "弹幕输入框"
-				sendLabel = "发送"
-			}
 			if cm.replyTo != "" {
 				ph = "写下回复内容…"
 			}
 			in := ui.TextInput(c.Key(prefix+"-input"), &cm.draft).Bind(&cm.inputBox).Grow(1).Height(34).
-				Placeholder(tl(ph)).FontSize(13).Label(tl(inLabel))
+				Placeholder(tl(ph)).FontSize(13).Label(tl("评论输入框"))
 			if cm.wantFocus {
 				in.Focus()
 				cm.wantFocus = false
@@ -558,17 +517,13 @@ func (a *app) pluginComposer(c *ui.Context, p *pluginApp, cm *pluginComments) {
 			if in.Submitted() {
 				a.pluginPostComment(p, cm)
 			}
-			if ui.Button(c.Key(prefix+"-send"), tl(onOff(cm.sending, "…", sendLabel))).
+			if ui.Button(c.Key(prefix+"-send"), tl(onOff(cm.sending, "…", "发布"))).
 				Disabled(cm.sending || strings.TrimSpace(cm.draft) == "").Clicked() {
 				a.pluginPostComment(p, cm)
 			}
 		})
 		if cm.postErr != "" {
-			prefixErr := "发布失败："
-			if cm.live {
-				prefixErr = "发送失败："
-			}
-			ui.Text(c, tl(prefixErr+cm.postErr)).FontSize(11.5).TextColor(pal.danger)
+			ui.Text(c, tl("发布失败："+cm.postErr)).FontSize(11.5).TextColor(pal.danger)
 		}
 	})
 }

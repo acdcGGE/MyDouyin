@@ -33,7 +33,6 @@ type pluginNoteState struct {
 	busy         map[string]bool
 	touched      map[string]bool
 	detailMerged bool
-	bananaSent   int // 投蕉 presses this session, capped like the video rail
 	err          string
 }
 
@@ -61,48 +60,6 @@ func (a *app) pluginInteract(p *pluginApp, st *pluginNoteState, workID, action s
 		return
 	}
 	s := &st.social
-	// 投蕉 and 鼓励 aren't toggles: each press hands the work one banana, up to
-	// the same per-session cap as the video side rail.
-	if action == plugin.InteractBanana || action == plugin.InteractEncourage {
-		if st.bananaSent >= pluginVideoBananaLimit {
-			a.toast = fmt.Sprintf("投蕉上限为 %d 根", pluginVideoBananaLimit)
-			return
-		}
-		prevBananaed, prevBananas := s.Bananaed, s.Bananas
-		st.bananaSent++
-		s.Bananaed = true
-		s.Bananas++
-		if st.touched == nil {
-			st.touched = map[string]bool{}
-		}
-		st.touched[action] = true
-		st.busy[action] = true
-		st.err = ""
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
-			err := ia.Interact(ctx, workID, action, true)
-			cancel()
-			a.post(func() {
-				if !a.pluginAlive(p) {
-					return
-				}
-				st.busy[action] = false
-				if err != nil {
-					st.bananaSent--
-					s.Bananaed, s.Bananas = prevBananaed, prevBananas
-					st.err = err.Error()
-					a.toast = err.Error()
-					return
-				}
-				if action == plugin.InteractEncourage {
-					a.toast = "已鼓励 UP 主"
-				} else {
-					a.toast = "投蕉成功，喂了 1 根香蕉"
-				}
-			})
-		}()
-		return
-	}
 	var on bool
 	flip := func() {
 		switch action {
@@ -272,7 +229,7 @@ func (a *app) pluginBoardPicker(c *ui.Context, p *pluginApp, key, workID string,
 	ui.Column(c.Key(key)).Padding(10, 12).Gap(8).Radius(12).
 		Background(pal.popover).Border(1, pal.cardBorder).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, tl("选择收藏夹")).FontSize(12.5).FontWeight(600).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("选择收藏夹")).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(pal.strong).Grow(1)
 			refBtn := ui.ButtonBase(c.Key(key+"-refresh")).Height(24).PaddingX(8).Radius(6).Center().
 				FocusRing(false).Disabled(p.wf.boardsBusy).Background(pal.pillBg).Border(1, pal.pillBorder).Label(tl("刷新收藏夹"))
 			refBtn.Children(func() {
@@ -294,7 +251,7 @@ func (a *app) pluginBoardPicker(c *ui.Context, p *pluginApp, key, workID string,
 			defBtn := ui.ButtonBase(c.Key(key+"-default")).Height(28).PaddingX(10).Radius(8).Center().
 				FocusRing(false).Background(pal.accent.Alpha(0.14)).Border(1, pal.accent.Alpha(0.45)).Label(tl("默认收藏"))
 			defBtn.Children(func() {
-				ui.Text(c, tl("默认收藏")).FontSize(12).FontWeight(600).TextColor(pal.accent).SingleLine()
+				ui.Text(c, tl("默认收藏")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.accent).SingleLine()
 			})
 			if defBtn.Clicked() {
 				a.pluginCollectToBoard(p, st, workID, "", "")
@@ -583,7 +540,7 @@ func (a *app) pluginNotePanel(c *ui.Context, p *pluginApp, key string, card plug
 					b.Background(onOff(b.Hovered(), pal.accent.Alpha(0.88), pal.accent))
 				}
 				b.Children(func() {
-					ui.Text(c, tl(label)).FontSize(15).FontWeight(600).TextColor(onOff(following, pal.muted, white))
+					ui.Text(c, tl(label)).FontSize(15).FontWeight(boldWeight(600)).TextColor(onOff(following, pal.muted, white))
 				})
 				if b.Clicked() {
 					a.pluginInteract(p, st, card.ID, plugin.InteractFollow)
@@ -676,19 +633,13 @@ func (a *app) pluginNoteCommentPics(c *ui.Context, p *pluginApp, key string, it 
 			b := ui.ButtonBase(c.Key(fmt.Sprintf("%s-pic:%d", key, i))).Size(side, side).Radius(8).Clip().
 				Background(pal.well).Cursor(ui.CursorPointer).FocusRing(false).Label(tl("查看评论图片"))
 			picKey := fmt.Sprintf("@cmimg:%s:%d", it.ID, i)
-			slowKey := motionKey(picKey)
 			b.Children(func() {
-				// getMotion draws GIFs and animated WebP as video frames.
-				if bmp, player := p.img.getMotion(picKey, u, 320); bmp != nil {
-					if player != nil {
-						ui.Video(c, player).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Cover).PassThrough()
-					} else {
-						ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Cover).PassThrough()
-					}
+				if bmp := p.img.getKeyed(picKey, u, 320); bmp != nil {
+					ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Cover).PassThrough()
 				}
-				pictureFailed(c, p.img, slowKey, pal.muted)
+				pictureFailed(c, p.img, picKey, pal.muted)
 			})
-			if b.Clicked() && !retryPicture(p.img, slowKey) {
+			if b.Clicked() && !retryPicture(p.img, picKey) {
 				a.openPicViewer(p.img, pics, i)
 				if pluginIsFeed(p) {
 					a.picViewer.fullEdge = photoEdge
@@ -773,7 +724,7 @@ func (a *app) pluginNoteCommentBody(c *ui.Context, p *pluginApp, cm *pluginComme
 		})
 		if it.IsAuthor {
 			ui.Box(c).Radius(8).PaddingX(6).Height(16).Center().Background(pal.accent.Alpha(0.12)).Children(func() {
-				ui.Text(c, tl("作者")).FontSize(10.5).FontWeight(600).TextColor(pal.accent)
+				ui.Text(c, tl("作者")).FontSize(10.5).FontWeight(boldWeight(600)).TextColor(pal.accent)
 			})
 		}
 	})
@@ -1017,7 +968,7 @@ func (a *app) pluginNoteComposer(c *ui.Context, p *pluginApp, key string, cm *pl
 		send := ui.ButtonBase(c.Key(key + "-send")).Height(40).PaddingX(18).Radius(20).Center().FocusRing(false).
 			Label(tl("发送")).Disabled(cm.sending || strings.TrimSpace(cm.draft) == "")
 		send.Background(onOff(strings.TrimSpace(cm.draft) == "", pal.accent.Alpha(0.45), pal.accent)).Children(func() {
-			ui.Text(c, tl(onOff(cm.sending, "…", "发送"))).FontSize(14).FontWeight(600).TextColor(white)
+			ui.Text(c, tl(onOff(cm.sending, "…", "发送"))).FontSize(14).FontWeight(boldWeight(600)).TextColor(white)
 		})
 		if send.Clicked() {
 			a.pluginPostComment(p, cm)

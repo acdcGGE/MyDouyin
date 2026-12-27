@@ -17,8 +17,9 @@ protocol AppRouting: AnyObject {
     /// Opens the drama player at once; without a `detail` it loads the episodes itself (#1148).
     /// `episodeIndex` nil starts at the episode the series was left off at.
     func openDramaBinge(card: MediaCard, detail: MediaDetailData?, episodeIndex: Int?, from presenter: UIViewController)
-    /// `episodeIndex` nil fetches the detail first and starts at its resume episode.
-    func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool, from presenter: UIViewController)
+    /// `episodeIndex` nil fetches the detail first and starts at its resume episode. `liveList` is what a
+    /// live room was opened from: its grid and 频道列表 offer the rooms of it.
+    func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool, liveList: [MediaCard], from presenter: UIViewController)
     func openNovelReader(book: MediaCard, chapterIndex: Int, from presenter: UIViewController)
     func openComicReader(comic: MediaCard, chapterId: String?, detail: MediaDetailData?, from presenter: UIViewController)
     func openComicSources(mode: ModeID, from presenter: UIViewController)
@@ -43,6 +44,10 @@ protocol AppRouting: AnyObject {
 }
 
 extension AppRouting {
+    func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool, from presenter: UIViewController) {
+        openLongPlayer(card: card, episodeIndex: episodeIndex, multiLive: multiLive, liveList: [], from: presenter)
+    }
+
     func openShortFeed(items: [MediaCard], startIndex: Int, from presenter: UIViewController) {
         openShortFeed(items: items, startIndex: startIndex, kind: .shortVideo, from: presenter)
     }
@@ -74,7 +79,7 @@ final class AppRouter: AppRouting {
     func presentModeDeck(from presenter: UIViewController) {
         let vc = ModeDeckSheetController(store: store, router: self)
         if let sheet = vc.sheetPresentationController {
-            sheet.applyCompatCustomDetent(identifier: "modeDeck", fraction: 0.78, maxHeight: 620)
+            sheet.applyCompatCustomDetent(identifier: "modeDeck", fraction: 1, maxHeight: ModeDeckSheetController.contentHeight)
             sheet.prefersGrabberVisible = true
             sheet.preferredCornerRadius = Theme.Radius.sheet
             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
@@ -88,6 +93,14 @@ final class AppRouter: AppRouting {
             play(card, episodeIndex: card.startEpisodeIndex, playlist: playlist, detail: nil, from: presenter)
         case .creator:
             openCreator(of: card, from: presenter)
+        case .folder:
+            let vc = FolderViewController(folder: card, store: store, router: self)
+            vc.hidesBottomBarWhenPushed = true
+            if let nav = presenter.navigationController {
+                nav.pushViewController(vc, animated: true)
+            } else {
+                presentModalNavigation(root: vc, from: presenter)
+            }
         case .post:
             openDetail(for: card, from: presenter)
         case .upcoming:
@@ -105,7 +118,7 @@ final class AppRouter: AppRouting {
             let loaded = detail.flatMap { $0.routes.first?.episodes.isEmpty == false ? $0 : nil }
             openDramaBinge(card: card, detail: loaded, episodeIndex: episodeIndex, from: presenter)
         case .longPlayer:
-            openLongPlayer(card: card, episodeIndex: episodeIndex, multiLive: false, from: presenter)
+            openLongPlayer(card: card, episodeIndex: episodeIndex, multiLive: false, liveList: playlist, from: presenter)
         case .reader:
             // Chapter 0 opens where the book was left off.
             openNovelReader(book: card, chapterIndex: episodeIndex ?? 0, from: presenter)
@@ -129,6 +142,7 @@ final class AppRouter: AppRouting {
     /// A timeline post opens the X-style tweet thread page, a feed article opens the Zhihu-style
     /// article page, a photo note its own note page, and everything else the media detail page.
     func openDetail(for card: MediaCard, from presenter: UIViewController) {
+        if card.isFolder { return openCard(card, from: presenter) }
         let vc: UIViewController
         if card.source.isTimelineLayout {
             vc = TweetDetailViewController(card: card, store: store, router: self)
@@ -184,8 +198,8 @@ final class AppRouter: AppRouting {
         presenter.present(vc, animated: true)
     }
 
-    func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool = false, from presenter: UIViewController) {
-        let vc = LongPlayerViewController(card: card, episodeIndex: episodeIndex, multiLive: multiLive, store: store, router: self)
+    func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool, liveList: [MediaCard], from presenter: UIViewController) {
+        let vc = LongPlayerViewController(card: card, episodeIndex: episodeIndex, multiLive: multiLive, liveList: liveList, store: store, router: self)
         activeLongPlayer = vc
         vc.installSlideBackTransition()
         presenter.present(vc, animated: true)

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -99,50 +100,31 @@ func (a *app) hgInitErrorView(c *ui.Context, h *hgApp) {
 	})
 }
 
-// hgDock mirrors MyDouyin's floating glass left dock with 5 Hongguo roots.
+// hgDock mirrors MyDouyin's floating glass left dock with Hongguo's roots.
 func (a *app) hgDock(c *ui.Context, h *hgApp, winH float32) {
-	type hgDockItem struct {
-		key   string
-		icon  *ui.SVG
-		label string
-		root  hgRootKind
-	}
-	items := []hgDockItem{
-		{key: "orbit", icon: iconOrbit, label: "引力场", root: hgRootOrbit},
-		{key: "feed", icon: iconShuffle, label: "刷剧", root: hgRootFeed},
-		{key: "discover", icon: iconCompass, label: "发现", root: hgRootDiscover},
-		{key: "rank", icon: iconTrend, label: "榜单", root: hgRootRank},
-		{key: "filter", icon: iconGrid, label: "分类", root: hgRootFilter},
-		{key: "new", icon: iconSpark, label: "上新", root: hgRootNew},
-		{key: "track", icon: iconDrama, label: "追剧", root: hgRootTrack},
-	}
+	a.modeDock(c, "hg-dock", modeHongguo, modeDockCatalogs[modeHongguo], winH, pal.strong, a.hgDockState(h))
+}
 
-	dock, look := a.dockFrame(c, "hg-dock", winH, len(items)+3, 1) // 历史, 本地收藏, 下载列表 and their divider
-	dock.Children(func() {
-		if dockRow(c, "hg-dock:hist", iconHistory, "历史", a.hubUI.open && a.hubUI.mode != hubPanelBookmarks, pal.strong, look, "") {
-			a.openHubHistory()
+func (a *app) hgDockState(h *hgApp) func(dockSpec) dockState {
+	return func(sp dockSpec) dockState {
+		if sp.id == dyDockDownloads {
+			return dockState{on: a.dl.open, click: func() { a.dl.open = true }}
 		}
-		if dockRow(c, "hg-dock:local-fav", iconStar, "本地收藏", a.hubUI.open && a.hubUI.mode == hubPanelBookmarks, pal.strong, look, "") {
-			a.openHubBookmarks()
-		}
-		if dockRow(c, "hg-dock:downloads", iconDownload, "下载列表", a.dl.open, pal.strong, look, "") { // #315
-			a.dl.open = true
-		}
-		ui.Box(c.Key("hg-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
-		for _, it := range items {
-			dot := ""
-			if it.root == hgRootTrack && h.updates.unread > 0 {
-				dot = fmt.Sprintf("%d 部追剧有更新", h.updates.unread)
-			} else if it.root == hgRootTrack && h.res != nil {
-				if n := h.res.UnreadOnlineCount(); n > 0 {
-					dot = fmt.Sprintf("%d 部预约已上线", n)
-				}
+		root := hgRootKind(sp.root)
+		st := dockState{on: h.root == root, click: func() { a.hgSelectRoot(root) }}
+		if root == hgRootTrack {
+			online := 0
+			if h.res != nil {
+				online = h.res.UnreadOnlineCount()
 			}
-			if dockRow(c, "hg-dock:"+it.key, it.icon, it.label, h.root == it.root, pal.strong, look, dot) {
-				a.hgSelectRoot(it.root)
+			if n := h.updates.unread; n > online { // unread counts the reserved ones out too (#1589)
+				st.dot = fmt.Sprintf("%d 部追剧有更新", n)
+			} else if online > 0 {
+				st.dot = fmt.Sprintf("%d 部预约已上线", online)
 			}
 		}
-	})
+		return st
+	}
 }
 
 // hgTopBar matches MyDouyin's topBar geometry: brand switcher or back+title on
@@ -154,7 +136,7 @@ func (a *app) hgTopBar(c *ui.Context, h *hgApp) {
 				if iconButton(c.Key("hg-back"), iconBack, 18, pal.muted, "返回").Clicked() {
 					a.hgPop()
 				}
-				ui.Text(c, tl(top.title)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
+				ui.Text(c, tl(top.title)).FontSize(15).FontWeight(boldWeight(600)).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
 			} else {
 				a.brandSwitcher(c)
 			}
@@ -184,7 +166,7 @@ func (a *app) hgTopBar(c *ui.Context, h *hgApp) {
 				}
 			}
 			ui.Box(c).Width(1).Height(16).Background(pal.hairline)
-			if searchButton(c, "hg-go", fieldW).Clicked() {
+			if searchButton(c, "hg-go", fieldW, pal.text, pal.hover).Clicked() {
 				a.hgSearch(a.query)
 			}
 		})
@@ -254,7 +236,7 @@ func (a *app) hgSearchList(c *ui.Context) {
 			a.hgSearch(w)
 		})
 		if len(h.hot.Guesses) > 0 {
-			ui.Text(c, tl("猜你想搜")).FontSize(12).FontWeight(600).TextColor(pal.faint).Margin(0, 8, 2, 8)
+			ui.Text(c, tl("猜你想搜")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.faint).Margin(0, 8, 2, 8)
 			ui.Row(c.Key("hg-hot-guesses")).Wrap().Gap(6).Padding(0, 8, 4, 8).Children(func() {
 				for _, g := range h.hot.Guesses[:min(8, len(h.hot.Guesses))] {
 					chip := ui.Row(c.Key("guess:"+g)).Height(28).PaddingX(10).Radius(14).AlignItems(ui.Center).
@@ -278,7 +260,7 @@ func (a *app) hgSearchList(c *ui.Context) {
 		}
 		if board != nil {
 			title := hgFirstNonEmpty(board.Name, "短剧热搜榜")
-			ui.Text(c, tl(title)).FontSize(12).FontWeight(600).TextColor(pal.faint).Margin(2, 8, 2, 8)
+			ui.Text(c, tl(title)).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.faint).Margin(2, 8, 2, 8)
 			items := board.Items[:min(10, len(board.Items))]
 			for i, it := range items {
 				row := ui.Row(c.Key(fmt.Sprintf("hot:%d:%s", i, it.Word))).Height(32).PaddingX(8).Gap(10).Radius(8).
@@ -302,7 +284,7 @@ func (a *app) hgSearchList(c *ui.Context) {
 					case 1, 2:
 						color = ui.Hex("#ff9f43")
 					}
-					ui.Text(c, tl(fmt.Sprint(i+1))).FontSize(12.5).FontWeight(700).TextColor(color).Width(18)
+					ui.Text(c, tl(fmt.Sprint(i+1))).FontSize(12.5).FontWeight(boldWeight(700)).TextColor(color).Width(18)
 					ui.Text(c, tl(it.Word)).FontSize(13).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 					if it.Score != "" {
 						ui.Text(c, tl(it.Score)).FontSize(11.5).TextColor(pal.faint).SingleLine()
@@ -323,7 +305,7 @@ func (a *app) hgUnderlineTab(c *ui.Context, key, label string, active bool) bool
 		case b.Hovered():
 			color = pal.text
 		}
-		ui.Text(c, tl(label)).FontSize(15).FontWeight(weight).TextColor(color).SingleLine()
+		ui.Text(c, tl(label)).FontSize(15).FontWeight(boldWeight(weight)).TextColor(color).SingleLine()
 		bar := ui.Box(c).Width(18).Height(3).Radius(2)
 		if active {
 			bar.Background(pal.accent)
@@ -346,7 +328,7 @@ func (a *app) hgPill(c *ui.Context, key, label string, active bool) bool {
 		b.Border(1, pal.hairline)
 	}
 	b.Background(bg).Children(func() {
-		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(onOff(active, 600, 500)).TextColor(tc).SingleLine()
+		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(boldWeight(onOff(active, 600, 500))).TextColor(tc).SingleLine()
 	})
 	return b.Clicked()
 }
@@ -544,7 +526,7 @@ func (a *app) hgRankRow(c *ui.Context, h *hgApp, idx int, it hg.RankItem) {
 				rankColor = ui.Hex("#ff9f43")
 			}
 			ui.Box(c).Width(32).Center().Children(func() {
-				ui.Text(c, fmt.Sprintf("#%d", pos)).FontSize(16).FontWeight(800).TextColor(rankColor).SingleLine()
+				ui.Text(c, fmt.Sprintf("#%d", pos)).FontSize(16).FontWeight(boldWeight(800)).TextColor(rankColor).SingleLine()
 			})
 			if isActor {
 				a.hgAvatar(c, h, hgFirstNonEmpty(it.AvatarURL, it.CoverURL), title, 52)
@@ -557,7 +539,7 @@ func (a *app) hgRankRow(c *ui.Context, h *hgApp, idx int, it hg.RankItem) {
 			}
 			ui.Column(c).Gap(5).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, tl(title)).FontSize(14.5).FontWeight(600).TextColor(onOff(b.Hovered(), pal.strong, pal.text)).SingleLine().Shrink(1).MinWidth(0)
+					ui.Text(c, tl(title)).FontSize(14.5).FontWeight(boldWeight(600)).TextColor(onOff(b.Hovered(), pal.strong, pal.text)).SingleLine().Shrink(1).MinWidth(0)
 					if isActor {
 						ui.Row(c).Height(20).PaddingX(7).Radius(6).AlignItems(ui.Center).Background(pal.pillBg).Border(1, pal.pillBorder).Children(func() {
 							ui.Text(c, tl("演员")).FontSize(11).TextColor(pal.muted).SingleLine()
@@ -575,7 +557,7 @@ func (a *app) hgRankRow(c *ui.Context, h *hgApp, idx int, it hg.RankItem) {
 			})
 			if it.Score != "" {
 				ui.Row(c).Height(26).PaddingX(10).Radius(13).AlignItems(ui.Center).Background(pal.accent.Alpha(0.12)).Children(func() {
-					ui.Text(c, tl(it.Score)).FontSize(12).FontWeight(600).TextColor(pal.accent).SingleLine()
+					ui.Text(c, tl(it.Score)).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.accent).SingleLine()
 				})
 			}
 		})
@@ -712,6 +694,7 @@ func (a *app) hgNewView(c *ui.Context, h *hgApp) {
 
 type hgTrackVersion struct {
 	local, cloud   uint64
+	res, cloudRes  uint64
 	account        int
 	signedIn       bool
 	fqRev          uint64
@@ -732,7 +715,7 @@ type hgTrackCache struct {
 	favHasFanqie        bool
 	favSourceCounts     [3]int
 	resv                [3][]hgReservation
-	upcoming            []hgParsedSeason // reservations still to come, for 已追剧 (#978)
+	upcoming            []hgParsedSeason // reservations still to come, for 新季已预约 (#978)
 	resvGroups          [3][]hgSeasonGroup[hgReservation]
 	unread              int
 }
@@ -761,6 +744,9 @@ func hgWatchedSummary(done []hgTrackEntry) (dramas, episodes int) {
 // 我的追剧, update snapshots, and detail cache so a drama whose cloud history
 // row omitted episode_cnt or album_id evaluates hgSeriesDone and multi-season
 // grouping consistently with 我的追剧 (#1277).
+//
+// A season not followed that 我的追剧 goes on in is its 最近观看 row, so it is
+// watched, or not, under both (#1528).
 func hgEnrichRecentEntries(seen, allFavs []hgTrackEntry, updates map[string]hgTrackSnapshot, details map[string]*hgDetailCacheEntry) {
 	favByID := make(map[string]hgTrackEntry, len(allFavs))
 	for _, f := range allFavs {
@@ -779,6 +765,15 @@ func hgEnrichRecentEntries(seen, allFavs []hgTrackEntry, updates map[string]hgTr
 		}
 		if d := details[e.SeriesID]; d != nil {
 			e.countEpisodes(hgTrackSnapshot{}, d)
+		}
+	}
+	for i := range allFavs {
+		next := &allFavs[i].next
+		j := slices.IndexFunc(seen, func(e hgTrackEntry) bool { return next.SeriesID != "" && e.SeriesID == next.SeriesID })
+		if j >= 0 {
+			album := cmp.Or(seen[j].AlbumID, next.AlbumID)
+			*next = seen[j].WatchEntry
+			next.AlbumID = album
 		}
 	}
 }
@@ -825,6 +820,8 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 	watch := hgTrackVersion{
 		local:          h.trackRev,
 		cloud:          auth.trackRev,
+		res:            h.resRev,
+		cloudRes:       auth.resRev,
 		account:        auth.gen,
 		signedIn:       auth.signedIn,
 		fqRev:          fqRev,
@@ -856,9 +853,14 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			h.trackSourceFilter = hgFavSourceAll
 			watch.fqSourceFilter = hgFavSourceAll
 		}
-		cache.favs, cache.favGroups = hgSplitTrack(hgFilterFavoritesBySource(allFavs, h.trackSourceFilter))
-		cache.favGroups[0] = hgOrderTrackUnwatchedFirst(cache.favGroups[0])
 		hgEnrichRecentEntries(seen, allFavs, h.updates.byID, h.detailCache)
+		favs := hgFilterFavoritesBySource(allFavs, h.trackSourceFilter)
+		var released []hgTrackEntry
+		if h.trackSourceFilter != hgFavSourceFanqie {
+			released = h.markReleases(favs)
+		}
+		cache.favs, cache.favGroups = hgSplitTrack(favs, released...)
+		cache.favGroups[0] = hgOrderTrackUnwatchedFirst(cache.favGroups[0])
 		recent, recentGroups := hgSplitTrack(seen)
 		cache.watchedSummary = hgWatchedSummaryText(recent[2])
 		copy(cache.recent[:], recent[:])
@@ -953,6 +955,8 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		return
 	}
 
+	a.hgLoadReleases(c, h, cache.favs[0], cache.favs[hgTrackUpdated], recent)
+
 	split := cache.favs[:]
 	groupSplit := cache.favGroups[:]
 	emptyText := "还没有追剧收藏，在剧集详情页点击「追剧」即可加入"
@@ -966,7 +970,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 	}
 	showSource := tab == 0 && cache.favHasFanqie
 	ui.Row(c.Key("hg-track-filter")).Height(36).Padding(2, 24+barGutter, 2, 24).Gap(8).AlignItems(ui.Center).Children(func() {
-		if len(split[0]) > 0 {
+		if len(split[0]) > 0 || tab == 0 && len(cache.favs[hgTrackUpdated]) > 0 {
 			if f := hgSplitPills(a, c, "hg-track-filter", hgWatchPills, split, h.trackFilter); f != h.trackFilter {
 				h.trackFilter = f
 				h.trackList = ui.ListState{}
@@ -1048,7 +1052,6 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		s := e.series()
 		onlyHere := au.signedIn && e.InLocal && !e.InCloud
 		meta := func() {
-			hgUpdateBadge(c, e)
 			if tab == 0 {
 				if badge, tone := hgFavSourceBadge(e, showSource); badge != "" {
 					hgTag(c, badge, tone)
@@ -1058,17 +1061,22 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			if e.EpisodeCount > 0 {
 				ui.Text(c, tl(fmt.Sprintf("共%d集", e.EpisodeCount))).FontSize(12).TextColor(pal.muted).SingleLine()
 			}
+			h.trackNoteTag(c, g)
 			if onlyHere {
 				hgTag(c, "仅本机", pal.muted)
 			}
 		}
 		actions := func() {
-			if st := h.trackStatus(g); ui.Button(c.Key("track-watch:"+s.ID), tl(st.label())).Clicked() {
+			if st := hgTrackGroupStatus(g); ui.Button(c.Key("track-watch:"+s.ID), tl(st.label())).Clicked() {
 				a.hgTrackOpen(st, g)
 			}
 			switch {
 			case tab == 0:
-				if e.FanqieOnly() {
+				if !e.followed() {
+					if ui.Button(c.Key("track-fav:"+s.ID), tl("追剧")).Clicked() {
+						a.hgSetFavorite(s, true)
+					}
+				} else if e.FanqieOnly() {
 					if ui.Button(c.Key("track-add-hg:"+s.ID), tl("加入红果追剧")).Clicked() {
 						a.hgSetFavorite(s, true)
 					}
@@ -1089,7 +1097,11 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 				}
 			}
 		}
-		a.hgListCard(c, h, "track", s, s.Title, func() { a.hgOpenTrackCard(tab, e) }, meta, e.UpdatedAt, actions)
+		beside := func() {
+			hgReleaseTag(c, h.groupRelease(g))
+			hgUpdateBadge(c, e)
+		}
+		a.hgListCard(c, h, "track", s, s.Title, beside, func() { a.hgOpenTrackCard(tab, e) }, meta, e.UpdatedAt, actions)
 	}).Grow(1).Padding(4, 0, 12, 0)
 }
 
@@ -1104,7 +1116,7 @@ func (a *app) hgOpenTrackCard(tab int, e hgTrackEntry) {
 	a.hgOpenDetail(e.series())
 }
 
-func (a *app) hgListCard(c *ui.Context, h *hgApp, key string, s hg.Series, title string, open func(), meta func(), when time.Time, actions func()) {
+func (a *app) hgListCard(c *ui.Context, h *hgApp, key string, s hg.Series, title string, beside, open, meta func(), when time.Time, actions func()) {
 	openable := open != nil
 	ui.Box(c).Padding(5, 24+barGutter, 5, 24).Children(func() {
 		ui.Row(c.Key(key+"-item:"+s.ID)).FillWidth().Padding(12, 14).Gap(14).Radius(12).
@@ -1124,8 +1136,13 @@ func (a *app) hgListCard(c *ui.Context, h *hgApp, key string, s hg.Series, title
 					}
 				})
 				ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, tl(title)).FontSize(14.5).FontWeight(600).
-						TextColor(onOff(openable && openBtn.Hovered(), pal.strong, pal.text)).SingleLine()
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, tl(title)).FontSize(14.5).FontWeight(boldWeight(600)).
+							TextColor(onOff(openable && openBtn.Hovered(), pal.strong, pal.text)).SingleLine().Shrink(1).MinWidth(0)
+						if beside != nil {
+							ui.Row(c).Gap(8).Shrink(0).AlignItems(ui.Center).Children(beside)
+						}
+					})
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(meta)
 					if when := ago(when, time.Now()); when != "" {
 						ui.Text(c, tl(when)).FontSize(11.5).TextColor(pal.faint).SingleLine()
@@ -1143,7 +1160,7 @@ func (a *app) hgListCard(c *ui.Context, h *hgApp, key string, s hg.Series, title
 // hgTag is a small rounded label in tone, as wide as its text.
 func hgTag(c *ui.Context, text string, tone ui.Color) {
 	ui.Row(c).Height(22).PaddingX(8).Radius(11).AlignItems(ui.Center).Background(tone.Alpha(0.12)).Label(tl(text)).Children(func() {
-		ui.Text(c, tl(text)).FontSize(11.5).FontWeight(600).TextColor(tone).SingleLine()
+		ui.Text(c, tl(text)).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(tone).SingleLine()
 	})
 }
 
@@ -1191,7 +1208,7 @@ func (a *app) hgInfoDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		ui.Row(c).Gap(8).Children(func() {
 			stat := func(value, label string) {
 				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(10, 6).Gap(3).Radius(10).AlignItems(ui.Center).Background(pal.well).Children(func() {
-					ui.Text(c, tl(value)).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
+					ui.Text(c, tl(value)).FontSize(15).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 					ui.Text(c, tl(label)).FontSize(11.5).TextColor(pal.muted).SingleLine()
 				})
 			}
@@ -1199,7 +1216,7 @@ func (a *app) hgInfoDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
 			stat(onOff(s.FollowCount > 0, biliCount(s.FollowCount), "—"), "追剧")
 			stat(hgFirstNonEmpty(s.DisplayStatus(), "—"), "集数")
 		})
-		ui.Text(c, tl("基本信息")).FontSize(14).FontWeight(700).TextColor(pal.strong)
+		ui.Text(c, tl("基本信息")).FontSize(14).FontWeight(boldWeight(700)).TextColor(pal.strong)
 		ui.Text(c, tl(hgFirstNonEmpty(strings.TrimSpace(s.Abstract), "暂无简介"))).FontSize(13).LineHeight(cmLineHeight).TextColor(onOff(s.Abstract != "", pal.text, pal.faint))
 		if tags := hgSeriesTags(s); len(tags) > 0 {
 			ui.Row(c).Wrap().Gap(6).Children(func() {
@@ -1239,7 +1256,7 @@ func (a *app) hgReservationButton(c *ui.Context, key string, s hg.Series, season
 	}
 	rb.Children(func() {
 		ui.Icon(c, onOff(reserved, iconCheck, iconBell)).Size(14, 14).TextColor(onOff(reserved, pal.accent, white))
-		ui.Text(c, tl(label)).FontSize(13.5).FontWeight(700).TextColor(onOff(reserved, pal.accent, white)).SingleLine()
+		ui.Text(c, tl(label)).FontSize(13.5).FontWeight(boldWeight(700)).TextColor(onOff(reserved, pal.accent, white)).SingleLine()
 	})
 	if rb.Clicked() {
 		a.hgToggleReservation(s, season)
@@ -1276,14 +1293,14 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 
 			ui.Column(c).Gap(10).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, tl(hgFirstNonEmpty(s.Title, "载入中…"))).FontSize(22).FontWeight(700).TextColor(pal.strong).MaxLines(2).Shrink(1).MinWidth(0)
+					ui.Text(c, tl(hgFirstNonEmpty(s.Title, "载入中…"))).FontSize(22).FontWeight(boldWeight(700)).TextColor(pal.strong).MaxLines(2).Shrink(1).MinWidth(0)
 				})
 
 				// Status, score, category & tags
 				ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 					if s.Score != "" {
 						ui.Row(c).Height(24).PaddingX(9).Radius(12).AlignItems(ui.Center).Background(pal.accent.Alpha(0.14)).Children(func() {
-							ui.Text(c, tl(s.Score)).FontSize(12).FontWeight(700).TextColor(pal.accent).SingleLine()
+							ui.Text(c, tl(s.Score)).FontSize(12).FontWeight(boldWeight(700)).TextColor(pal.accent).SingleLine()
 						})
 					}
 					status := s.DisplayStatus()
@@ -1297,7 +1314,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 							pill.Background(pal.pillBg).Border(1, pal.pillBorder)
 						}
 						pill.Children(func() {
-							ui.Text(c, tl(status)).FontSize(12).FontWeight(onOff(s.IsUpcoming(), 600, 500)).TextColor(tc).SingleLine()
+							ui.Text(c, tl(status)).FontSize(12).FontWeight(boldWeight(onOff(s.IsUpcoming(), 600, 500))).TextColor(tc).SingleLine()
 						})
 					}
 					for _, tag := range hgSeriesTags(s) {
@@ -1311,7 +1328,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 				// Clickable actor pills -> hgPagePerson
 				if len(s.Actors) > 0 {
 					ui.Row(c.Key("hg-detail-actors")).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, tl("主演")).FontSize(12).FontWeight(600).TextColor(pal.faint)
+						ui.Text(c, tl("主演")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.faint)
 						for _, actor := range s.Actors {
 							ab := ui.ButtonBase(c.Key("actor:" + actor)).Height(26).PaddingX(10).Radius(13).Gap(4).
 								AlignItems(ui.Center).FocusRing(false).Label(tl("演员 " + actor))
@@ -1350,7 +1367,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 						}
 						playBtn.Children(func() {
 							ui.Icon(c, iconPlay).Size(14, 14).TextColor(white)
-							ui.Text(c, tl(playLabel)).FontSize(13.5).FontWeight(700).TextColor(white).SingleLine()
+							ui.Text(c, tl(playLabel)).FontSize(13.5).FontWeight(boldWeight(700)).TextColor(white).SingleLine()
 						})
 						if playBtn.Clicked() {
 							a.hgOpenPlayer(p.series, p.episodes, resumeIdx)
@@ -1367,7 +1384,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 					}
 					favBtn.Children(func() {
 						ui.Icon(c, onOff(fav, iconHeartFill, iconHeart)).Size(15, 15).TextColor(onOff(fav, pal.accent, pal.text))
-						ui.Text(c, tl(favLabel)).FontSize(13.5).FontWeight(600).TextColor(onOff(fav, pal.accent, pal.text)).SingleLine()
+						ui.Text(c, tl(favLabel)).FontSize(13.5).FontWeight(boldWeight(600)).TextColor(onOff(fav, pal.accent, pal.text)).SingleLine()
 					})
 					if favBtn.Clicked() {
 						a.hgToggleFavorite(p.series)
@@ -1395,7 +1412,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 						novelBtn.Background(onOff(novelBtn.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
 						novelBtn.Children(func() {
 							ui.Icon(c, fqIconBookOpen).Size(15, 15).TextColor(fanqieAccent)
-							ui.Text(c, tl("阅读原著")).FontSize(13.5).FontWeight(600).TextColor(pal.text).SingleLine()
+							ui.Text(c, tl("阅读原著")).FontSize(13.5).FontWeight(boldWeight(600)).TextColor(pal.text).SingleLine()
 							if displayTitle != "" {
 								ui.Text(c, "·").FontSize(12).TextColor(pal.faint).SingleLine()
 								rawText(c, displayTitle).FontSize(12.5).TextColor(pal.muted).SingleLine().MaxWidth(180)
@@ -1412,7 +1429,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 		// Multi-season strip
 		if len(p.seasons) > 1 {
 			ui.Column(c.Key("hg-seasons")).Gap(10).Children(func() {
-				ui.Text(c, tl("系列季数")).FontSize(15).FontWeight(700).TextColor(pal.strong)
+				ui.Text(c, tl("系列季数")).FontSize(15).FontWeight(boldWeight(700)).TextColor(pal.strong)
 				ui.ScrollHorizontal(c.Key("hg-seasons-row")).Height(34+barGutter).Padding(0, 0, barGutter, 0).Gap(8).AlignItems(ui.Center).Children(func() {
 					for i, sn := range p.seasons {
 						label := a.hgSeasonLabel(sn, i)
@@ -1429,7 +1446,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 		ui.Column(c.Key("hg-episodes")).Gap(12).Children(func() {
 			epDownloadMode := false
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl("选集")).FontSize(15).FontWeight(700).TextColor(pal.strong)
+				ui.Text(c, tl("选集")).FontSize(15).FontWeight(boldWeight(700)).TextColor(pal.strong)
 				if len(p.episodes) > 0 {
 					ui.Text(c, tl(fmt.Sprintf("共 %d 集", len(p.episodes)))).FontSize(12.5).TextColor(pal.muted)
 					epDownloadMode = a.hgDetailEpisodeDownloadToggle(c, p)
@@ -1516,7 +1533,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 								ui.Icon(c, onOff(epSaved, iconCheck, iconDownload)).Size(12, 12).
 									TextColor(onOff(epSaved, tvOKColor, onOff(epSaving, pal.accent, pal.muted)))
 							}
-							ui.Text(c, tl(epLabel)).FontSize(13).FontWeight(onOff(watched || epSaving, 700, 500)).
+							ui.Text(c, tl(epLabel)).FontSize(13).FontWeight(boldWeight(onOff(watched || epSaving, 700, 500))).
 								TextColor(onOff(epDownloadMode && epSaved, tvOKColor, onOff(watched || epSaving, pal.accent, pal.text))).SingleLine()
 						})
 						if eb.Clicked() {
@@ -1543,7 +1560,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 		// Related recommendations (excluding cards already shown above)
 		if recs := hgDetailRemainingRecommends(p); len(recs) > 0 {
 			ui.Column(c.Key("hg-recs")).Gap(12).Children(func() {
-				ui.Text(c, tl(hgDetailRecTitle(p))).FontSize(15).FontWeight(700).TextColor(pal.strong)
+				ui.Text(c, tl(hgDetailRecTitle(p))).FontSize(15).FontWeight(boldWeight(700)).TextColor(pal.strong)
 				ui.ScrollHorizontal(c.Key("hg-recs-row")).Height(268+barGutter).Padding(0, 0, barGutter, 0).Gap(14).AlignItems(ui.Start).Children(func() {
 					for i, rec := range recs {
 						a.hgSeriesCard(c.Key(fmt.Sprintf("rec:%s:%d", rec.ID, i)), h, rec).Width(154)
@@ -1565,7 +1582,7 @@ func (a *app) hgPersonView(c *ui.Context, h *hgApp, p *hgPage) {
 			a.hgAvatar(c, h, p.person.AvatarURL, p.person.Name, 68)
 			ui.Column(c).Gap(5).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, tl(hgFirstNonEmpty(p.person.Name, "演员主页"))).FontSize(20).FontWeight(700).TextColor(pal.strong).SingleLine()
+					ui.Text(c, tl(hgFirstNonEmpty(p.person.Name, "演员主页"))).FontSize(20).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 					if p.person.WorksCount > 0 {
 						ui.Text(c, tl(fmt.Sprintf("%d 部作品", p.person.WorksCount))).FontSize(12.5).TextColor(pal.muted).SingleLine()
 					}
@@ -1711,7 +1728,7 @@ func (a *app) hgSeriesCard(c *ui.Context, h *hgApp, s hg.Series) ui.Element {
 					play.Background(onOff(play.Hovered(), pal.accent, ui.RGBA(0, 0, 0, 0.62)))
 					play.Children(func() {
 						ui.Icon(c, iconPlay).Size(11, 11).TextColor(white)
-						ui.Text(c, tl(label)).FontSize(11.5).FontWeight(600).TextColor(white).SingleLine()
+						ui.Text(c, tl(label)).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 					})
 					if play.Clicked() {
 						played = true
@@ -1729,18 +1746,18 @@ func (a *app) hgSeriesCard(c *ui.Context, h *hgApp, s hg.Series) ui.Element {
 				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(22, 8, 7, 8).Gap(6).AlignItems(ui.Center).
 					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.72), 180).Children(func() {
 					if badge != "" {
-						ui.Text(c, tl(badge)).FontSize(metaFont).FontWeight(600).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+						ui.Text(c, tl(badge)).FontSize(metaFont).FontWeight(boldWeight(600)).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 					} else {
 						ui.Spacer(c)
 					}
 					if score != "" {
-						ui.Text(c, tl(score)).FontSize(metaFont).FontWeight(600).TextColor(ui.Hex("#ffd166")).SingleLine().Shrink(1).MinWidth(0).MaxWidth(onOff(dense, float32(72), 116))
+						ui.Text(c, tl(score)).FontSize(metaFont).FontWeight(boldWeight(600)).TextColor(ui.Hex("#ffd166")).SingleLine().Shrink(1).MinWidth(0).MaxWidth(onOff(dense, float32(72), 116))
 					}
 				})
 			}
 			a.hgCoverPreview(c, h, cover, s)
 		})
-		title := ui.Text(c, tl(s.Title)).FontSize(onOff(dense, float32(12.5), 13.5)).FontWeight(600).TextColor(pal.text).MaxLines(onOff(dense, 1, 2))
+		title := ui.Text(c, tl(s.Title)).FontSize(onOff(dense, float32(12.5), 13.5)).FontWeight(boldWeight(600)).TextColor(pal.text).MaxLines(onOff(dense, 1, 2))
 		if b.Hovered() {
 			title.TextColor(pal.strong)
 		}
@@ -1781,6 +1798,6 @@ func (a *app) hgAvatar(c *ui.Context, h *hgApp, url, name string, size float32) 
 		if r := []rune(strings.TrimSpace(name)); len(r) > 0 {
 			ch = strings.ToUpper(string(r[0]))
 		}
-		ui.Text(c, tl(ch)).FontSize(size * 0.42).FontWeight(600).TextColor(pal.muted)
+		ui.Text(c, tl(ch)).FontSize(size * 0.42).FontWeight(boldWeight(600)).TextColor(pal.muted)
 	})
 }

@@ -20,6 +20,7 @@ import (
 	"log"
 	"math"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -278,6 +279,7 @@ type Live struct {
 	appliedVol  float64       // the volume last handed the engine
 	lastEffVol  atomic.Uint64 // appliedVol's bits, for the meter
 	boost       softBoost     // the split sound's volume over 1 (#922)
+	drained     time.Time     // when Sync last had the engine take the pictures due (unseenDrain)
 	meterStop   chan struct{} // closes the meter loop; nil while none runs
 }
 
@@ -415,6 +417,17 @@ func openStreamOptions(ctx context.Context, source string, opts StreamOptions, v
 	if err != nil {
 		return nil, err
 	}
+	if vod && opts.SoftwareDecode && strings.HasSuffix(proxyURL, ".mp4") {
+		l, err := openSoftwareStream(ctx, proxyURL, rel, opts)
+		if err == nil {
+			return trackLive(l, nil)
+		}
+		if ctx.Err() != nil {
+			rel()
+			return nil, ctx.Err()
+		}
+		log.Printf("software decoding: %s; Media Engine plays the video", strings.ReplaceAll(err.Error(), proxyURL, "<proxy>"))
+	}
 	return trackLive(openWithReaderFallback(ctx, source, proxyURL, rel, vod, opts))
 }
 
@@ -467,6 +480,15 @@ func (l *Live) IsLiveStream() bool     { return !l.vod }
 // before MF presents its opening picture at zero (#849). Other streams may
 // be audio only and never present a picture (#437).
 func (l *Live) seekOnMetadata() bool { return l.split == nil && !l.restored }
+
+// unseenDrain is how often a video no window draws takes the pictures due.
+// The engine stops asking for them after 2 s out of sight, and they pile up in
+// a source that carries the sound too, until Media Foundation reads no further:
+// 350 s and 400 s into two streams tried. The sound then ends there with no
+// error, and asking for pictures again does not bring it back (#1617). A
+// change of rate, as mygo makes for a window shown again, would leave a gap of
+// 0.3 s in the sound each time; Play leaves none.
+const unseenDrain = 15 * time.Second
 
 // Sync applies deferred seeks and settles them as the playhead advances.
 func (l *Live) Sync() {
@@ -558,6 +580,10 @@ func (l *Live) Sync() {
 			log.Printf("player: a seek to %v had not landed after 1.5 s: Media Foundation never confirmed it, %d new pictures showed meanwhile, %s", l.seekTarget.Round(time.Millisecond), n, l.playsAs())
 		}
 	}
+	drain := unseen && err == nil && l.split == nil && !l.paused && now.Sub(l.drained) >= unseenDrain
+	if drain {
+		l.drained = now
+	}
 	var splitDone *splitAudio
 	var pausePicture, resumePicture bool
 	if l.split != nil {
@@ -594,6 +620,9 @@ func (l *Live) Sync() {
 		vp.Pause()
 	} else if resumePicture {
 		vp.Play()
+	}
+	if drain && !vp.Ended() { // not one that ended, which Play starts over
+		vp.Play() // the engine asks for pictures again, for 2 s
 	}
 	if applyRate > 0 {
 		vp.SetRate(applyRate)

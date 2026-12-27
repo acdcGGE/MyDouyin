@@ -81,6 +81,7 @@ type hongguoMode struct {
 	cloudSyncedAt time.Time
 	cloudSyncDone chan struct{}
 	cloudFavs     map[string]hg.Series
+	updates       map[string]hgUpdate // by series, for those followed (#1578)
 }
 
 func newHongguoMode(e *env) (adapter, error) {
@@ -104,6 +105,7 @@ func newHongguoMode(e *env) (adapter, error) {
 		lastUpload:    map[string]time.Time{},
 		pendingUpload: map[string]hgPendingProgress{},
 		cloudFavs:     map[string]hg.Series{},
+		updates:       loadHGUpdates(e.profileDir),
 	}
 	h.takeSyncedHistory() // what the desktop synced before 红果 opened
 	return h, nil
@@ -207,6 +209,7 @@ const (
 	hgChDiscover  = "discover"
 	hgChLive      = "live_action"
 	hgChComic     = "comic"
+	hgChCategory  = "category"
 	hgChRank      = "rank"
 	hgChTrack     = "track"
 )
@@ -224,6 +227,7 @@ func (h *hongguoMode) Channels(context.Context) ([]ChannelTab, error) {
 		{ID: hgChDiscover, Title: "推荐", Kind: "grid"},
 		{ID: hgChLive, Title: "真人剧", Kind: "grid"},
 		{ID: hgChComic, Title: "漫剧", Kind: "grid"},
+		{ID: hgChCategory, Title: "分类", Kind: "grid"},
 		{ID: hgChRank, Title: "榜单", Kind: "grid"},
 		{ID: hgChTrack, Title: "追剧", Kind: "mine"},
 	}, nil
@@ -274,12 +278,60 @@ func (h *hongguoMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		return out, nil
 	}
 	switch ch {
+	case hgChCategory:
+		return h.category(ctx, q)
 	case hgChRank:
 		return h.rank(ctx, q)
 	case hgChTrack:
 		return h.track(ctx, q.Filter)
 	}
 	return FeedPage{}, errNotFound("未知频道：" + q.Channel)
+}
+
+// category is 分类, 红果's whole library by genre, theme, order and more, as
+// on the desktop (#1582).
+func (h *hongguoMode) category(ctx context.Context, q FeedQuery) (FeedPage, error) {
+	genre := q.Filter.Get("genre")
+	// Each genre has its own ids for the same 主题, 设定 or 背景 (#1504), so their
+	// keys name the genre, and what was picked under another one is left out.
+	own := genre + "."
+	picks := map[string]string{}
+	for key := range q.Filter {
+		if row, ok := strings.CutPrefix(key, own); ok {
+			picks[row] = q.Filter.Get(key)
+		} else if !strings.Contains(key, ".") {
+			picks[key] = q.Filter.Get(key)
+		}
+	}
+	var (
+		rows     []hg.FilterRow
+		panelErr error
+		panel    sync.WaitGroup
+	)
+	if q.Cursor == "" {
+		panel.Go(func() { rows, panelErr = h.svc.ShortFilterPanel(ctx, genre) })
+	}
+	p, err := h.svc.ShortFilter(ctx, genre, picks, q.Cursor)
+	panel.Wait()
+	if err == nil {
+		err = panelErr
+	}
+	if err != nil {
+		return FeedPage{}, hgError(err)
+	}
+	more := p.HasMore && p.Cursor != "" && p.Cursor != q.Cursor
+	out := FeedPage{Items: h.cards(p.Items), NextCursor: hgNext(more, p.Cursor), HasMore: more}
+	for _, row := range rows {
+		g := FilterGroup{Key: row.Key, Label: strings.TrimPrefix(row.Name, "全部")}
+		if strings.HasPrefix(row.Key, "category_dim_") {
+			g.Key = own + row.Key
+		}
+		for _, opt := range row.Options {
+			g.Options = append(g.Options, FilterOption{Value: opt.Value, Label: opt.Name})
+		}
+		out.Filters = append(out.Filters, g)
+	}
+	return out, nil
 }
 
 var hgThemeRows = []string{"category_dim_theme", "category_dim_role", "category_dim_epoch"}
@@ -815,12 +867,7 @@ func (h *hongguoMode) trackCards(entries map[string]hg.WatchEntry, foldSeasons b
 	return out
 }
 
-func hgCoreSeriesDone(e hg.WatchEntry) bool {
-	if e.EpisodeCount <= 0 || e.EpisodeIndex < e.EpisodeCount {
-		return false
-	}
-	return e.EpisodeCount > 1 || e.Finished || (e.Duration > 0 && e.Position >= e.Duration-5*time.Second)
-}
+func hgCoreSeriesDone(e hg.WatchEntry) bool { return e.SeriesDone() }
 
 func (h *hongguoMode) trackReservations(ctx context.Context) ([]MediaCard, error) {
 	upcoming, upcomingErr := h.acct.CloudReservations(ctx, false)
@@ -953,9 +1000,18 @@ func (h *hongguoMode) entryCard(e hg.WatchEntry) MediaCard {
 	if e.EpisodeIndex > 0 {
 		c.Subtitle = "看到第" + strconv.Itoa(e.EpisodeIndex) + "集"
 	}
+	if e.Rewatching() {
+		c.Subtitle = hgCoreWatchSubtitle(hgCoreStatusDone, e, "", 1)
+	}
 	if !e.UpdatedAt.IsZero() {
 		at := e.UpdatedAt.UTC()
 		c.WatchedAt = &at
+	}
+	if badge := h.updateBadge(e.SeriesID); badge != "" {
+		c.Extra["update"] = badge
+		if next := h.updateSeriesID(e.SeriesID); next != "" {
+			c.Extra["updateSeriesId"] = next
+		}
 	}
 	return c
 }
@@ -1158,6 +1214,7 @@ func (h *hongguoMode) Detail(ctx context.Context, q DetailQuery) (Detail, error)
 			seasons = local
 		}
 	}
+	h.seenUpdate(s.ID, hg.EpisodeTotal(eps))
 	hist, _ := h.hist.Get(s.ID)
 	d := Detail{
 		Card: h.card(s), Description: s.Abstract, Tags: s.Tags, Actors: s.Actors,
@@ -1313,11 +1370,8 @@ func (h *hongguoMode) seasonAdaptationCard(ad hg.Adaptation) MediaCard {
 func (h *hongguoMode) versionAdaptationCard(ad hg.Adaptation) MediaCard {
 	s := ad.Series
 	c := h.card(s)
-	if ad.Kind == hg.AdaptationSameNovel {
-		c.Badge = "同原著不同版"
-	} else {
-		c.Badge = "同名不同版"
-	}
+	c.Badge = "同IP"
+	c.Extra["adaptationKind"] = "same_ip"
 	if len(s.Actors) > 0 {
 		actors := strings.Join(s.Actors[:min(3, len(s.Actors))], " / ")
 		c.Author = actors
@@ -1542,6 +1596,7 @@ func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayReques
 		out.IsVertical = chosen.Height > chosen.Width
 	}
 	out.Qualities = hgPlayQualities(pb, chosen, isSmart)
+	h.seenUpdate(s.ID, hg.EpisodeTotal(eps))
 	ep.Duration = adaptFirstDur(pb.Duration, ep.Duration)
 	syncWG.Wait()
 	hist, _ := h.hist.Get(s.ID)

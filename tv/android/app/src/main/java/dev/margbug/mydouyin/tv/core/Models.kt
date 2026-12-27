@@ -157,12 +157,27 @@ data class ModeInfo(
     val iconUrl: String = "",
     val isPlugin: Boolean = false,
     val layout: String = "",
+    val player: PluginPlayer = PluginPlayer(),
 ) {
     val isFeedLayout: Boolean get() = layout.equals(LAYOUT_FEED, ignoreCase = true)
 
     /** A community of posts (小红书, Instagram, 推特): each work is one post and its comments, not a film (#1484). */
     val isSocialLayout: Boolean
         get() = layout.equals(LAYOUT_WATERFALL, ignoreCase = true) || layout.equals(LAYOUT_TIMELINE, ignoreCase = true)
+}
+
+/** How a plugin asks for its works to be played (internal/plugin PlayerSpec, #1449); the user's own choice wins. */
+@Serializable
+data class PluginPlayer(val flow: String = "", val fit: String = "", val title: String = "") {
+    val hidesTitle: Boolean get() = title == "hidden"
+
+    /** The scale [fit] names, null when the plugin leaves it to the settings. */
+    val scale: VideoScaleMode?
+        get() = when (fit) {
+            "cover" -> VideoScaleMode.CROP_ZOOM
+            "contain" -> VideoScaleMode.FIT_CENTER
+            else -> null
+        }
 }
 
 @Serializable
@@ -207,8 +222,8 @@ data class MediaCard(
         (source == Mode.DOUYIN && id.startsWith("mix:")) ||
             (source == Mode.BILI && (id.startsWith("ugc_season:") || id.startsWith("fav_folder:")))
 
-    /** A directory of a MyTV site (易搜's results, an AList drive): it lists cards rather than playing (#1411). */
-    val isTvboxFolder: Boolean get() = source == Mode.TVBOX && (extra["folder"] as? JsonPrimitive)?.booleanOrNull == true
+    /** A directory of a MyTV site (易搜's results, an AList drive) or of a plugin (MyWebDAV): it lists cards rather than playing (#1411). */
+    val isFolder: Boolean get() = (extra["folder"] as? JsonPrimitive)?.booleanOrNull == true
 }
 
 @Serializable
@@ -307,7 +322,7 @@ data class ChannelTab(val id: String, val title: String, val kind: ChannelKind =
 @Serializable
 data class ChannelsResponse(
     val channels: List<ChannelTab> = emptyList(),
-    /** Every tab, hidden ones too, for 设置 to offer; only 抖音 sends it (#753). */
+    /** Every tab, hidden ones too, for 设置 to offer; only 抖音 and MyTV, whose core settings hide tabs, send it (#753). */
     val all: List<ChannelTab> = emptyList(),
 )
 
@@ -387,6 +402,12 @@ data class PostBlock(
 
 @Serializable
 data class PostBody(val title: String = "", val blocks: List<PostBlock>, val images: List<String> = emptyList())
+
+@Serializable
+data class HongguoUpdatesResult(
+    val checked: Int = 0,
+    val updated: Int = 0,
+)
 
 @Serializable
 data class Detail(
@@ -673,6 +694,8 @@ data class Comment(
     val isAuthor: Boolean = false,
     /** [text] split into runs drawn differently; empty when the text is plain. */
     val segments: List<CommentSegment> = emptyList(),
+    /** Whether `POST /modes/{mode}/comments/translate` has anything to do for [text]. */
+    val translatable: Boolean = false,
 )
 
 /** A run of a comment's text: kind is "text", "emote" (drawn from [url]), "mention", "url" or "search". */
@@ -692,6 +715,7 @@ data class CommentReply(
     val likeCount: Long = 0,
     val liked: Boolean = false,
     val segments: List<CommentSegment> = emptyList(),
+    val translatable: Boolean = false,
 )
 
 @Serializable
@@ -719,6 +743,10 @@ data class CommentLikeRequest(val id: String, val commentId: String, val like: B
 
 @Serializable
 data class CommentLikeResult(val liked: Boolean = false)
+
+/** `POST /api/v1/modes/{mode}/comments/translate`: a comment's [text], answered with the Chinese one. */
+@Serializable
+data class CommentTranslationText(val text: String)
 
 /** `GET /api/v1/modes/{mode}/emotes`: the comment emote panel's tabs. */
 @Serializable
@@ -765,6 +793,28 @@ data class PluginMarketItem(
 @Serializable
 data class PluginMarketResponse(val plugins: List<PluginMarketItem> = emptyList())
 
+@Serializable
+data class InstalledPlugin(val id: String, val label: String = "", val version: String = "")
+
+/** `POST /api/v1/plugins`: the plugin a package held. */
+@Serializable
+data class PluginInstallResult(val plugin: InstalledPlugin)
+
+/** A television on the LAN the core can send a stream to (#1587). */
+@Serializable
+data class CastDevice(val id: String, val name: String)
+
+/** What a television was sent. */
+@Serializable
+data class CastSession(val device: CastDevice, val title: String = "")
+
+/** `GET /api/v1/cast/devices`: a fresh scan, some 3 s long, and the cast under way. */
+@Serializable
+data class CastStatus(val devices: List<CastDevice> = emptyList(), val casting: CastSession? = null)
+
+@Serializable
+data class CastRequest(val sessionId: String, val deviceId: String, val title: String)
+
 /** `POST /api/v1/downloads`: one episode of a card at a quality, and the card shown while it saves. */
 @Serializable
 data class DownloadRequest(
@@ -809,10 +859,24 @@ data class DownloadItem(
     val bytesTotal: Long = 0,
     val filePath: String = "",
     val fileUrl: String = "",
+    /** The danmaku saved with the file, as [DanmakuInfo.endpoint]; empty when there are none (#1536). */
+    val danmakuEndpoint: String = "",
+    /** The title's episodes, downloaded or not; 0 when unknown. */
+    val totalEpisodes: Int = 0,
+    /** Where the episode was left; 0 at its start, or once [watched] through (#1542). */
+    val positionSec: Int = 0,
+    val durationSec: Int = 0,
+    val watched: Boolean = false,
+    val skipIntroSec: Int = 0,
+    val skipOutroSec: Int = 0,
     val error: String = "",
     val createdAt: String = "",
     val updatedAt: String = "",
 )
+
+/** The seconds left out at either end of each episode of the MyTV title [id] (#1542). */
+@Serializable
+data class TvSkipRule(val id: String, val introSec: Int = 0, val outroSec: Int = 0)
 
 @Serializable
 data class DownloadsResponse(val items: List<DownloadItem> = emptyList())
@@ -913,6 +977,14 @@ val MediaCard.relatedSearches: List<String>
 val MediaCard.authorAvatarUrl: String
     get() = if (isUserCard) cover else extra["authorAvatar"]?.jsonPrimitive?.contentOrNull.orEmpty()
 
+/** The update marker attached to a Hongguo followed-drama card after 检查更新. */
+val MediaCard.hongguoUpdateBadge: String
+    get() = if (source == Mode.HONGGUO) extra["update"]?.jsonPrimitive?.contentOrNull.orEmpty() else ""
+
+/** The new season's series id attached by core when a followed Hongguo drama has a new season. */
+val MediaCard.hongguoUpdateSeriesId: String
+    get() = if (source == Mode.HONGGUO) extra["updateSeriesId"]?.jsonPrimitive?.contentOrNull.orEmpty() else ""
+
 /** True when this card came from Hongguo's 我的预约 tab (已上线 or 待上线). */
 val MediaCard.isHongguoReservation: Boolean
     get() = source == Mode.HONGGUO && extra["isReservation"]?.jsonPrimitive?.booleanOrNull == true
@@ -984,7 +1056,12 @@ data class HistoryResponse(
     val items: List<MediaCard> = emptyList(),
     /** Every platform with a record, those past the limit included, for 观看记录's filter (#1117). */
     val modes: List<Mode> = emptyList(),
+    /** The platforms whose own history could not be read: only this device's records of them are in [items] (#1515). */
+    val failed: List<HistoryFailure> = emptyList(),
 )
+
+@Serializable
+data class HistoryFailure(val mode: Mode, val message: String = "")
 
 @Serializable
 data class SourceEntry(
@@ -1019,6 +1096,21 @@ data class AddSourceResult(
     val kind: String = "",
     val name: String = "",
 )
+
+/** `POST /api/v1/tvbox/sources/import`: pasted text, or a file's, naming any number of subscriptions (#1514). */
+@Serializable
+data class ImportSourcesRequest(val text: String, val name: String = "")
+
+@Serializable
+data class ImportSourcesResult(
+    val added: List<AddSourceResult> = emptyList(),
+    /** Subscriptions there already, or named twice. */
+    val duplicates: Int = 0,
+    val failed: List<ImportSourceFailure> = emptyList(),
+)
+
+@Serializable
+data class ImportSourceFailure(val name: String = "", val message: String = "")
 
 @Serializable
 data class TvboxSources(
@@ -1351,6 +1443,8 @@ data class TvSettings(
     val releaseSource: String = "",
     /** The hosts [releaseSource] may be, from the core. */
     val releaseSources: List<String> = emptyList(),
+    /** Plugin-market indexes besides the official one, brought by the companion sync (#1552); kept here so a save sends them back. */
+    val pluginMarketURLs: List<String> = emptyList(),
     /** 抖音, 红果短剧 and TikTok load anew each time one is switched to, not where they were left (#1154). */
     val refreshOnEnter: Boolean = false,
     /** B站空降助手 (#1140): Core asks [biliSponsorServer], a SponsorBlock-compatible server, for the segments to skip. */
@@ -1446,7 +1540,12 @@ data class CompanionStatus(
 
 /** `POST /api/v1/companion/sync`: how many config files and history rows came over. */
 @Serializable
-data class CompanionSyncResult(val files: Int = 0, val history: Int = 0)
+data class CompanionSyncResult(
+    val files: Int = 0,
+    val history: Int = 0,
+    /** The computer's plugins this device did not take, each with why (#1215). */
+    val skippedPlugins: List<String> = emptyList(),
+)
 
 @Serializable
 data class ActivateCompanionRequest(val peerId: String)
@@ -1469,6 +1568,12 @@ data class WebDavView(
     val user: String = "",
     val passwordSet: Boolean = false,
     val passphraseSet: Boolean = false,
+    val autoSync: Boolean = false,
+    /** When the last sync went through, in Unix ms; 0 for never. It sent [syncUp] items and took in [syncDown]. */
+    val syncedAt: Long = 0,
+    val syncUp: Int = 0,
+    val syncDown: Int = 0,
+    val syncError: String = "",
 )
 
 /** `PUT /api/v1/webdav`: the fields to change; null leaves one as it is. */
@@ -1479,7 +1584,12 @@ data class WebDavPatch(
     val user: String? = null,
     val password: String? = null,
     val passphrase: String? = null,
+    val autoSync: Boolean? = null,
 )
+
+/** `POST /api/v1/webdav/sync`: a sync now, or with [resumed], as the app comes back, one if it is on and due. */
+@Serializable
+data class WebDavSyncRequest(val resumed: Boolean = false)
 
 /**
  * `POST /api/v1/webdav/upload` and `/restore`: the login files and MyTV subscriptions (#1143) the folder holds, or this
@@ -1503,9 +1613,14 @@ data class ErrorDetail(
 /**
  * A read the platform held back for its verification (internal/core/errors.go VerifyChallenge): show [pageUrl],
  * fetch [probeUrl] from it until the answer is no longer held back, then `POST /auth/{mode}/verified` and retry.
+ * [probeHeaders] go with the fetch from a page that has no signing keys of its own (#1520).
  */
 @Serializable
-data class VerifyChallenge(val pageUrl: String = "", val probeUrl: String = "")
+data class VerifyChallenge(
+    val pageUrl: String = "",
+    val probeUrl: String = "",
+    val probeHeaders: Map<String, String> = emptyMap(),
+)
 
 @Serializable
 data class ErrorBody(val error: ErrorDetail = ErrorDetail())

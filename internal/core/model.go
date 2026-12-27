@@ -7,6 +7,7 @@ import (
 	"douyin/internal/bili"
 	"douyin/internal/comic"
 	"douyin/internal/media"
+	"douyin/internal/plugin"
 )
 
 // Wire JSON types shared with tv/android (Models.kt), verified by
@@ -66,6 +67,8 @@ type ModeInfo struct {
 	IconURL      string   `json:"iconUrl,omitempty"`
 	IsPlugin     bool     `json:"isPlugin,omitempty"`
 	Layout       string   `json:"layout,omitempty"` // plugin.Manifest.Layout, e.g. "waterfall"
+	// Player is how the plugin asks for its works to be played.
+	Player plugin.PlayerSpec `json:"player,omitzero"`
 }
 
 // Aspect is a card's shape.
@@ -210,6 +213,9 @@ type Comment struct {
 	// Segments is Text split into runs a client draws differently (emotes,
 	// mentions, links); empty when Text is plain.
 	Segments []CommentSegment `json:"segments,omitempty"`
+	// Translatable is whether POST /modes/{mode}/comments/translate has
+	// anything to do for Text: it is not Chinese already.
+	Translatable bool `json:"translatable,omitempty"`
 }
 
 // CommentSegment is a run of a comment's text. Kind is "text", "emote"
@@ -243,6 +249,12 @@ type CommentLikeRequest struct {
 	ID        string `json:"id"`
 	CommentID string `json:"commentId"`
 	Like      bool   `json:"like"`
+}
+
+// CommentTranslation is the body of POST /modes/{mode}/comments/translate, a
+// comment's text, and its answer, the text in Chinese.
+type CommentTranslation struct {
+	Text string `json:"text"`
 }
 
 type CommentReply struct {
@@ -296,6 +308,10 @@ type PlayRequest struct {
 	// MaxHeight caps a video's quality at this many lines when Quality names
 	// none (a phone on mobile data, #875); 0 leaves the mode's pick.
 	MaxHeight int `json:"maxHeight,omitempty"`
+	// WantQuality is the label of the quality to start in when Quality names
+	// none, live rooms too: the one so labelled, else the finest no finer
+	// than it (#1577).
+	WantQuality string `json:"wantQuality,omitempty"`
 }
 
 type Quality struct {
@@ -621,9 +637,22 @@ type DownloadItem struct {
 	BytesTotal   int64   `json:"bytesTotal"`
 	FilePath     string  `json:"filePath"`
 	FileURL      string  `json:"fileUrl"`
-	Error        string  `json:"error"`
-	CreatedAt    string  `json:"createdAt"`
-	UpdatedAt    string  `json:"updatedAt"`
+	// DanmakuEndpoint serves the danmaku saved with the file, as a
+	// session's DanmakuInfo.Endpoint does; "" when there are none.
+	DanmakuEndpoint string `json:"danmakuEndpoint"`
+	// TotalEpisodes counts the title's episodes, downloaded or not; 0 unknown.
+	TotalEpisodes int `json:"totalEpisodes"`
+	// PositionSec is where the episode was left, 0 at its start or once
+	// Watched, that is played through.
+	PositionSec int  `json:"positionSec"`
+	DurationSec int  `json:"durationSec"`
+	Watched     bool `json:"watched"`
+	// SkipIntroSec and SkipOutroSec are a PlaySession's.
+	SkipIntroSec int    `json:"skipIntroSec"`
+	SkipOutroSec int    `json:"skipOutroSec"`
+	Error        string `json:"error"`
+	CreatedAt    string `json:"createdAt"`
+	UpdatedAt    string `json:"updatedAt"`
 }
 
 type DownloadList struct {

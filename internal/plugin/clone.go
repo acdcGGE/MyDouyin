@@ -104,6 +104,7 @@ func cloneAuthSpec(in *AuthSpec) *AuthSpec {
 		PreferWebQR:     in.PreferWebQR,
 		LoginURL:        strings.Clone(in.LoginURL),
 		WarmupURL:       strings.Clone(in.WarmupURL),
+		CookieDomains:   cloneStringSlice(in.CookieDomains),
 		ClearCookies:    cloneStringSlice(in.ClearCookies),
 		VolatileCookies: cloneStringSlice(in.VolatileCookies),
 		PopupHosts:      cloneStringSlice(in.PopupHosts),
@@ -131,28 +132,6 @@ func cloneChannelSpecs(in []ChannelSpec) []ChannelSpec {
 	return out
 }
 
-func cloneCatalogTabs(in []CatalogTabSpec) []CatalogTabSpec {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]CatalogTabSpec, len(in))
-	for i, tab := range in {
-		out[i] = CatalogTabSpec{
-			ID:          strings.Clone(tab.ID),
-			Title:       strings.Clone(tab.Title),
-			Icon:        strings.Clone(tab.Icon),
-			ShowFilters: cloneStringSlice(tab.ShowFilters),
-		}
-		if len(tab.Filters) > 0 {
-			out[i].Filters = make(map[string]string, len(tab.Filters))
-			for k, v := range tab.Filters {
-				out[i].Filters[strings.Clone(k)] = strings.Clone(v)
-			}
-		}
-	}
-	return out
-}
-
 func cloneRouteSpecs(in []RouteSpec) []RouteSpec {
 	if len(in) == 0 {
 		return nil
@@ -174,7 +153,7 @@ func cloneManifest(m Manifest) Manifest {
 		&out.ID, &out.Version, &out.Name, &out.Label, &out.Group,
 		&out.AccentColor, &out.Layout, &out.CardAspect, &out.Entry, &out.Icon, &out.IconPNG,
 		&out.SearchHint, &out.SourceDir,
-		&out.Network.LoginURL, &out.Network.BaseURL, &out.Network.ProxyPolicy, &out.Network.ImageReferer,
+		&out.Network.LoginURL, &out.Network.BaseURL, &out.Network.ProxyPolicy, &out.Network.ImageReferer, &out.Network.UserAgent,
 		&out.Open.IDPattern,
 	} {
 		*s = strings.Clone(*s)
@@ -182,7 +161,6 @@ func cloneManifest(m Manifest) Manifest {
 	out.Aliases = cloneStringSlice(m.Aliases)
 	out.Capabilities = cloneStringSlice(m.Capabilities)
 	out.Channels = cloneChannelSpecs(m.Channels)
-	out.CatalogTabs = cloneCatalogTabs(m.CatalogTabs)
 	out.Routes = cloneRouteSpecs(m.Routes)
 	out.CatalogFilters = cloneFilterGroups(m.CatalogFilters)
 	out.ShortSortOptions = cloneFilterOptions(m.ShortSortOptions)
@@ -557,6 +535,7 @@ func cloneWorkDetail(wd WorkDetail) WorkDetail {
 		TotalEpisodeCount:   wd.TotalEpisodeCount,
 		EpisodeProgressText: strings.Clone(wd.EpisodeProgressText),
 		Variants:            vars,
+		Related:             cloneCatalogCards(wd.Related),
 		Tags:                cloneTagLinks(wd.Tags),
 		Social:              cloneNoteSocial(wd.Social),
 	}
@@ -804,38 +783,16 @@ func cloneCommentsPage(in CommentsPage) CommentsPage {
 		}
 	}
 	return CommentsPage{
-		Comments:     comments,
-		Cursor:       strings.Clone(in.Cursor),
-		HasMore:      in.HasMore,
-		RootID:       strings.Clone(in.RootID),
-		Replies:      cloneCommentReplyItems(in.Replies),
-		ReplyCursor:  strings.Clone(in.ReplyCursor),
-		ReplyHasMore: in.ReplyHasMore,
+		Comments:      comments,
+		Cursor:        strings.Clone(in.Cursor),
+		HasMore:       in.HasMore,
+		RootID:        strings.Clone(in.RootID),
+		Replies:       cloneCommentReplyItems(in.Replies),
+		AvatarsCursor: strings.Clone(in.AvatarsCursor),
+		Avatars:       cloneStringMap(in.Avatars),
+		ReplyCursor:   strings.Clone(in.ReplyCursor),
+		ReplyHasMore:  in.ReplyHasMore,
 	}
-}
-
-func cloneLiveSidePage(in LiveSidePage) LiveSidePage {
-	var out LiveSidePage
-	if in.Users != nil {
-		out.Users = make([]LiveUser, len(in.Users))
-		for i, u := range in.Users {
-			u.ID = strings.Clone(u.ID)
-			u.Name = strings.Clone(u.Name)
-			u.Avatar = strings.Clone(u.Avatar)
-			u.Note = strings.Clone(u.Note)
-			u.MedalClub = strings.Clone(u.MedalClub)
-			out.Users[i] = u
-		}
-	}
-	if in.Gifts != nil {
-		out.Gifts = make([]LiveGift, len(in.Gifts))
-		for i, g := range in.Gifts {
-			g.Name = strings.Clone(g.Name)
-			g.Pic = strings.Clone(g.Pic)
-			out.Gifts[i] = g
-		}
-	}
-	return out
 }
 
 func cloneComicPage(in ComicPage) ComicPage {

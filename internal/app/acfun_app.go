@@ -2732,7 +2732,7 @@ func (a *app) acfunOpenWebPage(d *acfunApp, title, pageURL string) {
 		return
 	}
 	a.acfunCloseWebPage(d)
-	v, err := a.win.NewWebView(mygo.WebViewOptions{
+	v, err := newWebView(a.win, mygo.WebViewOptions{
 		URL:  pageURL,
 		Page: acfunWebViewPageOptions(),
 	})

@@ -567,6 +567,9 @@ func (s *scriptInstance) hostGlobals(w *runtimeWorker) map[string]any {
 				"proxyUrl": proxyURL,
 				"direct":   direct,
 			}
+			if ua := s.manifest.Network.UserAgent; ua != "" {
+				cfg["userAgent"] = ua
+			}
 			if !s.legacyHostConfig {
 				cfg["hevcAudioProbe"] = true
 				cfg["cctvH5E"] = media.H5EAvailable()
@@ -1422,6 +1425,7 @@ func (s *scriptInstance) Comments(ctx context.Context, workID, cursor, rootComme
 		return []moejs.Value{
 			moejs.String(workID), moejs.String(cursor),
 			moejs.String(rootCommentID), moejs.String(replyCursor),
+			moejs.Bool(ctx.Value(avatarsLaterKey{}) != nil),
 		}, nil
 	}, &out)
 	if err != nil {
@@ -1462,6 +1466,11 @@ func (s *scriptInstance) UserProfile(ctx context.Context, userID string) (UserPr
 	return cloneUserProfile(out), nil
 }
 
+// HasTranslate reports whether the compiled plugin exports a translate hook.
+func (s *scriptInstance) HasTranslate() bool {
+	return s != nil && s.compiled != nil && s.compiled.hooks.translate.ok
+}
+
 // Translate implements Translator when the plugin exports a translate hook.
 func (s *scriptInstance) Translate(ctx context.Context, targetID, destLang string) (PostTranslation, error) {
 	if !s.compiled.hooks.translate.ok {
@@ -1496,31 +1505,6 @@ func (s *scriptInstance) Interact(ctx context.Context, workID, action string, on
 	}
 	return s.callHook(ctx, s.compiled.hooks.interact, func(*moejs.Runtime) ([]moejs.Value, error) {
 		return []moejs.Value{moejs.String(workID), moejs.String(action), moejs.Bool(on)}, nil
-	}, nil)
-}
-
-// LiveSide implements LiveSideProvider when the plugin exports a liveSide hook.
-func (s *scriptInstance) LiveSide(ctx context.Context, workID, tab string) (LiveSidePage, error) {
-	if !s.compiled.hooks.liveSide.ok {
-		return LiveSidePage{}, ErrUnsupported
-	}
-	var out LiveSidePage
-	err := s.callHook(ctx, s.compiled.hooks.liveSide, func(*moejs.Runtime) ([]moejs.Value, error) {
-		return []moejs.Value{moejs.String(workID), moejs.String(tab)}, nil
-	}, &out)
-	if err != nil {
-		return LiveSidePage{}, err
-	}
-	return cloneLiveSidePage(out), nil
-}
-
-// SendLiveGift implements LiveGifter when the plugin exports a sendLiveGift hook.
-func (s *scriptInstance) SendLiveGift(ctx context.Context, workID string, giftID int64, count int) error {
-	if !s.compiled.hooks.sendLiveGift.ok {
-		return ErrUnsupported
-	}
-	return s.callHook(ctx, s.compiled.hooks.sendLiveGift, func(*moejs.Runtime) ([]moejs.Value, error) {
-		return []moejs.Value{moejs.String(workID), moejs.Number(float64(giftID)), moejs.Number(float64(count))}, nil
 	}, nil)
 }
 

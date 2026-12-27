@@ -111,7 +111,9 @@ const (
 	dyVODStaleTTL            = 10 * time.Minute
 	dyDislikesFile           = "douyin-disliked.json"
 	maxDouyinDislikes        = 500
-	dyFilteredPages          = 3 // pages in a row a feed's filters may empty before it answers with none
+	dyFeedSeenFile           = "douyin-feed-seen.json"
+	maxDouyinFeedSeen        = 3000 // as many as the desktop keeps
+	dyFilteredPages          = 3    // pages in a row a feed's filters may empty before it answers with none
 )
 
 // dyMode is MyDouyin: dy's client, its writes through the broker's page
@@ -140,6 +142,9 @@ type dyMode struct {
 	disliked       []string // newest first, replaced only after a successful write
 	dm             dyDMState
 
+	seenMu   sync.Mutex
+	feedSeen []string // what 推荐 and App 推荐 showed, oldest first
+
 	emojiMu        sync.Mutex
 	emojiList      []dy.Emoji
 	emojiMap       map[string]string
@@ -162,7 +167,12 @@ func newDYMode(e *env) (adapter, error) {
 	if raw, err := os.ReadFile(filepath.Join(e.dataDir, dyDislikesFile)); err == nil && json.Unmarshal(raw, &disliked) != nil {
 		disliked = nil
 	}
+	var seen []string
+	if raw, err := os.ReadFile(filepath.Join(e.dataDir, dyFeedSeenFile)); err == nil && json.Unmarshal(raw, &seen) != nil {
+		seen = nil
+	}
 	return &dyMode{
+		feedSeen:  seen,
 		disliked:  disliked[:min(len(disliked), maxDouyinDislikes)],
 		e:         e,
 		c:         c,
@@ -350,6 +360,10 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	switch q.Channel {
 	case "", "recommend":
 		start = func() dy.Pager[dy.Video] { return m.api().Feed }
+		if q.Filter.Get("orient") == "portrait" {
+			pageKey = "recommend:portrait"
+			start = func() dy.Pager[dy.Video] { return dyPortraitFeed(m.api().AppRecommend(), m.api().Feed) }
+		}
 	case "app":
 		start = m.api().AppRecommend
 	case "picks":
@@ -391,8 +405,19 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	if err != nil {
 		return FeedPage{}, dyErr(err)
 	}
+	var repeats []MediaCard
+	if dyRecommends(q.Channel) {
+		readPage := read
+		read = func(cursor string) ([]dy.Video, []MediaCard, string, error) {
+			vs, cards, next, err := readPage(cursor)
+			fresh, shown := m.takeUnseen(cards)
+			repeats = prependUniqueCards(repeats, shown)
+			return vs, fresh, next, err
+		}
+		items, repeats = m.takeUnseen(items)
+	}
 	// An empty page would end a client's list: read on past one whose every
-	// video is left out, such as a blocked author's (#1373).
+	// video is left out, such as a blocked author's (#1373) or one shown before.
 	for range dyFilteredPages {
 		if len(items) > 0 || len(vs) == 0 || next == "" {
 			break
@@ -402,6 +427,9 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 			break // next still reads that page
 		}
 		vs, items, next = more, cards, cursor
+	}
+	if len(items) == 0 {
+		items = repeats // nothing new in all of them: better seen before than an empty 推荐
 	}
 	if q.Channel == "picks" {
 		for i := range items {
@@ -430,13 +458,75 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	return FeedPage{Items: items, Filters: filters, NextCursor: next, HasMore: next != ""}, nil
 }
 
+// dyPortraitFeed is 推荐 for a client whose 推荐画幅 is 仅竖屏: the App's
+// recommendations, 36 of 47 of them portrait where the web's were 5 of 49
+// (measured 2026-12-26 as a visitor, 8 pages each), which left a client most
+// pages empty (#1583). Once the App's fail or end, the web's go on.
+func dyPortraitFeed(app, web dy.Pager[dy.Video]) dy.Pager[dy.Video] {
+	onWeb := false
+	return func() ([]dy.Video, error) {
+		if !onWeb {
+			if vs, err := app(); err == nil && len(vs) > 0 {
+				return vs, nil
+			}
+			onWeb = true
+		}
+		return web()
+	}
+}
+
+// dyRecommends reports whether channel is 推荐 or App 推荐, which follow the same rules.
+func dyRecommends(channel string) bool {
+	return channel == "" || channel == "recommend" || channel == "app"
+}
+
+// takeUnseen parts cards into those 推荐 has not shown before, in this run or
+// an earlier one, which it writes down as shown, and the rest. Douyin leaves
+// out only what it served lately or was told is watched, so a video came back
+// after a refresh or a restart (#1521), as on the desktop (#192). A live room
+// goes on, and may well be worth showing again.
+func (m *dyMode) takeUnseen(cards []MediaCard) (fresh, shown []MediaCard) {
+	m.seenMu.Lock()
+	defer m.seenMu.Unlock()
+	seen := make(map[string]bool, len(m.feedSeen))
+	for _, id := range m.feedSeen {
+		seen[id] = true
+	}
+	before := len(m.feedSeen)
+	for _, card := range cards {
+		if seen[card.ID] {
+			shown = append(shown, card)
+			continue
+		}
+		fresh = append(fresh, card)
+		if !card.IsLive {
+			seen[card.ID] = true
+			m.feedSeen = append(m.feedSeen, card.ID)
+		}
+	}
+	if len(m.feedSeen) == before {
+		return fresh, shown
+	}
+	m.feedSeen = slices.Clone(m.feedSeen[max(0, len(m.feedSeen)-maxDouyinFeedSeen):])
+	if m.e.dataDir != "" {
+		raw, err := json.Marshal(m.feedSeen)
+		if err == nil {
+			err = writeFileAtomic(filepath.Join(m.e.dataDir, dyFeedSeenFile), raw)
+		}
+		if err != nil {
+			log.Printf("dy: keep what 推荐 showed: %v", err)
+		}
+	}
+	return fresh, shown
+}
+
 // feedCards is vs as channel's cards. 推荐, App 推荐 and 精选 leave out 不感兴趣's
 // videos, one by one, and live rooms where 跳过直播 is on. As on the desktop
 // (#908, #909), the first two also leave out 已屏蔽作者's and, where 跳过广告带货
 // is on, ads, which 精选 does only when asked to (#1373). 屏蔽关键词 work in all
 // three (#1479); what the viewer asked for (搜索, 作者主页, 历史...) keeps them.
 func (m *dyMode) feedCards(ctx context.Context, channel string, vs []dy.Video) []MediaCard {
-	feed := channel == "" || channel == "recommend" || channel == "app"
+	feed := dyRecommends(channel)
 	if !feed && channel != "picks" {
 		return m.cards(ctx, vs, false)
 	}
@@ -1351,7 +1441,7 @@ func (m *dyMode) readErr(err error) error {
 			Code:    "need_verify",
 			Message: "抖音要求先完成验证：在本机打开抖音页面完成验证后会自动重试，也可以在配对的电脑上打开 MyDouyin 刷一下抖音再试",
 			Action:  ActionCompanion,
-			Verify:  &VerifyChallenge{PageURL: dy.LoginURL, ProbeURL: ve.URL},
+			Verify:  &VerifyChallenge{PageURL: dy.LoginURL, ProbeURL: ve.URL, ProbeHeaders: ve.Headers},
 		}
 	}
 	return dyErr(err)
@@ -2712,6 +2802,7 @@ func shortComment(e *env, mode Mode, c dy.Comment) Comment {
 	return Comment{
 		ID: c.ID, Author: c.Author, Avatar: e.ImageURL(mode, c.Avatar), Text: c.Text, Images: images,
 		TimeText: when, Location: c.Place, ReplyTo: c.ReplyTo, LikeCount: int64(c.Likes), Liked: c.Liked, ReplyCount: int64(c.Replies),
+		Translatable: mode == ModeTikTok && needsTranslation(c.Text),
 	}
 }
 

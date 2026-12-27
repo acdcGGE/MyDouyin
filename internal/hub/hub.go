@@ -26,7 +26,7 @@ const (
 	Fanqie   Source = "fanqie"
 	Live     Source = "live"
 	Ximalaya Source = "ximalaya"
-	Acfun    Source = "acfun"
+	Acfun    Source = "myacfun" // built-in MyAcFun full mode; the upstream acfun plugin uses "acfun"
 	Dongpian Source = "dongpian"
 	Weread   Source = "weread"
 )

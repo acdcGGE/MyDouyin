@@ -116,7 +116,7 @@ func TestAPIRequiresTheTokenAndAnswersTheEnvelope(t *testing.T) {
 	}
 	var ms struct{ Modes []ModeInfo }
 	call(t, c, "GET", "/api/v1/modes", nil, &ms)
-	if len(ms.Modes) != 13 || ms.Modes[0].ID != ModeTVBox || ms.Modes[0].AccentColor != "#0EA5E9" || ms.Modes[7].ID != ModeLive || ms.Modes[8].ID != ModeFanqie || ms.Modes[9].ID != ModeXimalaya || ms.Modes[10].ID != ModeDongpian || string(ms.Modes[11].ID) != "myacfun" || !ms.Modes[11].IsPlugin || ms.Modes[12].ID != ModeWeread || ms.Modes[12].AccentColor != "#1B6FF2" {
+	if len(ms.Modes) != 12 || ms.Modes[0].ID != ModeTVBox || ms.Modes[0].AccentColor != "#0EA5E9" || ms.Modes[7].ID != ModeLive || ms.Modes[8].ID != ModeFanqie || ms.Modes[9].ID != ModeXimalaya || ms.Modes[10].ID != ModeDongpian || ms.Modes[11].ID != ModeWeread || ms.Modes[11].AccentColor != "#1B6FF2" {
 		t.Fatalf("modes = %+v", ms.Modes)
 	}
 	if st := call(t, c, "GET", "/api/v1/modes/nope/feed", nil, &env); st != 404 || env.Error.Code != "not_found" {
@@ -545,7 +545,7 @@ func BenchmarkMergedHistory(b *testing.B) {
 	ctx := context.Background()
 	b.ResetTimer()
 	for b.Loop() {
-		got := c.mergedHistory(ctx)
+		got, _ := c.mergedHistory(ctx)
 		if len(got) == 0 {
 			b.Fatal("empty mergedHistory")
 		}
@@ -651,8 +651,8 @@ func TestLivePlayKeepsAGridOnlyWithKeepLive(t *testing.T) {
 		released []string
 	}{
 		{"default", false, 3, []string{"room-1", "room-2"}},
-		{"keepLive grid of 4", true, 4, nil},
-		{"keepLive 5th", true, 5, []string{"room-1"}},
+		{"keepLive grid of 4 with one switching", true, 5, nil},
+		{"keepLive 6th", true, 6, []string{"room-1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := startCore(t, Config{})

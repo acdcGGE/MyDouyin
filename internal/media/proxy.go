@@ -74,6 +74,11 @@ type StreamOptions struct {
 	preloadHead   bool // a background MP4 probe must not download past its cached prefix
 	// SourceReader uses the Windows file decoder for a VOD that Media Engine rejects.
 	SourceReader bool
+	// SoftwareDecode plays a Windows VOD MP4 through Source Reader, which has
+	// no GPU to decode with, reading the stream as it plays: for a GPU driver
+	// that drops pictures under Media Engine (#1441). What Source Reader does
+	// not open plays in Media Engine.
+	SoftwareDecode bool
 	// ManualReaderFallback leaves the retry to a caller that also manages
 	// alternative renditions, so the same MP4 isn't downloaded twice.
 	ManualReaderFallback bool
@@ -1048,6 +1053,14 @@ func fetch(client *http.Client, req *http.Request) (*http.Response, error) {
 					return errors.New("stopped after 10 redirects")
 				}
 				prev := via[len(via)-1]
+				if carryCookieAcrossRedirect(prev.URL, next.URL) {
+					if cookies := prev.Header.Values("Cookie"); len(cookies) > 0 {
+						next.Header.Del("Cookie")
+						for _, cookie := range cookies {
+							next.Header.Add("Cookie", cookie)
+						}
+					}
+				}
 				if next.URL != nil && prev.URL != nil && !strings.EqualFold(next.URL.Host, prev.URL.Host) {
 					host := strings.ToLower(next.URL.Host)
 					hopMu.Lock()
@@ -1939,6 +1952,26 @@ func ExposeLANProxy(ctx context.Context, source string, opts StreamOptions, vod 
 	return lanProxy.registerAt(ctx, ip, source, opts, vod)
 }
 
+// ExposeLANCoreProxy is ExposeLANProxy for what the core plays: split DASH and
+// SABR tracks go out muxed, and a live FLV or endless MPEG-TS cut into HLS,
+// which a television opens where it does not open those.
+func ExposeLANCoreProxy(ctx context.Context, source string, opts StreamOptions, vod bool, targetHost string) (string, func(), error) {
+	ip, err := lanIPFor(targetHost)
+	if err != nil {
+		return "", nil, err
+	}
+	// iOS may have taken the listener's socket back while the app was in the
+	// background (EnsureLoopbackAlive).
+	if _, err := lanProxy.EnsureLoopbackAlive(); err != nil {
+		return "", nil, err
+	}
+	opts.passthrough = vod
+	if muxed, ok := muxedForExternal(opts); ok {
+		opts = muxed
+	}
+	return lanProxy.registerAt(ctx, ip, source, opts, vod)
+}
+
 // lanIPFor returns this machine's IPv4 address on the route to targetHost (a
 // host or host:port; "" means the SSDP multicast group). Dialing UDP sends
 // nothing, it only picks the route.
@@ -2084,7 +2117,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		sp, serr := newSABRPlan(ctx, routeCtx, client, opts.SABR, hdrs)
 		if serr != nil {
 			routeCancel()
-			return "", nil, serr
+			return "", nil, &SourceError{serr}
 		}
 		route.sabr = sp
 		if opts.SABR.Live {
@@ -3771,15 +3804,26 @@ func isSensitiveHeader(name string) bool {
 		strings.EqualFold(name, "Proxy-Authorization")
 }
 
+func carryCookieAcrossRedirect(from, to *url.URL) bool {
+	return from != nil && to != nil && from.Scheme == "https" && to.Scheme == "https" &&
+		((IsTikTokMediaHost(from.Hostname()) && IsTikTokMediaHost(to.Hostname())) ||
+			(isUCMediaHost(from.Hostname()) && isUCMediaHost(to.Hostname())))
+}
+
+func isUCMediaHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	return h == "uc.cn" || strings.HasSuffix(h, ".uc.cn")
+}
+
 // applyHeaders sets the route's headers on a request to target. Credentials
-// go only to the source's own host, except that a TikTok route's Cookie goes
-// on to TikTok's other hosts over HTTPS: its play address redirects from
-// www.tiktok.com to a CDN host that answers 403 without it (#1063).
+// go only to the source's own host, except that a TikTok or UC route's Cookie
+// goes on to its other HTTPS hosts when the play address redirects to a CDN.
 func (r *proxyRoute) applyHeaders(dst http.Header, target *url.URL) {
 	sameHost := target != nil && r.sourceHost != "" && strings.EqualFold(target.Hostname(), r.sourceHost)
 	tiktok := target != nil && target.Scheme == "https" && IsTikTokMediaHost(r.sourceHost) && IsTikTokMediaHost(target.Hostname())
+	uc := target != nil && target.Scheme == "https" && isUCMediaHost(r.sourceHost) && isUCMediaHost(target.Hostname())
 	for k, v := range r.headers {
-		if !sameHost && isSensitiveHeader(k) && !(tiktok && strings.EqualFold(k, "Cookie")) {
+		if !sameHost && isSensitiveHeader(k) && !((tiktok || uc) && strings.EqualFold(k, "Cookie")) {
 			continue
 		}
 		dst.Set(k, v)

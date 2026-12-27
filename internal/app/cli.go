@@ -678,7 +678,7 @@ func parseCLIModeWithRegistry(token string, reg *plugin.Registry) (appMode, bool
 		return modeBili, true
 	case "yt", "youtube":
 		return modeYouTube, true
-	case "acfun", "myacfun", "a站", "ac":
+	case "myacfun":
 		return modeAcfun, true
 	case "rr", "renren", "rrtv", "rrsp", "人人":
 		return modeRenren, true

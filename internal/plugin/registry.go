@@ -147,7 +147,6 @@ func lookupBuiltinFactory(id string) (Factory, bool) {
 // Plugin Market seed bundles installed on demand via SeedMarketItems/BuiltinBundle.
 var preinstalledBuiltins = map[string]bool{
 	"dongpian": true,
-	"myacfun":  true,
 	"weread":   true,
 }
 
@@ -208,7 +207,8 @@ func readManifestFromFS(fsys fs.FS, builtin bool, sourceDir string) (Manifest, e
 	}
 	if pngPath := strings.TrimSpace(m.IconPNG); pngPath != "" {
 		if clean, err := cleanPluginRelPath(pngPath); err == nil {
-			m.PNGBytes, _ = fs.ReadFile(fsys, clean)
+			rawPNG, _ := fs.ReadFile(fsys, clean)
+			m.PNGBytes = NormalizeIconPNG(rawPNG)
 		}
 	}
 	for _, ch := range m.Channels {
@@ -717,6 +717,9 @@ func (r *Registry) Install(b Bundle) (Manifest, error) {
 	}
 	if bid := strings.TrimSpace(b.ID); bid != "" && bid != m.ID {
 		return Manifest{}, fmt.Errorf("plugin: bundle id %q does not match manifest id %q", bid, m.ID)
+	}
+	if err := m.CheckHost(); err != nil {
+		return Manifest{}, err
 	}
 
 	// Validate file paths and compile/link the TypeScript or JavaScript module graph

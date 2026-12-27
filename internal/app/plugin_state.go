@@ -28,6 +28,7 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
+	"douyin/internal/yt"
 )
 
 const (
@@ -149,7 +150,7 @@ func decodePluginLogoBitmap(raw []byte) *ui.Bitmap {
 		if existing != nil {
 			return existing
 		}
-		if bmp, err := ui.DecodeBitmap(raw); err == nil && bmp != nil {
+		if bmp, err := ui.DecodeBitmap(plugin.NormalizeIconPNG(raw)); err == nil && bmp != nil {
 			pluginModesMu.Lock()
 			if cur := pluginBitmapsByHash[sum]; cur != nil {
 				pluginModesMu.Unlock()
@@ -215,10 +216,6 @@ func pluginSubtitle(m plugin.Manifest) string {
 		catalogLbl = "分类"
 	} else if m.EffectiveGroup() == plugin.GroupReadListen || strings.TrimSpace(m.ID) == "radio" {
 		catalogLbl = "电台库"
-	} else if len(m.CatalogTabs) > 0 {
-		if t := strings.TrimSpace(m.CatalogTabs[0].Title); t != "" {
-			catalogLbl = t
-		}
 	}
 	parts := []string{pluginDisplayLabel(m)}
 	for _, entry := range []struct {
@@ -609,6 +606,7 @@ type pluginApp struct {
 	id       string
 	manifest plugin.Manifest
 	inst     plugin.Instance
+	openErr  string // why inst is nil
 	hist     *plugin.HistoryStore
 	proxyURL string
 	img      *images
@@ -646,7 +644,6 @@ type pluginApp struct {
 	homePreload   pluginHomePreload
 
 	catFilters         map[string]string
-	catTab             string // active manifest.CatalogTabs entry ("" = plain catalog)
 	catalog            *pluginCardList
 	dynChannels        []plugin.ChannelSpec
 	dynChannelsLoaded  bool
@@ -729,13 +726,9 @@ func newPluginApp(id string, manifest plugin.Manifest, inst plugin.Instance, his
 		calDay:       "全部",
 		suggestDelay: pluginSuggestDelay,
 	}
-	if tabs := p.catalogTabs(); len(tabs) > 0 {
-		p.applyCatalogTab(tabs[0])
-	} else {
-		for _, fg := range p.catalogBaseFilterGroups() {
-			if len(fg.Options) > 0 {
-				p.catFilters[fg.Key] = fg.Options[0].Value
-			}
+	for _, fg := range p.catalogFilterGroups() {
+		if len(fg.Options) > 0 {
+			p.catFilters[fg.Key] = fg.Options[0].Value
 		}
 	}
 	if sOpts := p.shortSortOptions(); len(sOpts) > 0 {
@@ -888,64 +881,7 @@ func (p *pluginApp) resetCatalogFiltersForChannel(ch plugin.ChannelSpec) {
 	}
 }
 
-func (p *pluginApp) catalogTabs() []plugin.CatalogTabSpec {
-	if p == nil {
-		return nil
-	}
-	return p.manifest.CatalogTabs
-}
-
-func (p *pluginApp) catalogTab(id string) (plugin.CatalogTabSpec, bool) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return plugin.CatalogTabSpec{}, false
-	}
-	for _, tab := range p.catalogTabs() {
-		if strings.TrimSpace(tab.ID) == id {
-			return tab, true
-		}
-	}
-	return plugin.CatalogTabSpec{}, false
-}
-
-// activeCatalogTab is the dock tab the catalog is showing; a tabbed plugin
-// with no pick yet starts on its first tab.
-func (p *pluginApp) activeCatalogTab() (plugin.CatalogTabSpec, bool) {
-	if p == nil {
-		return plugin.CatalogTabSpec{}, false
-	}
-	if tab, ok := p.catalogTab(p.catTab); ok {
-		return tab, true
-	}
-	tabs := p.catalogTabs()
-	if len(tabs) == 0 {
-		return plugin.CatalogTabSpec{}, false
-	}
-	return tabs[0], true
-}
-
-// applyCatalogTab switches the catalog to tab: its filters land on top of the
-// first option of every catalog filter group so the filter pills keep a value.
-func (p *pluginApp) applyCatalogTab(tab plugin.CatalogTabSpec) {
-	if p == nil {
-		return
-	}
-	p.catTab = strings.TrimSpace(tab.ID)
-	filters := map[string]string{}
-	for _, fg := range p.catalogBaseFilterGroups() {
-		if len(fg.Options) > 0 {
-			filters[fg.Key] = fg.Options[0].Value
-		}
-	}
-	for k, v := range tab.Filters {
-		if k = strings.TrimSpace(k); k != "" {
-			filters[k] = v
-		}
-	}
-	p.catFilters = filters
-}
-
-func (p *pluginApp) catalogBaseFilterGroups() []plugin.FilterGroup {
+func (p *pluginApp) catalogFilterGroups() []plugin.FilterGroup {
 	if p != nil {
 		if ch, ok := p.activeCatalogChannel(); ok {
 			if len(ch.Filters) > 0 {
@@ -961,30 +897,6 @@ func (p *pluginApp) catalogBaseFilterGroups() []plugin.FilterGroup {
 		}
 	}
 	return defaultPluginCatalogFilters
-}
-
-func (p *pluginApp) catalogFilterGroups() []plugin.FilterGroup {
-	groups := p.catalogBaseFilterGroups()
-	tab, ok := p.activeCatalogTab()
-	if !ok {
-		return groups
-	}
-	if len(tab.ShowFilters) == 0 {
-		return nil
-	}
-	show := make(map[string]bool, len(tab.ShowFilters))
-	for _, k := range tab.ShowFilters {
-		if k = strings.TrimSpace(k); k != "" {
-			show[k] = true
-		}
-	}
-	var out []plugin.FilterGroup
-	for _, fg := range groups {
-		if show[strings.TrimSpace(fg.Key)] {
-			out = append(out, fg)
-		}
-	}
-	return out
 }
 
 func (p *pluginApp) channelAspectFor(ids ...string) string {
@@ -1115,6 +1027,9 @@ func (p *pluginApp) initImages(a *app) {
 		Transport: tr,
 		Timeout:   15 * time.Second,
 	}
+	if pluginIsRedditTimeline(p) && !testing.Testing() {
+		p.tl.host.svc = yt.New(yt.Config{HTTPClient: hc})
+	}
 	referer := strings.TrimSpace(p.manifest.Network.ImageReferer)
 	pid := p.id
 	im := newImages(func(ref string) ([]byte, error) {
@@ -1142,6 +1057,10 @@ func (p *pluginApp) initImages(a *app) {
 			if host != "127.0.0.1" && host != "localhost" && host != "::1" {
 				return nil, fmt.Errorf("plugin %s: external image disabled in unit test", pid)
 			}
+		}
+		referer := referer
+		if hostMatchesDomain(strings.ToLower(u.Hostname()), "hdslb.com") {
+			referer = "" // Bilibili's pictures, in a link's card, refuse another site's
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -1226,8 +1145,9 @@ func (a *app) ensurePlugin(id string) *pluginApp {
 		return a.plugins[id]
 	}
 	inst, err := reg.Open(id)
+	openErr := ""
 	if err != nil {
-		inst = nil
+		inst, openErr = nil, err.Error()
 	}
 	var hist *plugin.HistoryStore
 	if inst != nil {
@@ -1240,7 +1160,7 @@ func (a *app) ensurePlugin(id string) *pluginApp {
 		a.plugins = map[string]*pluginApp{}
 	}
 	if existing := a.plugins[id]; existing != nil {
-		existing.manifest = m
+		existing.manifest, existing.openErr = m, openErr
 		if inst != nil && existing.inst != inst {
 			if existing.webSession != nil {
 				existing.closeWebLogin()
@@ -1254,6 +1174,8 @@ func (a *app) ensurePlugin(id string) *pluginApp {
 		return existing
 	}
 	p := newPluginApp(id, m, inst, hist, a.proxyURL)
+	p.openErr = openErr
+	a.startInstance(p)
 	p.initImages(a)
 	a.plugins[id] = p
 	return p
@@ -1457,7 +1379,7 @@ func (a *app) pluginEscape() bool {
 			}
 		}
 	}
-	if a.theater || a.fullScreen() {
+	if a.enlarged() {
 		a.setFullScreen(false)
 		return true
 	}
@@ -1489,32 +1411,6 @@ func (a *app) pluginSelectRootFor(p *pluginApp, root pluginRootKind) {
 	if sameRoot {
 		a.pluginRefreshRootFor(p)
 		return
-	}
-	a.pluginEnsureLoadedFor(p)
-}
-
-// pluginSelectCatalogTabFor switches a catalog plugin to one of its dock tabs
-// (视频 / 文章 / 直播 / 剧场 …), popping any open page first.
-func (a *app) pluginSelectCatalogTabFor(p *pluginApp, tabID string) {
-	if p == nil {
-		return
-	}
-	tab, ok := p.catalogTab(tabID)
-	if !ok {
-		return
-	}
-	same := len(p.stack) == 0 && p.root == pluginRootCatalog && p.catTab == strings.TrimSpace(tab.ID)
-	for len(p.stack) > 0 {
-		a.pluginPopFor(p)
-	}
-	p.root = pluginRootCatalog
-	p.applyCatalogTab(tab)
-	if same {
-		a.pluginRefreshRootFor(p)
-		return
-	}
-	if p.catalog != nil {
-		p.catalog.reset()
 	}
 	a.pluginEnsureLoadedFor(p)
 }
@@ -2025,6 +1921,9 @@ func (a *app) pluginSearchFor(p *pluginApp, raw string) {
 	if top := p.top(); top != nil && top.kind == pluginPageSearch && top.list == "" {
 		top.query = q
 		top.title = q
+		if pluginIsTimeline(p) && top.sort == "" {
+			top.sort = pluginTimelineDefaultSearchSort(p)
+		}
 		if top.search == nil {
 			top.search = newPluginCardList()
 		}
@@ -2035,7 +1934,7 @@ func (a *app) pluginSearchFor(p *pluginApp, raw string) {
 		kind:   pluginPageSearch,
 		title:  q,
 		query:  q,
-		sort:   onOff(pluginIsTimeline(p), "Top", ""),
+		sort:   onOff(pluginIsTimeline(p), pluginTimelineDefaultSearchSort(p), ""),
 		search: newPluginCardList(),
 	}
 	p.push(pg)
@@ -2082,7 +1981,11 @@ func (a *app) pluginLoadSearchPage(p *pluginApp, pg *pluginPage, more bool) {
 				bq.Limit = pluginCatalogPageLimit
 			}
 		} else if list != "" {
-			bq = plugin.BrowseQuery{Page: reqPage, Limit: pluginCatalogPageLimit, Filters: map[string]string{"list": list}}
+			listSort := sort
+			if listSort == "" && strings.HasPrefix(list, "sub:") {
+				listSort = "hot"
+			}
+			bq = plugin.BrowseQuery{Sort: listSort, Page: reqPage, Limit: pluginCatalogPageLimit, Filters: map[string]string{"list": list}}
 		}
 		res, err := inst.BrowseCatalog(ctx, bq)
 		cancel()
@@ -2504,6 +2407,7 @@ func (a *app) pluginReloadAfterAuth(p *pluginApp) {
 		p.tl.transFetched = nil
 		p.tl.transBusy = nil
 		p.tl.transErr = nil
+		p.tl.host.queue = nil
 	} else if p.catalog != nil {
 		p.catalog.reset()
 	}

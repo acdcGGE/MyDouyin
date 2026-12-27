@@ -718,6 +718,7 @@ func TestPluginEmbySubtitlesAudioResumeAndPlayProgress(t *testing.T) {
 	// 2. Switch to ASS subtitle track via subtitle menu.
 	p.player.subtitleOpen = true
 	env.tt.Frame()
+	fmt.Printf("DEBUG menus=%+v subTracks=%d subOpen=%v hasAny=%v\n", *env.a.bar(), len(p.player.subTracks), p.player.subtitleOpen, len(p.player.subTracks) > 0)
 	if err := env.tt.Click("特效字幕 · ASS"); err != nil {
 		t.Fatalf("click ASS subtitle track: %v; texts=%q", err, env.tt.Texts())
 	}

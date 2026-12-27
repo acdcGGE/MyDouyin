@@ -46,8 +46,6 @@ type pluginHooks struct {
 	comments           resolvedHook
 	postComment        resolvedHook
 	interact           resolvedHook
-	liveSide           resolvedHook
-	sendLiveGift       resolvedHook
 	collectionBoards   resolvedHook
 	collectToBoard     resolvedHook
 	emojis             resolvedHook
@@ -78,6 +76,9 @@ var defaultEntryCandidates = []string{
 func compilePluginFS(m Manifest, fsys fs.FS) (*compiledPlugin, error) {
 	if fsys == nil {
 		return nil, errors.New("plugin: nil plugin filesystem")
+	}
+	if err := m.CheckHost(); err != nil {
+		return nil, err
 	}
 	cp := &compiledPlugin{
 		fsys:    fsys,
@@ -142,8 +143,6 @@ func resolveAllHooks(mod *moejs.Module) pluginHooks {
 		comments:           resolveOneHook(mod, "comments"),
 		postComment:        resolveOneHook(mod, "postComment"),
 		interact:           resolveOneHook(mod, "interact"),
-		liveSide:           resolveOneHook(mod, "liveSide"),
-		sendLiveGift:       resolveOneHook(mod, "sendLiveGift"),
 		collectionBoards:   resolveOneHook(mod, "collectionBoards"),
 		collectToBoard:     resolveOneHook(mod, "collectToBoard"),
 		emojis:             resolveOneHook(mod, "emojis"),

@@ -96,10 +96,10 @@ func (c *Client) KeepReplyPage() {
 }
 
 // onPage tells whether reads go through the page (KeepReplyPage). Out of
-// it, a read held back for verification is ErrVerify without asking the
-// page: its hidden view, 0x0, would bring up the captcha at that size,
-// which Douyin's captcha keeps and fails as [5014][502] (#34). The app's
-// verification asks it from a page laid out instead.
+// it, a read held back for verification, other than comments and replies, is
+// ErrVerify without asking the page: its hidden view, 0x0, would bring up the
+// captcha at that size, which Douyin's captcha keeps and fails as [5014][502]
+// (#34). The app's verification asks it from a page laid out instead.
 func (c *Client) onPage() bool { return c.now().UnixNano() < c.replyPageUntil.Load() }
 
 // RepliesOnPage is onPage for the app, which keeps the page while it lasts.
@@ -295,8 +295,8 @@ type SubtitleTrack struct {
 	Original bool   // true when this track is the video's original spoken-language caption
 }
 
-// Quality is a video stream with audio. Resolutions above 1080P can use
-// HEVC MP4 when the machine has a decoder (#127).
+// Quality is a video stream with audio, the best Douyin gives of its
+// resolution: HEVC MP4 only when the machine has a decoder (#127).
 type Quality struct {
 	Name       string
 	URL        string
@@ -1230,17 +1230,21 @@ var ErrVerify = errors.New("抖音要求先完成验证")
 // VerifyError is ErrVerify with the read Douyin held back, as a page asks
 // it: fetched from a Douyin page the user can see, it brings the
 // verification up there to pass (#761).
-type VerifyError struct{ URL string }
+type VerifyError struct {
+	URL string
+	// Headers sign the read for a page without keys of its own (pageGuard).
+	Headers map[string]string
+}
 
 func (e *VerifyError) Error() string { return ErrVerify.Error() }
 func (e *VerifyError) Unwrap() error { return ErrVerify }
 
 // heldBack names the read in an ErrVerify.
-func heldBack(err error, path, query string) error {
+func (c *Client) heldBack(err error, path, query string) error {
 	if _, ok := errors.AsType[*VerifyError](err); ok || !errors.Is(err, ErrVerify) {
 		return err
 	}
-	return &VerifyError{URL: "https://www.douyin.com" + pagePath(path, query)}
+	return &VerifyError{URL: "https://www.douyin.com" + pagePath(path, query), Headers: c.pageGuard(path)}
 }
 
 type addr struct {
@@ -1251,16 +1255,15 @@ type addr struct {
 }
 
 type qualityClass struct {
-	name      string
-	minShort  int
-	minLong   int
-	allowH265 bool
+	name     string
+	minShort int
+	minLong  int
 }
 
 var qualityClasses = []qualityClass{
-	{name: "8K", minShort: 4320, minLong: 7680, allowH265: true},
-	{name: "4K", minShort: 2000, minLong: 3840, allowH265: true},
-	{name: "2K", minShort: 1400, minLong: 2560, allowH265: true},
+	{name: "8K", minShort: 4320, minLong: 7680},
+	{name: "4K", minShort: 2000, minLong: 3840},
+	{name: "2K", minShort: 1400, minLong: 2560},
 	{name: "1080P", minShort: 1080},
 	{name: "720P", minShort: 720},
 	{name: "540P", minShort: 540},
@@ -1279,11 +1282,13 @@ func matchQualityClass(w, h int) (qualityClass, bool) {
 // playURL is the address of an H.264 stream with audio for 智能, plus the
 // selectable definitions (8K through 540P). The top play_addr can
 // be 1080p and 100 MB+ for a long video, so 智能 picks the smallest H.264 mp4
-// of at least 540p; dash gears have no audio. 2K and up accept muxed H.265 mp4
-// when no H.264 gear exists for that resolution and hevc says this machine
-// decodes it: without a decoder Windows fails it with 0xc00d5212 (#127).
-// The App's gears are H.265 throughout, with play_addr its one H.264 stream:
-// there every definition takes H.265, and play_addr is its own definition.
+// of at least 540p; dash gears have no audio. A definition someone chose is
+// its best gear instead: a low_720_0 has as little as 0.4 of normal_720_0's
+// bitrate, and 50 kbps of sound for its 128 (#1313). That is the largest
+// H.264 one, or a muxed H.265 one that is larger still, or the only one,
+// where hevc says this machine decodes it: without a decoder Windows fails it
+// with 0xc00d5212 (#127). The App's gears are H.265 throughout, with
+// play_addr its one H.264 stream, which is its own definition.
 func playURL(top addr, gears []struct {
 	Name   string `json:"gear_name"`
 	H265   int    `json:"is_h265"`
@@ -1297,12 +1302,6 @@ func playURL(top addr, gears []struct {
 			}
 		}
 		return ""
-	}
-	smaller := func(cand, have addr) bool {
-		if have.Size == 0 {
-			return cand.Size > 0
-		}
-		return cand.Size > 0 && cand.Size < have.Size
 	}
 	onlyHEVC := len(gears) > 0
 	for _, g := range gears {
@@ -1327,11 +1326,11 @@ func playURL(top addr, gears []struct {
 			if bestSize == 0 || (g.Addr.Size > 0 && g.Addr.Size < bestSize) {
 				best, bestSize = g.Addr, g.Addr.Size
 			}
-			if have, exists := h264ByClass[cl.name]; !exists || smaller(g.Addr, have) {
+			if have, exists := h264ByClass[cl.name]; !exists || g.Addr.Size > have.Size {
 				h264ByClass[cl.name] = g.Addr
 			}
-		} else if hevc && (cl.allowH265 || onlyHEVC) && g.Format == "mp4" {
-			if have, exists := h265ByClass[cl.name]; !exists || smaller(g.Addr, have) {
+		} else if hevc && g.Format == "mp4" {
+			if have, exists := h265ByClass[cl.name]; !exists || g.Addr.Size > have.Size {
 				h265ByClass[cl.name] = g.Addr
 			}
 		}
@@ -1343,10 +1342,11 @@ func playURL(top addr, gears []struct {
 		}
 	}
 	for _, cl := range qualityClasses {
-		if a, ok := h264ByClass[cl.name]; ok {
-			pu := find(a)
-			qs = append(qs, Quality{Name: cl.name, URL: pu, Size: a.Size, BackupURLs: playBackupURLs(a, pu)})
-		} else if a, ok := h265ByClass[cl.name]; ok {
+		a, ok := h264ByClass[cl.name]
+		if h265, has := h265ByClass[cl.name]; has && (!ok || h265.Size > a.Size) {
+			a, ok = h265, true
+		}
+		if ok {
 			pu := find(a)
 			qs = append(qs, Quality{Name: cl.name, URL: pu, Size: a.Size, BackupURLs: playBackupURLs(a, pu)})
 		}
@@ -1820,11 +1820,15 @@ func (c *Client) getJSONOrPageTracked(path, q string, v interface{ code() int })
 	}
 	err = decodeReply(path, b, err, v)
 	if errors.Is(err, ErrNeedLogin) && l.signedIn && !usedPage && c.web != nil {
+		direct := v.code()
 		pb, perr := c.pageGet(path, q)
 		if perr == nil {
 			reflect.ValueOf(v).Elem().SetZero() // nothing of the refusal shows through the page's answer
-			return true, decodeReply(path, pb, nil, v)
+			err = decodeReply(path, pb, nil, v)
+			log.Printf("dy: %s: signed in, but told status %d; the page got status %d", path, direct, v.code())
+			return true, err
 		}
+		log.Printf("dy: %s: signed in, but told status %d; the page got no answer (verification %t)", path, direct, errors.Is(perr, ErrVerify))
 		if v.code() == statusSearchNeedsLogin && errors.Is(perr, ErrVerify) {
 			return true, perr // the page is held back, not signed out: the verification settles it
 		}
@@ -3020,9 +3024,21 @@ func (c *Client) CommentsAt(videoID, target string) Pager[Comment] {
 			id = target
 		}
 		q := fmt.Sprintf("aweme_id=%s&cursor=%d&count=20&item_type=0&insert_ids=%s&whale_cut_token=&cut_version=1&rcFT=", url.QueryEscape(videoID), cursor, url.QueryEscape(id))
-		defer func() { err = heldBack(err, path, q) }()
-		if err := c.getJSONOrPage(path, q, &r); err != nil {
+		defer func() { err = c.heldBack(err, path, q) }()
+		usedPage, err := c.getJSONOrPageTracked(path, q, &r)
+		if errors.Is(err, ErrVerify) && !usedPage && c.web != nil {
+			// As for Replies, the page may still be answered where the client is
+			// held back: only held back there too is the verification shown (#1507).
+			usedPage = true
+			var b []byte
+			b, err = c.pageGet(path, q)
+			err = decodeReply(path, b, err, &r)
+		}
+		if err != nil {
 			return nil, false, err
+		}
+		if usedPage {
+			c.KeepReplyPage()
 		}
 		out := make([]Comment, len(r.List))
 		for i, x := range r.List {
@@ -3044,16 +3060,18 @@ func (c *Client) Replies(videoID, commentID string) Pager[Comment] {
 	return c.RepliesAt(videoID, commentID, "")
 }
 
+const repliesPath = "/aweme/v1/web/comment/list/reply/"
+
 // RepliesAt asks for target within commentID's thread on the first page.
 func (c *Client) RepliesAt(videoID, commentID, target string) Pager[Comment] {
-	const path = "/aweme/v1/web/comment/list/reply/"
+	const path = repliesPath
 	cursor := 0
 	return pager(func() (_ []Comment, _ bool, err error) {
 		q := fmt.Sprintf("item_id=%s&comment_id=%s&cut_version=1&cursor=%d&count=20&item_type=0", url.QueryEscape(videoID), url.QueryEscape(commentID), cursor)
 		if cursor == 0 && target != "" {
 			q += "&insert_ids=" + url.QueryEscape(target)
 		}
-		defer func() { err = heldBack(err, path, q) }()
+		defer func() { err = c.heldBack(err, path, q) }()
 		var b []byte
 		usedPage := false
 		for try := 0; try < 2 && len(b) == 0; try++ {
@@ -3713,7 +3731,7 @@ func (c *Client) Video(id string) (Video, error) {
 		}
 	}
 	if err != nil {
-		return Video{}, heldBack(err, videoDetailPath, q)
+		return Video{}, c.heldBack(err, videoDetailPath, q)
 	}
 	if r.Aweme == nil {
 		return Video{}, fmt.Errorf("dy: video %s not found", id)

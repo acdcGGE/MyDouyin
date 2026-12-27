@@ -28,6 +28,7 @@ import (
 	"douyin/internal/media"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
+	"douyin/internal/tvbox"
 )
 
 // Config is startCore's configJson.
@@ -90,9 +91,11 @@ type Core struct {
 	// remoteKey is the phone remote's secret, in the URL its QR code holds.
 	remoteKey string
 	comp      *companionState
+	sync      *webdavSync
 	hidden    *hiddenStore
 	update    tvUpdater
 	downloads *downloads
+	cast      caster
 
 	resumeMu sync.Mutex
 	mu       sync.Mutex
@@ -119,8 +122,9 @@ func maxKeepSessions() int {
 }
 
 // maxMultiLiveSessions is how many live sessions a KeepLive play keeps
-// pulling at once: the iOS app's 1+2 and 2x2 live grids.
-const maxMultiLiveSessions = 4
+// pulling at once: the four rooms of the phone apps' 2x2 live grid, and the
+// one a pane is leaving, which closes only once its next room has come (#1508).
+const maxMultiLiveSessions = 5
 
 // Start starts a core over dataDir and cacheDir. It points the process's
 // config, cache and temp directories there, as the packages find their
@@ -193,6 +197,7 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 		pluginModes: map[Mode]plugin.Manifest{},
 		remoteKey:   randHex(6),
 		hidden:      openHidden(filepath.Join(dataDir, "hub-hidden.json")),
+		cast:        caster{discover: tvbox.DiscoverCastDevices},
 	}
 	c.env = &env{
 		dataDir:    dataDir,
@@ -217,11 +222,13 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 	c.env.settings.updateAllModes(c.allModes())
 	registerEnvCore(c.env, c)
 	c.downloads = openDownloads(c)
+	c.sync = newWebDAVSync(c)
 	if err := c.listen(); err != nil {
 		c.Stop()
 		return nil, err
 	}
 	c.comp = newCompanionState(c)
+	c.sync.start()
 	return c, nil
 }
 
@@ -507,6 +514,7 @@ func (c *Core) Stop() {
 	if c.comp != nil {
 		c.comp.close()
 	}
+	c.sync.auto.SetOn(false, 0)
 	c.mu.Lock()
 	c.stopped = true
 	apiSrv := c.api
@@ -524,6 +532,7 @@ func (c *Core) Stop() {
 	if apiLn != nil {
 		_ = apiLn.Close()
 	}
+	c.cast.stop()
 	if c.downloads != nil {
 		c.downloads.close()
 	}

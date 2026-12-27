@@ -1596,10 +1596,20 @@ func TestMyLiveDragToZoneAutoPartitioning(t *testing.T) {
 	env.a.liveSetLayout(liveLayout1x1)
 	env.a.livePlayChannelInSlot(0, chHuya)
 	env.settle()
+	l.cells[0].rotation.turn(1)
 	env.a.liveApplyDrop(liveDropSplitLeft, dDouyu)
 	env.settle()
 	if l.layout != liveLayout1x2 || l.cells[0].roomID != "6135669" || l.cells[1].roomID != "441195" {
 		t.Fatalf("after left split drop: layout=%s c0=%s c1=%s", l.layout, l.cells[0].roomID, l.cells[1].roomID)
+	}
+	if got := l.cells[1].surface.orientationOf(l.cells[1].pl.vp); got != (orientation{turns: 1}) {
+		t.Fatalf("left split lost the original room's rotation: %+v", got)
+	}
+	if got := l.cells[0].surface.orientationOf(l.cells[0].pl.vp); got != (orientation{}) {
+		t.Fatalf("new room inherited the original room's rotation: %+v", got)
+	}
+	if l.cells[0].pl.vp.(*fakeLiveVideoPlayer).isMuted() || !l.cells[1].pl.vp.(*fakeLiveVideoPlayer).isMuted() {
+		t.Fatal("left split changed which side is audible")
 	}
 }
 
@@ -2411,5 +2421,29 @@ func TestMyLiveStreamRefreshesRefusedAddress(t *testing.T) {
 	req := env.backend.lastRequest
 	if fresh == opened || !strings.HasSuffix(fresh, "/main-2.flv") || req.QualityID != "0" {
 		t.Fatalf("refreshed %q from %q with quality %q, want the main FLV of a second resolve at quality 0", fresh, opened, req.QualityID)
+	}
+}
+
+// #1508: with every pane taken, a channel picked in the list replaces the
+// pane in focus and leaves the rest playing.
+func TestLiveHubListReplacesTheFocusedPane(t *testing.T) {
+	t.Parallel()
+	env := newMyLiveTestEnv(t)
+	a := env.a
+	a.switchMode(modeLive)
+	for i, room := range []string{"101", "102", "103"} {
+		a.liveOpenRoomInSlot(i, livepkg.PlatformHuya, room, "", "", "", "")
+		env.settle()
+	}
+	l := a.ml
+	kept := []any{l.cells[0].pl.vp, l.cells[1].pl.vp}
+	l.focusCell(l.cells[2])
+	a.livePlayChannelInSlot(l.targetPlaySlot(), livepkg.Channel{Platform: livepkg.PlatformHuya, RoomID: "104"})
+	env.settle()
+	if l.layout != liveLayout1Plus2 || l.cells[2].roomID != "104" || l.focusedSlot != 2 {
+		t.Fatalf("layout %s, pane 2 plays %s, focus %d", l.layout, l.cells[2].roomID, l.focusedSlot)
+	}
+	if any(l.cells[0].pl.vp) != kept[0] || any(l.cells[1].pl.vp) != kept[1] {
+		t.Fatal("the other panes should play on")
 	}
 }

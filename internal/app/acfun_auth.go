@@ -429,7 +429,7 @@ func (a *app) acfunStartWebLogin(d *acfunApp) {
 		d.webLoginErr = "无法打开应用内登录页：窗口不可用"
 		return
 	}
-	v, err := a.win.NewWebView(mygo.WebViewOptions{
+	v, err := newWebView(a.win, mygo.WebViewOptions{
 		URL:  acfunLoginURL,
 		Page: acfunWebViewPageOptions(),
 	})
@@ -687,7 +687,7 @@ func (a *app) acfunAccountCapsule(c *ui.Context, nameW float32) {
 		btn.Background(onOff(on || btn.Hovered(), pal.pillHoverBg, pal.pillBg)).
 			Border(1, onOff(on, pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
 			a.acfunAvatar(c, d, name, 22)
-			ui.Text(c, tl(name)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
+			ui.Text(c, tl(name)).FontSize(12.5).FontWeight(boldWeight(onOff(on, 600, 500))).TextColor(pal.text).SingleLine().MaxWidth(nameW)
 		})
 		if btn.Clicked() {
 			d.accountOpen = !d.accountOpen
@@ -717,7 +717,7 @@ func (a *app) acfunAvatar(c *ui.Context, d *acfunApp, name string, size float32)
 		initial = string(r[0])
 	}
 	ui.Box(c).Size(size, size).Radius(size / 2).Background(pal.accent.Alpha(0.16)).Center().Children(func() {
-		ui.Text(c, tl(initial)).FontSize(size * 0.48).FontWeight(700).TextColor(pal.accent).SingleLine()
+		ui.Text(c, tl(initial)).FontSize(size * 0.48).FontWeight(boldWeight(700)).TextColor(pal.accent).SingleLine()
 	})
 }
 
@@ -746,7 +746,7 @@ func (a *app) acfunLoginDialog(c *ui.Context) {
 				if acfunLogo != nil {
 					ui.Image(c, acfunLogo).Size(22, 22).Radius(6).Fit(ui.Cover)
 				}
-				ui.Text(c, tl("登录 AcFun")).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
+				ui.Text(c, tl("登录 AcFun")).FontSize(14).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 				status := d.webLoginStatus
 				statusColor := pal.muted
 				if d.webLoginErr != "" {
@@ -794,7 +794,7 @@ func (a *app) acfunQrLoginBody(c *ui.Context, d *acfunApp, open *bool) {
 	qr := &d.qr
 	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(pal.popover).
 		Padding(22, 24, 20, 24).Gap(14).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, tl("登录 AcFun")).FontSize(17).FontWeight(700).TextColor(pal.strong)
+		ui.Text(c, tl("登录 AcFun")).FontSize(17).FontWeight(boldWeight(700)).TextColor(pal.strong)
 		ui.Box(c).Size(220, 220).Radius(12).Background(white).Border(1, pal.hairline).Center().Children(func() {
 			switch {
 			case qr.image != nil:
@@ -864,7 +864,7 @@ func (a *app) acfunWebPageDialog(c *ui.Context) {
 				if acfunLogo != nil {
 					ui.Image(c, acfunLogo).Size(22, 22).Radius(6).Fit(ui.Cover)
 				}
-				ui.Text(c, tl(d.webTitle)).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				ui.Text(c, tl(d.webTitle)).FontSize(14).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				if d.webPage != nil && ui.Button(c.Key("acfun-web-reload"), tl("刷新")).Clicked() {
 					d.webPage.Page().Reload()
 				}
@@ -902,7 +902,7 @@ func (a *app) acfunAccountDialog(c *ui.Context) {
 					if acfunLogo != nil {
 						ui.Image(c, acfunLogo).Size(22, 22).Radius(6).Fit(ui.Cover)
 					}
-					ui.Text(c, tl("AcFun 账号")).FontSize(15.5).FontWeight(700).TextColor(pal.strong)
+					ui.Text(c, tl("AcFun 账号")).FontSize(15.5).FontWeight(boldWeight(700)).TextColor(pal.strong)
 				})
 				if iconButton(c.Key("acfun-account-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 					open = false
@@ -917,7 +917,7 @@ func (a *app) acfunAccountDialog(c *ui.Context) {
 			acct.Children(func() {
 				a.acfunAvatar(c, d, name, 44)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, tl(name)).FontSize(14).FontWeight(600).TextColor(pal.strong).SingleLine()
+					ui.Text(c, tl(name)).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine()
 					if id := d.account.UserID; id != "" {
 						ui.Text(c, tl("ID "+id)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 					}

@@ -16,6 +16,8 @@ import (
 	"douyin/internal/live"
 	"douyin/internal/live/douyu"
 	"douyin/internal/live/huya"
+	"douyin/internal/live/kick"
+	"douyin/internal/live/soop"
 	"douyin/internal/live/twitch"
 )
 
@@ -58,6 +60,8 @@ type Hub struct {
 	huyaCookies  func() string
 	douyu        *douyu.Client
 	twitch       *twitch.Client
+	kick         *kick.Client
+	soop         *soop.Client
 	bili         bili.Service
 	dy           *dy.Client
 	douyinWSSign DouyinWSSigner
@@ -98,6 +102,8 @@ func New(cfg Config) (*Hub, error) {
 		huyaCookies:  cfg.HuyaCookies,
 		douyu:        dyuCli,
 		twitch:       twitch.NewClient(overseas),
+		kick:         kick.NewClient(overseas),
+		soop:         soop.NewClient(overseas),
 		bili:         cfg.Bili,
 		dy:           cfg.Douyin,
 		douyinWSSign: cfg.DouyinWSSign,
@@ -110,6 +116,8 @@ func New(cfg Config) (*Hub, error) {
 		live.PlatformBili:   &biliProvider{h: h},
 		live.PlatformDouyin: &douyinProvider{h: h},
 		live.PlatformTwitch: h.twitch,
+		live.PlatformKick:   h.kick,
+		live.PlatformSOOP:   h.soop,
 	}
 	for _, p := range cfg.DesktopProviders {
 		if p != nil && live.IsDesktopOnly(p.Platform()) {
@@ -133,6 +141,14 @@ func (h *Hub) Douyu() *douyu.Client {
 
 func (h *Hub) Twitch() *twitch.Client {
 	return h.twitch
+}
+
+func (h *Hub) Kick() *kick.Client {
+	return h.kick
+}
+
+func (h *Hub) SOOP() *soop.Client {
+	return h.soop
 }
 
 func (h *Hub) Provider(p live.Platform) (live.Provider, bool) {
@@ -252,7 +268,7 @@ func (h *Hub) ConnectDanmaku(ctx context.Context, platform live.Platform, roomID
 }
 
 // CanSendDanmaku reports whether SendDanmaku can post to platform's rooms now:
-// Bilibili, Douyin, Huya and Douyu while signed in. Twitch only receives.
+// Bilibili, Douyin, Huya and Douyu while signed in. Twitch, Kick and SOOP only receive.
 func (h *Hub) CanSendDanmaku(platform live.Platform) bool {
 	switch platform {
 	case live.PlatformBili:

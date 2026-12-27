@@ -106,6 +106,7 @@ import dev.margbug.mydouyin.tv.ui.phone.LocalPhoneSheetHost
 import dev.margbug.mydouyin.tv.ui.phone.PhoneAccountSheet
 import dev.margbug.mydouyin.tv.ui.phone.PhoneSheetHost
 import dev.margbug.mydouyin.tv.ui.phone.PhoneBrowseScreen
+import dev.margbug.mydouyin.tv.ui.phone.PhoneCastSheet
 import dev.margbug.mydouyin.tv.ui.phone.PhoneDockBottomClearance
 import dev.margbug.mydouyin.tv.ui.phone.EmbeddedPhoneShortFeed
 import dev.margbug.mydouyin.tv.ui.phone.PhoneLibraryScreen
@@ -166,7 +167,7 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
                 vm.tvboxQr?.let { TvboxQrOverlay(it, Modifier.align(Alignment.Center)) }
                 val overDock = compactTouch && vm.remote is RemoteState.Browse && !(vm.immersiveBrowseChrome && vm.page == Page.FEED)
                 ToastHost(
-                    vm.toast,
+                    vm.streamSwitch ?: vm.toast,
                     Modifier.align(Alignment.BottomCenter).then(if (isTv) Modifier else Modifier.safeDrawingPadding()),
                     bottomExtra = if (overDock) PhoneDockBottomClearance - 16.dp else 0.dp,
                 )
@@ -308,6 +309,7 @@ private fun ReadyRoot(vm: AppViewModel) {
             ModalKind.LOGIN -> if (isTv) LoginModal(vm) else PhoneLoginSheet(vm)
             ModalKind.LOGOUT -> if (isTv) AccountModal(vm) else PhoneAccountSheet(vm)
             ModalKind.SLEEP_TIMER -> SleepTimerModal(vm)
+            ModalKind.CAST -> PhoneCastSheet(vm)
             ModalKind.CONTEXT_MENU -> ContextMenuModal(vm, remote.returnTo)
             ModalKind.DYNAMIC_POST -> DynamicPostModal(vm)
             ModalKind.COLLECT_FOLDERS -> CollectFoldersModal(vm)
