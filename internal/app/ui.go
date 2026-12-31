@@ -4672,6 +4672,8 @@ func (a *app) showsPlayer() bool {
 		return a.rrPlaying()
 	case modeTVBox:
 		return a.tvPlaying() || a.tvLivePlaying()
+	case modeAcfun:
+		return a.acfunPlaying(a.ac)
 	case modeYouTube:
 		return a.ytPlaying()
 	case modeFanqie:
@@ -5117,6 +5119,8 @@ func (a *app) refreshFunc() func() {
 		}
 	case modeXimalaya:
 		return a.xmRefreshKey
+	case modeAcfun:
+		return a.acfunRefreshKey
 	}
 	return a.pluginActiveRefreshFunc()
 }

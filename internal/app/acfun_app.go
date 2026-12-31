@@ -823,7 +823,11 @@ func acfunSubChannelName(d *acfunApp) string {
 }
 
 func newAcfunApp(a *app) *acfunApp {
-	d := &acfunApp{svc: acfun.New(), feedSort: acfun.VideoSortNewest}
+	var svc acfun.Service = acfun.New()
+	if a != nil && a.newAcfunService != nil {
+		svc = a.newAcfunService()
+	}
+	d := &acfunApp{svc: svc, feedSort: acfun.VideoSortNewest}
 	d.initImages(a)
 	d.activate()
 	return d
@@ -958,6 +962,19 @@ func (a *app) acfunEnsureLoaded(d *acfunApp) {
 	if !d.feed.loaded && !d.feed.loading && d.feed.err == "" {
 		a.acfunLoadFeed(d, 1)
 	}
+}
+
+// acfunRefreshKey reloads the AcFun list currently on screen (F5 / Esc at root),
+// leaving player, article, user and search pages alone.
+func (a *app) acfunRefreshKey() {
+	d := a.ac
+	if d == nil || d.player != nil || d.article != nil || d.user != nil ||
+		d.searching || d.historyOpen || d.feedOpen || d.series != nil {
+		return
+	}
+	d.feed.gen++
+	d.feed.loaded, d.feed.err = false, ""
+	a.acfunLoadFeed(d, 1)
 }
 
 func (a *app) acfunLoadFeed(d *acfunApp, page int) {

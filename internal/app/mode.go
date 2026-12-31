@@ -1651,6 +1651,11 @@ func (a *app) suspendMode(m appMode) {
 		a.liveSuspend()
 	case modeXimalaya:
 		a.xmSuspend()
+	case modeAcfun:
+		if m == a.mode { // 小窗 shows the main pane's episode, not the side's
+			a.setPip(false)
+		}
+		a.acfunSuspend(a.ac)
 	default:
 		if m.isPlugin() {
 			if m == a.mode { // as 红果's
@@ -1695,6 +1700,9 @@ func (a *app) enterMode(m appMode) {
 	case modeXimalaya:
 		a.ensureXM()
 		a.xmEnsureActiveLoaded()
+	case modeAcfun:
+		a.ensureAcfun()
+		a.acfunEnsureLoaded(a.ac)
 	case modeTikTok:
 		if a.win != nil && (!a.signedIn || a.me.ID == "") {
 			a.startTikTokLogin()

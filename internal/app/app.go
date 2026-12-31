@@ -1019,7 +1019,8 @@ type app struct {
 	rrSaves          int // watch progress 人人视频 has been given, by any tab
 	tv               *tvApp
 
-	ac *acfunApp
+	ac              *acfunApp
+	newAcfunService func() acfun.Service // test hook; nil uses acfun.New
 
 	// acfunLater is 稍后再看, shared by MyAcFun's player and 我的.
 	acfunLater []acfun.Video

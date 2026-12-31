@@ -70,6 +70,7 @@ var modeDockCatalogs = map[appMode]*dockCatalog{
 	modeFanqie:   newDockCatalog(fqRoots),
 	modeXimalaya: newDockCatalog(xmDockSpecs()),
 	modeLive:     newDockCatalog(liveDockSpecs()),
+	modeAcfun:    acfunDockCatalog(),
 }
 
 func liveDockSpecs() []dockSpec {
@@ -390,6 +391,8 @@ func (a *app) landDock(m appMode) {
 		a.landInstance(a.xm)
 	case modeLive:
 		a.landInstance(a.ml)
+	case modeAcfun:
+		a.landInstance(a.ac)
 	default:
 		a.landInstance(a.pluginOfMode(m))
 	}
