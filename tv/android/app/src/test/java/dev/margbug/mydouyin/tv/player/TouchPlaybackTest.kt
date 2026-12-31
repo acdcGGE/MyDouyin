@@ -160,6 +160,16 @@ class TouchPlaybackTest {
         assertEquals(ContentScale.FillBounds, VideoScaleMode.STRETCH_FILL.coverContentScale())
     }
 
+    /** #1686: under a sheet a full-height picture shrinks to the room left, a wide one only moves up into it. */
+    @Test
+    fun stageLiftFitsThePictureAboveTheSheet() {
+        assertEquals(StageLift(1f, 0f), stageLift(covered = 0f, stageHeight = 2000f, pictureTop = 700f, pictureHeight = 600f, topInset = 100f))
+        // Centered in the 100..600 left, a quarter as tall.
+        assertEquals(StageLift(0.25f, -650f), stageLift(covered = 1400f, stageHeight = 2000f, pictureTop = 0f, pictureHeight = 2000f, topInset = 100f))
+        // 400 tall in the 500 left: from 150 to 550 instead of from 800.
+        assertEquals(StageLift(1f, -650f), stageLift(covered = 1400f, stageHeight = 2000f, pictureTop = 800f, pictureHeight = 400f, topInset = 100f))
+    }
+
     @OptIn(UnstableApi::class)
     @Test
     fun resolveTouchStageLayoutCoversPortraitLandscapeClampingAndDegenerateInputs() {
@@ -260,15 +270,6 @@ class TouchPlaybackTest {
         assertEquals(5_000L, stageSeekTarget(10_000L, 20_000L, 800, -200f))
         assertEquals(0L, stageSeekTarget(2_000L, 180_000L, 800, -200f))
         assertEquals(180_000L, stageSeekTarget(175_000L, 180_000L, 800, 200f))
-    }
-
-    @Test
-    fun shortSeekTargetStepsAndClampsToDuration() {
-        assertEquals(70_000L, shortSeekTarget(60_000L, 180_000L, 10))
-        assertEquals(50_000L, shortSeekTarget(60_000L, 180_000L, -10))
-        assertEquals(0L, shortSeekTarget(4_000L, 180_000L, -10))
-        assertEquals(180_000L, shortSeekTarget(175_000L, 180_000L, 10))
-        assertEquals(0L, shortSeekTarget(10_000L, 0L, 10))
     }
 
     @Test

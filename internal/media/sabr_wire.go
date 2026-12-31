@@ -711,13 +711,15 @@ type sabrParsedResponse struct {
 	backoffMs          int
 	sendInitialReq     bool
 	protectionState    int
-	protectionMaxRetry int
 	sabrError          string
 	reloadToken        string
 	contextUpdates     []sabrContextUpdate
 	contextPolicy      sabrContextPolicy
 	skippedOtherVideo  int
 	liveHeadSeq        int // LiveMetadata: the newest segment the broadcast has, 0 when absent
+	liveHeadMs         int64
+	liveMinMs          int64 // what can be played starts here
+	liveMaxMs          int64 // and ends here, where it starts without DVR
 	adBreaks           []sabrAdBreak
 }
 
@@ -853,11 +855,8 @@ func decodeSABRStream(r io.Reader, expectVideoID string, onSegment func(sabrSegm
 		case umpPartStreamProtectionStatus:
 			fields, _ := parsePBFields(p.data)
 			for _, f := range fields {
-				switch f.field {
-				case 1:
+				if f.field == 1 {
 					res.protectionState = int(f.varint)
-				case 2:
-					res.protectionMaxRetry = int(f.varint)
 				}
 			}
 		case umpPartSabrContextUpdate:
@@ -882,11 +881,15 @@ func decodeSABRStream(r io.Reader, expectVideoID string, onSegment func(sabrSegm
 			res.adBreaks = append(res.adBreaks, decodeSABRCuepointList(p.data)...)
 		case umpPartLiveMetadata:
 			fields, _ := parsePBFields(p.data)
+			var v [16]int64
 			for _, f := range fields {
-				if f.field == 3 && f.wire == pbWireVarint {
-					res.liveHeadSeq = int(f.varint)
+				if f.wire == pbWireVarint && f.field < len(v) {
+					v[f.field] = int64(f.varint)
 				}
 			}
+			res.liveHeadSeq, res.liveHeadMs = int(v[3]), v[4]
+			res.liveMinMs = v[12] * 1000 / max(1, v[13])
+			res.liveMaxMs = v[14] * 1000 / max(1, v[15])
 		case umpPartSabrContextSendingPol:
 			fields, _ := parsePBFields(p.data)
 			for _, f := range fields {

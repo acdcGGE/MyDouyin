@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -15,18 +16,24 @@ import androidx.compose.ui.test.swipe
 import androidx.media3.common.Player
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.CoreJson
+import dev.margbug.mydouyin.tv.core.Detail
+import dev.margbug.mydouyin.tv.core.DramaInfo
 import dev.margbug.mydouyin.tv.core.Episode
 import dev.margbug.mydouyin.tv.core.FeedPage
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
+import dev.margbug.mydouyin.tv.core.Route
 import dev.margbug.mydouyin.tv.player.SHORT_SLIDE_MS
 import dev.margbug.mydouyin.tv.player.SHORT_SLIDE_NEIGHBOR_TAG
 import dev.margbug.mydouyin.tv.remote.KeyInput
 import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.remote.RemoteState
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -42,7 +49,7 @@ import org.robolectric.shadows.ShadowLooper
 
 /**
  * #896: Hongguo's 推荐 feed (iOS `.dramaRecommend`) swipes from drama to drama with the slide, every drama
- * having many episodes; its 选集 opens the drama on its own (iOS `.dramaBinge`), where swipes step the
+ * having many episodes; its bar's 选集(n) opens the drama on its own (iOS `.dramaBinge`), where swipes step the
  * episodes, and back lands on the feed at the same drama.
  */
 @OptIn(ExperimentalTestApi::class)
@@ -192,7 +199,7 @@ class HongguoRecommendFeed896Test {
         assertEquals(Player.REPEAT_MODE_ONE, vm.playback.player?.repeatMode)
         autoplay(vm, true)
 
-        compose.onNodeWithText("选集 · 全3集").performClick()
+        compose.onNodeWithText("选集(3)").performClick()
         core.await { vm.remote is RemoteState.ShortFeed }
         assertEquals("the drama keeps playing as it opens on its own", playing, vm.playback.session?.sessionId)
         assertEquals(Player.REPEAT_MODE_OFF, vm.playback.player?.repeatMode)
@@ -225,5 +232,59 @@ class HongguoRecommendFeed896Test {
         compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK)) }
         core.await { vm.remote is RemoteState.Browse && vm.playbackQueue?.feedKey == "hongguo/recommend" && vm.playback.session?.id == "h0" }
         assertEquals(0, vm.playbackQueue?.index)
+    }
+
+    @Test fun backFromTheDramaAlonePlaysOnAtTheEpisodeItWasLeftAt() {
+        val vm = recommendFeed()
+        compose.runMain { vm.stepShortFeed(1) }
+        core.await { vm.playback.session?.id == "h1" && vm.playback.player != null }
+        compose.runMain { vm.openDramaBinge() }
+        compose.runMain { vm.onPlaybackEnded() }
+        core.await { episode(vm) == 1 && vm.playback.player != null }
+        compose.runMain { vm.onPlaybackEnded() }
+        core.await { episode(vm) == 2 }
+
+        val before = plays("h1")
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK)) }
+        core.await { vm.remote is RemoteState.Browse && vm.playbackQueue?.feedKey == "hongguo/recommend" && plays("h1") > before && vm.playback.session?.id == "h1" }
+        assertEquals("the feed goes on at episode 3, not from the first (#1654)", 2, episode(vm))
+        assertEquals(1, vm.playbackQueue?.index)
+        assertEquals("the next drama still starts at its first episode", 0, vm.playbackQueue?.cards?.get(2)?.episode)
+    }
+
+    /** #1825: a plugin's short drama gets 红果's player: its episodes arrive after it starts, and no 评论 where it has none. */
+    @Test fun aPluginsDramaPlaysAsAHongguoOneDoes() {
+        val box = Mode.of("shortbox")
+        val card = MediaCard(box, "d1", "插件短剧", extra = buildJsonObject { put("contentKind", "short_drama"); put("token", "t0"); put("episodeId", "e0") })
+        val hongguo = core.route
+        core.route = { req, body ->
+            val path = req.requestUrl!!.encodedPath
+            when {
+                path == "/api/v1/play" && req.method == "POST" -> {
+                    val r = CoreJson.decodeFromString(PlayRequest.serializer(), body)
+                    val s = drama("d1", r.episodeIndex).copy(source = box, drama = DramaInfo())
+                    PhoneTestCore.json(CoreJson.encodeToString(if (r.episodeId.isEmpty()) s.copy(episodes = emptyList()) else s))
+                }
+                path == "/api/v1/modes/shortbox/channels" -> PhoneTestCore.json("""{"channels":[{"id":"short","title":"短剧","kind":"short_feed"}]}""")
+                path == "/api/v1/modes/shortbox/feed" -> PhoneTestCore.json(CoreJson.encodeToString(FeedPage(items = listOf(card))))
+                path == "/api/v1/modes/shortbox/detail" -> PhoneTestCore.json(CoreJson.encodeToString(Detail(routes = listOf(Route("auto", episodes = List(3) {
+                    Episode(index = it, id = "t$it|e$it", title = "第${it + 1}集", extra = buildJsonObject { put("episodeId", "e$it") })
+                })))))
+                else -> hongguo(req, body)
+            }
+        }
+        val vm = core.readyVm(box).also { vms += it }
+        core.setState(vm, "modes", listOf(ModeInfo(box, isPlugin = true, capabilities = listOf("short_drama", "danmaku"))))
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        core.await { vm.playback.session?.episodes?.size == 3 }
+
+        compose.onNodeWithText("倍速").assertExists()
+        assertEquals("no 评论 on a site without them", 0, compose.onAllNodesWithContentDescription("评论").fetchSemanticsNodes().size)
+        compose.onNodeWithContentDescription("选集").performClick()
+        compose.onNodeWithContentDescription("第3集").performClick()
+        core.await { vm.remote is RemoteState.ShortFeed && episode(vm) == 2 }
+        compose.onNodeWithText("第 3 / 3 集").assertExists()
+        assertEquals(PhoneCardRoute.SHORT_FEED, phoneCardRouteFor(card, vm.modeInfo(box)))
+        assertEquals("a plugin's film stays in the long player", PhoneCardRoute.LONG_PLAYER, phoneCardRouteFor(MediaCard(Mode.DONGPIAN, "m1")))
     }
 }

@@ -64,6 +64,8 @@ func (f *fakeLiveBili) LiveRoomInfo(_ context.Context, roomID int64) (bili.LiveR
 	return bili.LiveRoom{RoomID: roomID, Title: "B站直播间", UName: "B站主播", LiveStatus: 1}, nil
 }
 
+func (f *fakeLiveBili) LiveFaces(context.Context, []int64) (map[int64]string, error) { return nil, nil }
+
 func (f *fakeLiveBili) LiveRoomStatusesBatch(_ context.Context, ids []int64) (map[int64]bili.LiveRoomBaseInfo, error) {
 	out := map[int64]bili.LiveRoomBaseInfo{}
 	for _, id := range ids {
@@ -672,8 +674,23 @@ func TestPhoneRemoteLiveFollowAndPlayAndCookieImport(t *testing.T) {
 	if code != http.StatusOK || ckRes["signedIn"] != true {
 		t.Fatalf("remote live:huya cookie import: HTTP %d %+v", code, ckRes)
 	}
-	if got := readLiveCookieHeader(filepath.Join(c.env.profileDir, "huya-cookies.json")); !strings.Contains(got, "yyuid=12345") {
+	if got := liveCredential(c.env.profileDir, live.PlatformHuya); !strings.Contains(got, "yyuid=12345") {
 		t.Fatalf("saved huya-cookies.json header = %q", got)
+	}
+}
+
+func TestLiveOverseasCookieImport1771(t *testing.T) {
+	m := &liveMode{e: &env{profileDir: t.TempDir()}}
+	for _, raw := range []string{`{"platform":"twitch","cookie":"auth-token=test"}`, `AuthTicket=test`} {
+		if _, err := m.ImportAuth(t.Context(), []byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m.Auth(t.Context()).Account != "Twitch / SOOP" || !hasLiveCookieFiles(m.e.profileDir) {
+		t.Fatal("live accounts missing after import")
+	}
+	if err := m.Logout(t.Context()); err != nil || hasLiveCookieFiles(m.e.profileDir) {
+		t.Fatal("logout did not clear live accounts")
 	}
 }
 

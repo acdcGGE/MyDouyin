@@ -798,6 +798,7 @@ func (a *app) xmLoadHomeFeed(force bool) {
 			}
 			x.feedLoaded = true
 			x.feed = feed
+			x.tabID = feed.TabID
 		})
 	}()
 }
@@ -3743,7 +3744,7 @@ func (a *app) xmPlayerBar(c *ui.Context, x *xmApp) {
 						if v <= 0.01 {
 							v = 0.7
 						}
-						a.setVolume(v, false)
+						a.setVolumeManually(v, false)
 					} else {
 						a.setVolume(a.volume, true)
 					}

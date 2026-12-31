@@ -38,6 +38,7 @@ type stubHGService struct {
 	recommendFn   func(ctx context.Context, seriesID string) ([]hg.Series, error)
 
 	personFn         func(ctx context.Context, userID string) (hg.Person, error)
+	producerWorksFn  func(ctx context.Context, userID, name, cursor string) (hg.Person, hg.Page[hg.Series], error)
 	personWorksFn    func(ctx context.Context, userID, cursor string) (hg.Page[hg.Series], error)
 	epCommentsFn     func(ctx context.Context, seriesID, episodeID, cursor string) (hg.CommentPage, error)
 	epRepliesFn      func(ctx context.Context, seriesID, episodeID, commentID, cursor string) (hg.CommentPage, error)
@@ -169,6 +170,15 @@ func (s *stubHGService) ListEpisodes(ctx context.Context, seriesID string) ([]hg
 	}
 	return nil, nil
 }
+
+func (s *stubHGService) ProducerWorks(ctx context.Context, userID, name, cursor string) (hg.Person, hg.Page[hg.Series], error) {
+	if s.producerWorksFn != nil {
+		return s.producerWorksFn(ctx, userID, name, cursor)
+	}
+	return hg.Person{}, hg.Page[hg.Series]{}, nil
+}
+
+func (s *stubHGService) SameIP(context.Context, string) ([]string, error) { return nil, nil }
 
 func (s *stubHGService) Seasons(ctx context.Context, seriesID string) ([]hg.Season, error) {
 	s.mu.Lock()

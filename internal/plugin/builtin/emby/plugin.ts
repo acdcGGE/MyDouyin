@@ -9,6 +9,8 @@ import {
   buildEmbyHeaders,
   cacheItemSummary,
   calcProgressPercent,
+  ClientBlockedError,
+  COMPAT_CLIENT_NAME,
   disconnectAll,
   dropDraftSecretsForOtherServer,
   EmbyItem,
@@ -31,8 +33,6 @@ import {
   getOrCreateDeviceId,
   getPrefs,
   landscapeThumbUrl,
-  normalizeBaseUrl,
-  parseJSON,
   PlayStrategy,
   primaryPosterUrl,
   savedCredentials,
@@ -47,8 +47,11 @@ import {
   TICKS_PER_SECOND,
   ticksToSec,
 } from "./api.ts";
-import { DanmakuItem, fetchDanmakuForItem } from "./danmu.ts";
+import { fetchDanmakuForItem } from "./danmu.ts";
 import { enrichItemWithTmdb } from "./tmdb.ts";
+import { DanmakuItem } from "mydouyin:kit/danmu";
+import { normalizeBaseUrl } from "mydouyin:kit/http";
+import { htmlToText, parseJSON } from "mydouyin:kit/text";
 
 declare const host: {
   secretGet(key: string): string | undefined;
@@ -432,7 +435,7 @@ function mapEmbyItemToCard(conn: ActiveConnection, item: EmbyItem, opts?: { land
     poster_url: poster,
     backdrop_url: backdrop,
     remarks: remarkParts.join(" · "),
-    description: (item.Overview || "").trim(),
+    description: htmlToText(item.Overview || ""),
     score: item.CommunityRating && item.CommunityRating > 0 ? item.CommunityRating.toFixed(1) : "",
     playable: item.Type !== "BoxSet",
     cover_aspect: opts?.landscape ? "16:9" : "2:3",
@@ -627,6 +630,15 @@ export function settingsSchema() {
       });
     }
   }
+
+  connFields.push({
+    key: "compat_client",
+    kind: "toggle",
+    label: "兼容客户端名",
+    description: `仅当服务器拦截 MyDouyin（CLIENT_BLOCKED）时按需开启：改以「${COMPAT_CLIENT_NAME}」的名义访问，是否允许请先确认服主规则`,
+    bool_value: prefs.compatClient,
+    action_id: "set_compat_client",
+  });
 
   connFields.push({
     key: "test_and_save",
@@ -835,6 +847,17 @@ export async function callAction(actionId: string, payload: Record<string, strin
     draft.apiUserId = payloadVal(data, "value", "api_user_id", "apiUserId").trim();
     setDraftConn(draft);
     return { message: "已暂存绑定用户", reload: false, schema: settingsSchema() };
+  }
+
+  if (act === "set_compat_client") {
+    const prefs = getPrefs();
+    prefs.compatClient = parseBoolFlag(payloadVal(data, "value"));
+    setPrefs(prefs);
+    return {
+      message: prefs.compatClient ? "已开启兼容客户端名" : "已关闭兼容客户端名",
+      reload: true,
+      schema: settingsSchema(),
+    };
   }
 
   if (act === "test_and_save") {
@@ -1050,6 +1073,13 @@ export async function channels(): Promise<ChannelSpec[]> {
   return out;
 }
 
+// A row that fails is left out of the home page, but a blocked client name fails
+// them all: the page says why instead of coming up empty.
+function emptyUnlessBlocked(e: unknown): EmbyItemsResponse {
+  if (e instanceof ClientBlockedError) throw e;
+  return { Items: [] };
+}
+
 export async function homeFeed(_cursor: string) {
   const conn = getActiveConn();
   if (!conn) {
@@ -1062,10 +1092,10 @@ export async function homeFeed(_cursor: string) {
   const [resumeRes, nextUpRes] = await Promise.all([
     embyRequest<EmbyItemsResponse>(conn, `/Users/${encodeURIComponent(conn.userId)}/Items/Resume`, {
       query: { Limit: 12, Recursive: true, Fields: DEFAULT_ITEM_FIELDS, MediaTypes: "Video" },
-    }).catch(() => ({ Items: [] })),
+    }).catch(emptyUnlessBlocked),
     embyRequest<EmbyItemsResponse>(conn, "/Shows/NextUp", {
       query: { UserId: conn.userId, Limit: 12, Fields: DEFAULT_ITEM_FIELDS },
-    }).catch(() => ({ Items: [] })),
+    }).catch(emptyUnlessBlocked),
   ]);
 
   const resumeItems = Array.isArray(resumeRes?.Items) ? resumeRes.Items : [];

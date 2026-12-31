@@ -23,10 +23,15 @@ func TestDouyinPhotoPosts(t *testing.T) {
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader([]byte("ID3music")))
 	}))
 	defer music.Close()
+	clips := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader([]byte("....ftypisom")))
+	}))
+	defer clips.Close()
 	c := startCore(t, Config{})
 	post := func(id, song string) dy.Video {
 		return dy.Video{ID: id, Desc: id, AuthorID: "sec", Album: &dy.PhotoAlbum{MusicURL: song, Photos: []dy.Photo{
-			{URL: "https://p3.douyinpic.com/" + id + "-1.vvic", FallbackURL: "https://p3.douyinpic.com/" + id + "-1.jpeg", W: 1080, H: 1440}, {URL: "https://p3.douyinpic.com/" + id + "-2.webp"},
+			{URL: "https://p3.douyinpic.com/" + id + "-1.vvic", FallbackURL: "https://p3.douyinpic.com/" + id + "-1.jpeg", W: 1080, H: 1440, LiveVideoURL: clips.URL + "/" + id + ".mp4", LiveDuration: 2800 * time.Millisecond}, {URL: "https://p3.douyinpic.com/" + id + "-2.webp"},
 		}}}
 	}
 	clip, song, quiet := dy.Video{ID: "clip", Desc: "clip"}, post("song", music.URL+"/m.mp3"), post("quiet", "")
@@ -101,6 +106,16 @@ func TestDouyinPhotoPosts(t *testing.T) {
 		}
 	}
 
+	// 过滤图文 (#1681) leaves them out of the recommendations alone.
+	ask(true, "PUT", "/api/v1/settings", map[string]any{"douyinFilter": map[string]any{"skipPhotos": true}}, nil)
+	for channel, want := range map[string]int{"recommend": 1, "app": 1, "picks": 3, "follow": 3} {
+		var got FeedPage
+		ask(true, "GET", "/api/v1/modes/douyin/feed?channel="+channel, nil, &got)
+		if len(got.Items) != want {
+			t.Errorf("过滤图文 on, %s: %d cards, want %d", channel, len(got.Items), want)
+		}
+	}
+
 	if code := ask(false, "POST", "/api/v1/play", PlayRequest{Source: ModeDouyin, ID: "song"}, nil); code == http.StatusOK {
 		t.Fatal("played a photo post for a client that shows none")
 	}
@@ -111,6 +126,15 @@ func TestDouyinPhotoPosts(t *testing.T) {
 		}
 		if len(s.Photos) != 2 || !strings.Contains(s.Photos[0].URL, "-1.jpeg") || s.Photos[0].Width != 1080 || !s.IsVertical || s.Danmaku.Supported {
 			t.Fatalf("session of %s: %+v", id, s)
+		}
+		// A 实况 picture comes with its clip, a still one without (#1761).
+		if live, still := s.Photos[0], s.Photos[1]; live.LiveMs != 2800 || still.LiveURL != "" || still.LiveMs != 0 {
+			t.Fatalf("clips of %s: %+v", id, s.Photos)
+		}
+		if resp, err := http.Get(s.Photos[0].LiveURL); err != nil {
+			t.Fatal(err)
+		} else if clip, _ := io.ReadAll(resp.Body); resp.Body.Close() != nil || string(clip) != "....ftypisom" {
+			t.Fatalf("clip of %s: HTTP %d %q", id, resp.StatusCode, clip)
 		}
 		resp, err := http.Get(s.StreamURL)
 		if err != nil {

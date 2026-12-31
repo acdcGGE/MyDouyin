@@ -51,7 +51,7 @@ const (
 // list, not one page.
 func (h *Hub) Hot(ctx context.Context, platform live.Platform) dy.Pager[live.SearchRoom] {
 	if platform != "" {
-		return h.hotOf(ctx, platform, hotBudget)
+		return h.roomsOf(ctx, platform, "", hotBudget)
 	}
 	type source struct {
 		platform live.Platform
@@ -71,7 +71,7 @@ func (h *Hub) Hot(ctx context.Context, platform live.Platform) dy.Pager[live.Sea
 			}
 			budget = hotOverseasBudget
 		}
-		left = append(left, &source{platform: p, next: h.hotOf(ctx, p, budget)})
+		left = append(left, &source{platform: p, next: h.roomsOf(ctx, p, "", budget)})
 	}
 	shown := false
 	return func() ([]live.SearchRoom, error) {
@@ -110,11 +110,16 @@ func overseasHot(p live.Platform) bool {
 	return live.Overseas(p) || p == live.PlatformYouTube
 }
 
-func (h *Hub) hotOf(ctx context.Context, p live.Platform, budget time.Duration) dy.Pager[live.SearchRoom] {
+// roomsOf pages through p's rooms on air in area, one of its Areas by ID, or
+// the most watched of all with "".
+func (h *Hub) roomsOf(ctx context.Context, p live.Platform, area string, budget time.Duration) dy.Pager[live.SearchRoom] {
 	fetch := func() ([]live.SearchRoom, bool, error) { return nil, false, nil }
 	if p == live.PlatformDouyin {
 		if h.dy != nil {
 			next := h.dy.LiveRoomsContext(ctx)
+			if area != "" {
+				next = h.dy.LivePartitionRooms(douyinPartitions(area))
+			}
 			fetch = func() ([]live.SearchRoom, bool, error) {
 				videos, err := next()
 				var rooms []live.SearchRoom
@@ -131,7 +136,14 @@ func (h *Hub) hotOf(ctx context.Context, p live.Platform, budget time.Duration) 
 		fetch = func() ([]live.SearchRoom, bool, error) {
 			pctx, cancel := context.WithTimeout(ctx, budget)
 			defer cancel()
-			rooms, more, err := lister.HotRooms(pctx, page)
+			var rooms []live.SearchRoom
+			var more bool
+			var err error
+			if area == "" {
+				rooms, more, err = lister.HotRooms(pctx, page)
+			} else {
+				rooms, more, err = h.providers[p].(areaLister).AreaRooms(pctx, area, page)
+			}
 			if overseasHot(p) && ctx.Err() == nil {
 				h.noteReach(p, err)
 			}

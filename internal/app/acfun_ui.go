@@ -2897,7 +2897,7 @@ func (a *app) acfunRichText(c *ui.Context, d *acfunApp, text string, size float3
 			}
 			pack, id := text[m[2]:m[3]], text[m[4]:m[5]]
 			src := ""
-			if pack == "acfun" {
+			if pack == acfun.EmoticonPack {
 				if d != nil {
 					src = d.emo[id]
 				}
@@ -4619,8 +4619,8 @@ func (a *app) acfunRecommendPane(c *ui.Context, d *acfunApp, sideW float32) {
 				}
 				sub += v.Views
 			}
-			clicked := sideRow(c, "acfun-rel:"+v.ID, acfunTitleText(v.Title), v.Cover != "", bmp,
-				clockShort(v.Duration), sideW, false, func() {
+			clicked := a.sideRow(c, "acfun-rel:"+v.ID, acfunTitleText(v.Title), v.Cover != "", bmp,
+				clockShort(v.Duration), 0, sideW, false, func() {
 					if sub != "" {
 						// A long UP name plus its 播放数 wraps rather than
 						// truncating at the rail's edge.

@@ -60,6 +60,10 @@ func (f *fakeHGService) ListEpisodes(context.Context, string) ([]hg.Episode, err
 	return nil, nil
 }
 func (f *fakeHGService) Seasons(context.Context, string) ([]hg.Season, error) { return nil, nil }
+func (f *fakeHGService) ProducerWorks(context.Context, string, string, string) (hg.Person, hg.Page[hg.Series], error) {
+	return hg.Person{}, hg.Page[hg.Series]{}, nil
+}
+func (f *fakeHGService) SameIP(context.Context, string) ([]string, error) { return nil, nil }
 func (f *fakeHGService) GetSeriesBatch(context.Context, []string) ([]hg.Series, error) {
 	return nil, nil
 }
@@ -607,12 +611,11 @@ func TestModeLayoutSettings(t *testing.T) {
 		t.Fatalf("restored order %v shown %v dock off %v", to.modes.ordered(), to.modes.shown(), to.dockOff)
 	}
 
-	a.modes.move(modeYouTube, 1)
-	a.modes.move(modeYouTube, 1)
-	a.modes.move(modeYouTube, 1)
-	a.modes.move(modeYouTube, 1)
+	a.modes.move(modeYouTube, 1) // under B站
+	a.modes.moveGroup("video", 1)
+	a.modes.moveGroup("video", 1)
 	if got := a.modes.ordered(); !slices.Equal(got, modeLayout{}.ordered()) {
-		t.Fatalf("YouTube moved down four: %v", got)
+		t.Fatalf("YouTube under B站, and both under 短视频 and 红果: %v", got)
 	}
 	if order, _ := a.modes.names(); order != nil {
 		t.Fatalf("back in appMode's order the settings keep %q", order)
@@ -815,7 +818,7 @@ func TestModeGroupsBrandMenuTabsAndMemory(t *testing.T) {
 	// Default layout produces the 6 built-in groups with ⌘1..⌘6 (Ctrl+1..Ctrl+6),
 	// and 插件 at ⌘7, which takes every plugin whatever its kind.
 	groups := a.visibleModeGroups()
-	if len(groups) != 7 || groups[6].id != modeGroupPlugin {
+	if len(groups) != 7 || groups[6].key != "plugin" {
 		t.Fatalf("visibleModeGroups() len = %d, want 6 and 插件: %+v", len(groups), groups)
 	}
 	wantSuffix := map[appMode]string{
@@ -1185,7 +1188,7 @@ func TestPluginGroupCyclingAndHideByStringID(t *testing.T) {
 	// Every plugin goes to 插件, whatever group its manifest names: the built-in
 	// groups keep their own modes alone (#plugin crowding).
 	pg, ok := a.visibleModeGroupOf(novaMode)
-	if !ok || pg.id != modeGroupPlugin || !slices.Equal(pg.modes, []appMode{dpMode, wrMode, novaMode}) {
+	if !ok || pg.key != "plugin" || !slices.Equal(pg.modes, []appMode{dpMode, wrMode, novaMode}) {
 		t.Fatalf("插件 modes = %+v, want [dongpian weread novavod]", pg.modes)
 	}
 	if g, _ := a.visibleModeGroupOf(modeRenren); !slices.Equal(g.modes, []appMode{modeRenren, modeTVBox}) {

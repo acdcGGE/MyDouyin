@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,9 +26,9 @@ import (
 	"douyin/internal/davsync"
 	"douyin/internal/dy"
 	"douyin/internal/fq"
-	"douyin/internal/hub"
 	"douyin/internal/live"
 	"douyin/internal/plugin"
+	"douyin/internal/securestore"
 	"douyin/internal/tvbox"
 )
 
@@ -169,14 +170,13 @@ func (s *companionState) historyChanged() {
 
 // syncHistory sends the TV's timeline and records the desktop's merged one:
 // both sides keep each item's latest play (hub.Log.Record is LWW by
-// WatchedAt), so repeating a sync changes nothing.
+// WatchedAt) and drop what either deleted, so repeating a sync changes nothing.
 func (s *companionState) syncHistory(ctx context.Context) (int, error) {
-	merged, err := s.client.SyncHistory(ctx, s.c.env.hub.Recent(0))
+	merged, err := s.client.SyncHistory(ctx, companion.HistoryOf(s.c.env.hub))
 	if err != nil {
 		return 0, err
 	}
-	items := slices.DeleteFunc(merged, func(it hub.Item) bool { return it.WatchedAt.IsZero() })
-	s.c.env.hub.RecordBatch(items)
+	merged.MergeInto(s.c.env.hub)
 	s.c.profileMu.RLock()
 	if l := s.c.lazyModeOf(ModeHongguo); l != nil {
 		if h, ok := l.loaded().(*hongguoMode); ok {
@@ -184,7 +184,7 @@ func (s *companionState) syncHistory(ctx context.Context) (int, error) {
 		}
 	}
 	s.c.profileMu.RUnlock()
-	return len(merged), nil
+	return len(merged.Items), nil
 }
 
 // offloadClient is the companion client as the modes' offloader.
@@ -208,6 +208,10 @@ func (o offloadClient) WebEval(ctx context.Context, platform, op, pageURL, js st
 func (o offloadClient) YTPrepare(ctx context.Context, req YTPrepare) (YTPrepared, error) {
 	r, err := o.c.YTPrepare(ctx, companion.YTPrepareRequest(req))
 	if err != nil {
+		// The Docker companion has no browser to sign in (#1859).
+		if p, perr := o.c.Ping(ctx); perr == nil && !slices.Contains(p.Capabilities, companion.CapYTSign) {
+			return YTPrepared{}, ErrNeedCompanion("YouTube 播放需要网页签名，已配对的伴侣（Docker 版）不提供：请在电脑上打开 MyDouyin 的「客厅伴侣服务」，再改为配对这台电脑")
+		}
 		return YTPrepared{}, err
 	}
 	return YTPrepared(r), nil
@@ -654,7 +658,7 @@ func (c *Core) loadAppliedManifest() appliedCompanionManifest {
 	if p == "" {
 		return appliedCompanionManifest{}
 	}
-	raw, err := os.ReadFile(p)
+	raw, err := securestore.ReadFile(p)
 	if err != nil {
 		return appliedCompanionManifest{}
 	}
@@ -682,7 +686,7 @@ func (c *Core) loadCompanionSnapshot(peerID string) (companionSnapshot, bool) {
 	if p == "" {
 		return companionSnapshot{}, false
 	}
-	raw, err := os.ReadFile(p)
+	raw, err := securestore.ReadFile(p)
 	if err != nil {
 		return companionSnapshot{}, false
 	}
@@ -937,7 +941,7 @@ func (c *Core) syncMarketSources(brought, sources []string) ([]string, error) {
 // douyinLoginFrom tells whether the Douyin login in use is the one peerID's
 // last sync brought, not one made on this device since (#1440).
 func (c *Core) douyinLoginFrom(peerID string) bool {
-	b, err := os.ReadFile(filepath.Join(c.env.profileDir, "cookies.json"))
+	b, err := securestore.ReadFile(filepath.Join(c.env.profileDir, "cookies.json"))
 	if err != nil {
 		return false
 	}
@@ -953,11 +957,15 @@ func (c *Core) douyinLoginFrom(peerID string) bool {
 }
 
 func (c *Core) importFiles(files []companion.File) (int, error) {
-	n, _, _, _, err := c.importFilesWithCleanup(files, companionDesktopSettings{}, nil, false, false)
+	n, _, _, _, err := c.importFilesForPlatform(runtime.GOOS, false, files, companionDesktopSettings{}, nil, false, false)
 	return n, err
 }
 
 func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDesktopSettings, staleManaged []string, clearManagedProxy, clearManagedTTS bool) (int, []string, bool, bool, error) {
+	return c.importFilesForPlatform(runtime.GOOS, true, files, ds, staleManaged, clearManagedProxy, clearManagedTTS)
+}
+
+func (c *Core) importFilesForPlatform(platform string, companionOrigin bool, files []companion.File, ds companionDesktopSettings, staleManaged []string, clearManagedProxy, clearManagedTTS bool) (int, []string, bool, bool, error) {
 	root := filepath.Dir(c.env.profileDir) // the TV's os.UserConfigDir()
 	valid := make([]companion.File, 0, len(files))
 	for _, f := range files {
@@ -985,13 +993,15 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 		_ = c.plugins.Close()
 	}
 	valid = davsync.MergeAccountLists(valid, func(rel string) []byte {
-		b, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		b, _ := securestore.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		return b
 	})
 
+	// Keep a local iPhone Douyin login while importing other companion data.
+	keepPhoneLogin := companionOrigin && hasLocalIPhoneDouyinLogin(root, platform)
 	for _, rel := range staleManaged {
 		clean, ok := importPath(rel)
-		if !ok || isAdditiveOrSettingsPath(clean) {
+		if !ok || isAdditiveOrSettingsPath(clean) || (keepPhoneLogin && clean == "Douyin/cookies.json") {
 			continue
 		}
 		_ = os.Remove(filepath.Join(root, filepath.FromSlash(clean)))
@@ -1048,6 +1058,9 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 			continue
 		}
 		if rel == "Douyin/cookies.json" {
+			if keepPhoneLogin {
+				continue
+			}
 			// The login in use here stays one tap away once another replaces it.
 			if err := keepDouyinLogin(root, f.Data); err != nil {
 				return n, managed, setProxy, setTTS, err
@@ -1062,7 +1075,7 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 			continue
 		}
 		if pluginID, ok := companion.PluginSessionIDFromPath(rel); ok {
-			if !companion.InspectPluginSession(pluginID, f.Data).LoggedIn {
+			if !companion.InspectPluginSessionOf(c.plugins, pluginID, f.Data).LoggedIn {
 				continue
 			}
 			if err := writeFileAtomic(dest, f.Data); err != nil {
@@ -1079,7 +1092,7 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 				err = plugin.MergeHistoryFile(dest, f.Data)
 			} else {
 				var out []byte
-				kept, _ := os.ReadFile(dest)
+				kept, _ := securestore.ReadFile(dest)
 				if out, _, err = companion.MergePluginState(rel, kept, f.Data); err == nil {
 					err = writeFileAtomic(dest, out)
 				}
@@ -1115,7 +1128,7 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 func mergeDouyinLogins(root string, incoming []dy.SavedLogin) error {
 	file := filepath.Join(root, filepath.FromSlash(douyinLoginsPath))
 	var kept []dy.SavedLogin
-	if b, err := os.ReadFile(file); err == nil {
+	if b, err := securestore.ReadFile(file); err == nil {
 		kept = dy.ParseLogins(b)
 	}
 	merged := dy.MergeLogins(kept, incoming)
@@ -1134,7 +1147,7 @@ func mergeDouyinLogins(root string, incoming []dy.SavedLogin) error {
 // unchanged when there are none.
 func importTVBoxState(file string, synced []byte) error {
 	var cur, in tvbox.State
-	if b, err := os.ReadFile(file); err == nil && json.Unmarshal(b, &cur) == nil && len(cur.Libraries) > 0 &&
+	if b, err := securestore.ReadFile(file); err == nil && json.Unmarshal(b, &cur) == nil && len(cur.Libraries) > 0 &&
 		json.Unmarshal(synced, &in) == nil {
 		if libs := tvbox.MergeLibraries(cur.Libraries, in.Libraries); !slices.Equal(libs, in.Libraries) {
 			in.Libraries = libs
@@ -1148,10 +1161,28 @@ func importTVBoxState(file string, synced []byte) error {
 	return writeFileAtomic(file, synced)
 }
 
+func hasLocalIPhoneDouyinLogin(root, platform string) bool {
+	if platform != "ios" {
+		return false
+	}
+	b, err := securestore.ReadFile(filepath.Join(root, "Douyin", "cookies.json"))
+	if err != nil {
+		return false
+	}
+	var cookies []dy.Cookie
+	if json.Unmarshal(b, &cookies) != nil || !dy.LoggedIn(cookies) {
+		return false
+	}
+	now := time.Now().Unix()
+	return slices.ContainsFunc(cookies, func(c dy.Cookie) bool {
+		return c.Name == "sessionid" && c.Value != "" && c.LocalWeb && (c.Expires <= 0 || c.Expires > now)
+	})
+}
+
 // keepDouyinLogin keeps the login cookies.json holds among the accounts
 // before next, another login's cookies.json, replaces it.
 func keepDouyinLogin(root string, next []byte) error {
-	b, err := os.ReadFile(filepath.Join(root, "Douyin", "cookies.json"))
+	b, err := securestore.ReadFile(filepath.Join(root, "Douyin", "cookies.json"))
 	if err != nil {
 		return nil
 	}

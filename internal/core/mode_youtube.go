@@ -36,6 +36,17 @@ type ytAccounts interface {
 	RemoveAccount(id string) error
 }
 
+// ytWebLogin is the sign-in by YouTube's web cookies. While one is kept it is
+// the account in use, so choosing a TV login has to clear it.
+type ytWebLogin interface {
+	SetWebCookie(ctx context.Context, raw string) (yt.Account, error)
+	HasWebLogin() bool
+	ClearWebCookie() error
+}
+
+// ytWebAccount is the web sign-in's ID among the saved accounts.
+const ytWebAccount = "web"
+
 type ytWatchLater interface {
 	RemoveFromWatchLater(ctx context.Context, videoID string) error
 }
@@ -261,6 +272,9 @@ func (m *ytMode) RemoveHistory(id string) error {
 }
 
 func (m *ytMode) HistoryAccount() string {
+	if m.webSignedIn() {
+		return ytWebAccount
+	}
 	acc, ok := m.svc.(ytAccounts)
 	if !ok {
 		return ""
@@ -679,14 +693,22 @@ func needsTranslation(text string) bool {
 	return strings.ContainsFunc(text, foreign) && !yt.IsChinese(text)
 }
 
-func (m *ytMode) TranslateComment(ctx context.Context, text string) (string, error) {
+func (m *ytMode) TranslateTexts(ctx context.Context, texts []string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, ytTimeout)
 	defer cancel()
-	out, err := m.svc.TranslateSubtitles(ctx, []yt.SubtitleCue{{Text: text}}, "zh-CN")
-	if err != nil {
-		return "", m.err(err)
+	cues := make([]yt.SubtitleCue, len(texts))
+	for i, text := range texts {
+		cues[i].Text = text
 	}
-	return out[0].Translated, nil
+	cues, err := m.svc.TranslateSubtitles(ctx, cues, "zh-CN")
+	if err != nil {
+		return nil, m.err(err)
+	}
+	out := make([]string, len(cues))
+	for i, cue := range cues {
+		out[i] = cue.Translated
+	}
+	return out, nil
 }
 
 // countText is the first number of a count's text: its digits, thousands set
@@ -854,7 +876,11 @@ func (m *ytMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 		}
 	}
 	s.setVolumeGain(ws.Loudness)
-	opts := media.StreamOptions{Headers: m.svc.MediaHeaders(), Client: m.svc.MediaClient(), Loudness: ws.Loudness}
+	mediaHeaders := m.svc.MediaHeaders()
+	if ws.StreamUA != "" {
+		mediaHeaders = yt.MediaHeadersFor(ws)
+	}
+	opts := media.StreamOptions{Headers: mediaHeaders, Client: m.svc.MediaClient(), Loudness: ws.Loudness}
 	if ws.PlaysHLS() {
 		u, err := m.stream(scope, ctx, ws.HLSManifestURL, opts, false)
 		if err != nil {
@@ -880,7 +906,7 @@ func (m *ytMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 	if err != nil {
 		return PlaySession{}, m.err(err)
 	}
-	s.StreamURL, s.StreamType = u, "hls"
+	s.StreamURL, s.StreamType, s.LiveDVR = u, "hls", ws.DVRSegment > 0
 	if vf.Width > 0 && vf.Height > 0 {
 		s.AspectRatio = float64(vf.Width) / float64(vf.Height)
 		s.IsVertical = vf.Height > vf.Width
@@ -889,7 +915,7 @@ func (m *ytMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 		s.Qualities = append(s.Qualities, Quality{ID: strconv.Itoa(h), Label: yt.QualityLabel(h, 0), Active: h == vf.Res()})
 	}
 	s.AudioTracks = ytAudioTracks(ws.Formats, af)
-	s.Subtitles = m.subtitles(scope, ws.Subtitles)
+	s.Subtitles = m.subtitles(scope, ws.Subtitles, ws.Formats)
 	if segments != nil {
 		s.SkipSegments = segments()
 	}
@@ -996,7 +1022,7 @@ func (m *ytMode) sabrSource(ws *yt.WatchSession, vf, af *yt.Format, solved strin
 	src := &media.SABRSource{
 		VideoID: ws.VideoID, StreamingURL: solved, UstreamerConfig: ws.UstreamerConfig, PoToken: po,
 		ClientNameID: ws.SABRClient(), ClientVersion: ws.ClientVersion, Video: ytSABRTrack(*vf),
-		Duration: time.Duration(ws.Detail.DurationSec) * time.Second, Live: ws.IsLive,
+		Duration: time.Duration(ws.Detail.DurationSec) * time.Second, Live: ws.IsLive, DVR: ws.DVRSegment,
 		OnMintPo: func(ctx context.Context) ([]byte, error) {
 			if current().TVClient {
 				return nil, nil
@@ -1006,9 +1032,9 @@ func (m *ytMode) sabrSource(ws *yt.WatchSession, vf, af *yt.Format, solved strin
 		OnSolveN: func(ctx context.Context, origN string) (string, error) {
 			return m.sign.solveN(ctx, current().PlayerJSURL, origN)
 		},
-		OnReload: func(ctx context.Context, _ string) (media.SABRReloadResult, error) {
+		OnReload: func(ctx context.Context, rejected bool) (media.SABRReloadResult, error) {
 			old := current()
-			nws, err := yt.Renew(ctx, m.svc, old)
+			nws, err := yt.Renew(ctx, m.svc, old, rejected)
 			if err != nil {
 				return media.SABRReloadResult{}, err
 			}
@@ -1051,9 +1077,9 @@ func isChineseLang(lang string) bool {
 }
 
 // subtitles registers every caption track, and before them 中英双语: the
-// best track (a human Chinese one, else English, else any) with its
-// Chinese translation over it, unless it is Chinese already.
-func (m *ytMode) subtitles(scope *PlayScope, tracks []yt.SubtitleTrack) []Subtitle {
+// track yt.PickSubtitleTrack picks with its Chinese translation over it,
+// unless it is Chinese already.
+func (m *ytMode) subtitles(scope *PlayScope, tracks []yt.SubtitleTrack, formats []yt.Format) []Subtitle {
 	out := []Subtitle{}
 	if len(tracks) == 0 {
 		return out
@@ -1075,7 +1101,7 @@ func (m *ytMode) subtitles(scope *PlayScope, tracks []yt.SubtitleTrack) []Subtit
 			return cs, err
 		}
 	}
-	best := ytPickTrack(tracks)
+	best := yt.PickSubtitleTrack(tracks, formats)
 	if tr := tracks[best]; !isChineseLang(tr.Lang) {
 		fetch := cues[best]
 		bi := Subtitle{ID: "zh-bilingual", Label: "中英双语", Lang: "zh-Hans", Format: "vtt", Bilingual: true}
@@ -1115,24 +1141,9 @@ func (m *ytMode) subtitles(scope *PlayScope, tracks []yt.SubtitleTrack) []Subtit
 	return out
 }
 
-// ytPickTrack is the track to translate, as the desktop picks it.
-func ytPickTrack(tracks []yt.SubtitleTrack) int {
-	for _, want := range []func(yt.SubtitleTrack) bool{
-		func(t yt.SubtitleTrack) bool { return !t.Auto && isChineseLang(t.Lang) },
-		func(t yt.SubtitleTrack) bool { return !t.Auto && strings.HasPrefix(strings.ToLower(t.Lang), "en") },
-		func(t yt.SubtitleTrack) bool { return !t.Auto },
-	} {
-		for i, t := range tracks {
-			if want(t) {
-				return i
-			}
-		}
-	}
-	return 0
-}
-
 // ytVTT writes cues as WebVTT; with translated (aligned with cues) each cue
-// shows its translation over the original.
+// shows its translation over the original, a line each: a client takes the
+// first line for the translation, so a caption's own breaks go.
 func ytVTT(cues, translated []yt.SubtitleCue) string {
 	var b strings.Builder
 	b.WriteString("WEBVTT\n\n")
@@ -1140,7 +1151,7 @@ func ytVTT(cues, translated []yt.SubtitleCue) string {
 		text := strings.TrimSpace(c.Text)
 		if translated != nil {
 			if t := strings.TrimSpace(translated[i].Translated); t != "" && t != text {
-				text = t + "\n" + text
+				text = strings.Join(strings.Fields(t), " ") + "\n" + strings.Join(strings.Fields(text), " ")
 			}
 		}
 		if text == "" {
@@ -1278,7 +1289,39 @@ func (m *ytMode) CreateCollectFolder(ctx context.Context, req CollectFolderCreat
 
 func (m *ytMode) Auth(context.Context) AuthState {
 	_, multi := m.svc.(ytAccounts)
-	return AuthState{SignedIn: m.svc.HasSession(), Account: m.svc.CurrentAccount().Name, CanQR: true, MultiAccount: multi}
+	return AuthState{SignedIn: m.svc.HasSession(), Account: m.svc.CurrentAccount().Name, CanQR: true, CanImport: true, MultiAccount: multi}
+}
+
+func (m *ytMode) webSignedIn() bool {
+	w, ok := m.svc.(ytWebLogin)
+	return ok && w.HasWebLogin()
+}
+
+// ImportAuth signs in with youtube.com's cookies.
+func (m *ytMode) ImportAuth(ctx context.Context, raw []byte) (AuthState, error) {
+	w, ok := m.svc.(ytWebLogin)
+	if !ok {
+		return AuthState{}, ErrUnsupported("YouTube 暂不支持导入登录")
+	}
+	cookie, err := extractPluginCookie(raw)
+	if err != nil {
+		return AuthState{}, errBadRequest(err.Error())
+	}
+	ctx, cancel := context.WithTimeout(ctx, ytTimeout)
+	defer cancel()
+	if _, err := w.SetWebCookie(ctx, cookie); err != nil {
+		return AuthState{}, errBadRequest(err.Error())
+	}
+	m.forgetAccount()
+	return m.Auth(ctx), nil
+}
+
+// leaveWebLogin makes the TV login the account in use again.
+func (m *ytMode) leaveWebLogin() error {
+	if !m.webSignedIn() {
+		return nil
+	}
+	return m.svc.(ytWebLogin).ClearWebCookie()
 }
 
 func (m *ytMode) Accounts(context.Context) []SavedAccount {
@@ -1286,22 +1329,40 @@ func (m *ytMode) Accounts(context.Context) []SavedAccount {
 	if !ok {
 		return []SavedAccount{}
 	}
-	saved := acc.Accounts()
-	out := make([]SavedAccount, len(saved))
-	for i, a := range saved {
-		out[i] = SavedAccount{
-			ID: a.ID, Name: adaptFirst(a.Account.Name, a.Account.Handle, "YouTube 账号"), Handle: a.Account.Handle,
-			Avatar: m.imageURL(a.Account.Avatar), Active: a.Active,
-		}
+	web := m.webSignedIn()
+	out := []SavedAccount{}
+	add := func(id string, a yt.Account, active bool) {
+		out = append(out, SavedAccount{
+			ID: id, Name: adaptFirst(a.Name, a.Handle, "YouTube 账号"), Handle: a.Handle,
+			Avatar: m.imageURL(a.Avatar), Active: active,
+		})
+	}
+	if web {
+		add(ytWebAccount, m.svc.CurrentAccount(), true)
+	}
+	for _, a := range acc.Accounts() {
+		add(a.ID, a.Account, a.Active && !web)
 	}
 	return out
 }
 
 func (m *ytMode) SwitchAccount(_ context.Context, id string) error {
-	return m.changeAccount(id, ytAccounts.SwitchAccount)
+	if id == ytWebAccount && m.webSignedIn() {
+		return nil
+	}
+	return m.changeAccount(id, func(acc ytAccounts, id string) error {
+		if err := acc.SwitchAccount(id); err != nil {
+			return err
+		}
+		return m.leaveWebLogin()
+	})
 }
 
 func (m *ytMode) RemoveAccount(_ context.Context, id string) error {
+	if id == ytWebAccount && m.webSignedIn() {
+		m.forgetAccount()
+		return m.leaveWebLogin()
+	}
 	return m.changeAccount(id, ytAccounts.RemoveAccount)
 }
 
@@ -1377,6 +1438,9 @@ func (m *ytMode) QRPoll(ctx context.Context, sid string) (QRPoll, error) {
 		m.mu.Lock()
 		delete(m.devCodes, sid)
 		m.mu.Unlock()
+		if err := m.leaveWebLogin(); err != nil {
+			return QRPoll{}, err
+		}
 		m.forgetAccount() // a login takes over from the account in use
 		return QRPoll{Status: QRConfirmed, Account: r.Account.Name, Message: r.Message}, nil
 	case yt.DeviceAuthSlowDown:
@@ -1391,6 +1455,9 @@ func (m *ytMode) QRPoll(ctx context.Context, sid string) (QRPoll, error) {
 
 func (m *ytMode) Logout(context.Context) error {
 	m.forgetAccount()
+	if m.webSignedIn() {
+		return m.leaveWebLogin() // a TV login kept beside it takes its place
+	}
 	return m.svc.Logout()
 }
 

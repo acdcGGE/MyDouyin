@@ -325,6 +325,9 @@ func (f *fakeRR) DramaPage(_ context.Context, id, _ string, _ bool) (rr.DramaDet
 		Episodes: []rr.Episode{{SID: "101", EpisodeNo: 1}, {SID: "102", EpisodeNo: 2}},
 	}, nil
 }
+func (f *fakeRR) DramaSecondary(context.Context, string) ([]rr.Season, bool, int, error) {
+	return nil, false, 0, nil
+}
 func (f *fakeRR) DramaRecommend(context.Context, string) ([]rr.Drama, error) { return nil, nil }
 
 // ResolvePlay hands out a dead CDN first and a live one on the Alibaba
@@ -371,6 +374,12 @@ func TestRenrenFeedDetailPlayDanmakuSearch(t *testing.T) {
 	}
 	if s.SkipIntroSec != 90 || s.CurrentEpisodeIndex != 1 || s.StreamType != "progressive" || len(s.Qualities) != 1 || s.Qualities[0].ID != "HD" || !s.Qualities[0].Active {
 		t.Fatalf("session = %+v", s)
+	}
+	if code := call(t, c, "POST", "/api/v1/modes/renren/skip", SkipRule{ID: "d1", IntroSec: 30, OutroSec: 60}, nil); code != http.StatusOK {
+		t.Fatalf("skip HTTP %d", code)
+	}
+	if r, _ := playAndFetch(t, c, PlayRequest{Source: ModeRenren, ID: "d1", EpisodeIndex: 1}); !r.CanSetSkip || r.SkipIntroSec != 30 || r.SkipOutroSec != 60 {
+		t.Fatalf("the user's own rule: %+v", r)
 	}
 
 	var dm danmakuPage
@@ -544,8 +553,8 @@ func TestHongguoTrackShowsSignedInTabsAndAccountItems(t *testing.T) {
 		return page
 	}
 	favorites := get("")
-	wantTabs := []FilterOption{{Value: "favorites", Label: "我的追剧"}, {Value: "recent", Label: "最近观看"}, {Value: "reservations", Label: "我的预约"}}
-	if len(favorites.Filters) != 1 || !slices.Equal(favorites.Filters[0].Options, wantTabs) {
+	wantTabs := []FilterOption{{Value: "favorites", Label: "我的追剧"}, {Value: "recent", Label: "最近观看"}, {Value: "reservations", Label: "我的预约"}, {Value: "producers", Label: "出品方"}}
+	if len(favorites.Filters) != 2 || favorites.Filters[1].Key != "status" || !slices.Equal(favorites.Filters[0].Options, wantTabs) {
 		t.Fatalf("track tabs = %+v", favorites.Filters)
 	}
 	// The shelf returns s1 before s2, even though only s2 has a collection time.
@@ -561,7 +570,7 @@ func TestHongguoTrackShowsSignedInTabsAndAccountItems(t *testing.T) {
 
 	account.signedIn.Store(false)
 	local := get("")
-	if !slices.Equal(local.Filters[0].Options, wantTabs[:2]) || len(local.Items) != 1 || local.Items[0].ID != "s1" {
+	if !slices.Equal(local.Filters[0].Options, []FilterOption{wantTabs[0], wantTabs[1], wantTabs[3]}) || len(local.Items) != 1 || local.Items[0].ID != "s1" {
 		t.Fatalf("signed-out track = %+v", local)
 	}
 }

@@ -71,6 +71,18 @@ class DanmakuEngineFixTest {
         assertEquals(null, track.displayAt(3_500, showBoth = true))
     }
 
+    /** #1669: an auto-generated caption starts before the one on screen ends. */
+    @Test
+    fun overlappingBilingualCuesKeepEachLanguageOnItsOwnLine() {
+        val vtt = "WEBVTT\n\n00:01.000 --> 00:05.000\n这是方博。\nThis is Fang Bo.\n\n00:03.000 --> 00:07.000\n方博遭遇挫折\nA setback for Fang Bo\n"
+        val track = CueTrack(SubtitleParser.parse(vtt), bilingual = true)
+        assertEquals(
+            SubtitleDisplayCue("这是方博。 方博遭遇挫折", "This is Fang Bo. A setback for Fang Bo"),
+            track.displayAt(4_000, showBoth = true),
+        )
+        assertEquals(SubtitleDisplayCue("方博遭遇挫折", "A setback for Fang Bo"), track.displayAt(6_000, showBoth = true))
+    }
+
     @Test
     fun aPausedClockFreezesTheScreen() {
         val s = DanmakuScheduler(laneCount = 8)
@@ -78,5 +90,19 @@ class DanmakuEngineFixTest {
         val first = s.tick(1_300)
         assertEquals(first, s.tick(12_000, paused = true))
         assertTrue(s.tick(12_000).isEmpty())
+    }
+
+    @Test
+    fun onlyBulletsNearbyOrASeekAreWork() {
+        val s = DanmakuScheduler(laneCount = 8)
+        s.add(listOf(dm(10.0, "a")))
+        s.tick(0)
+        assertFalse(s.hasWork(9_000, aheadMs = 600))
+        assertTrue(s.hasWork(9_500, aheadMs = 600))
+        s.tick(10_000)
+        assertTrue("on screen", s.hasWork(11_000, aheadMs = 600))
+        assertTrue(s.tick(25_000).isEmpty())
+        assertFalse(s.hasWork(25_000, aheadMs = 600))
+        assertTrue("a seek back", s.hasWork(9_000, aheadMs = 600))
     }
 }

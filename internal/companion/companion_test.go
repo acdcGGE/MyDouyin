@@ -118,12 +118,12 @@ func TestHistorySyncIsLastWriteWins(t *testing.T) {
 		{Source: hub.TVBox, ID: "v1", Episode: 3, Progress: 30 * time.Second, WatchedAt: t0.Add(2 * time.Hour)}, // newer: wins
 	}
 	for range 2 { // idempotent
-		merged, err := c.SyncHistory(context.Background(), tv)
+		merged, err := c.SyncHistory(context.Background(), HistorySync{Items: tv})
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := map[string]hub.Item{}
-		for _, it := range merged {
+		for _, it := range merged.Items {
 			got[it.Key()] = it
 		}
 		if b := got["bili:BV1"]; b.Episode != 2 || b.Progress != 300*time.Second {
@@ -132,8 +132,8 @@ func TestHistorySyncIsLastWriteWins(t *testing.T) {
 		if v := got["tvbox:v1"]; v.Episode != 3 || v.Progress != 30*time.Second {
 			t.Fatalf("tvbox = %+v, want the TV's later play", v)
 		}
-		if len(merged) != 2 {
-			t.Fatalf("merged %d items", len(merged))
+		if len(merged.Items) != 2 {
+			t.Fatalf("merged %d items", len(merged.Items))
 		}
 	}
 }
@@ -145,7 +145,7 @@ func TestHistorySyncedAndChangedReachTheOtherSide(t *testing.T) {
 	synced := make(chan struct{}, 1)
 	s, c := startPair(t, Handlers{History: desk, HistorySynced: func() { synced <- struct{}{} }})
 	tv := []hub.Item{{Source: hub.Hongguo, ID: "s1", Episode: 40, WatchedAt: time.Now()}}
-	if _, err := c.SyncHistory(context.Background(), tv); err != nil {
+	if _, err := c.SyncHistory(context.Background(), HistorySync{Items: tv}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -435,5 +435,51 @@ func TestServerBindsDefaultPortWhenFree(t *testing.T) {
 	defer s2.Close()
 	if s2.Port() != DefaultPort {
 		t.Fatalf("restarted Port() = %d, want DefaultPort %d", s2.Port(), DefaultPort)
+	}
+}
+
+// An unpaired client sleeps until it is paired, then connects at once, and
+// sleeps again when its pairing goes.
+func TestRunWaitsForAPairing(t *testing.T) {
+	s := NewServer(ServerConfig{Port: freeTCPPort(t), StateDir: t.TempDir(), Name: "书房电脑"}, Handlers{})
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	c := NewClient(filepath.Join(t.TempDir(), "pair.json"), "tv-1", "客厅电视")
+	ctx, cancel := context.WithCancel(t.Context())
+	online, done := make(chan bool, 4), make(chan struct{})
+	go func() {
+		c.Run(ctx, nil, func(on bool) { online <- on })
+		close(done)
+	}()
+	expect := func(want bool) {
+		t.Helper()
+		select {
+		case got := <-online:
+			if got != want {
+				t.Fatalf("online = %v, want %v", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no online=%v", want)
+		}
+	}
+	for range 2 {
+		time.Sleep(50 * time.Millisecond) // let Run find itself unpaired
+		code, _ := s.NewCode()
+		if _, err := c.Pair(ctx, "127.0.0.1", s.Port(), code); err != nil {
+			t.Fatal(err)
+		}
+		expect(true)
+		if err := c.Unpair(); err != nil {
+			t.Fatal(err)
+		}
+		expect(false)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Run outlived its context")
 	}
 }

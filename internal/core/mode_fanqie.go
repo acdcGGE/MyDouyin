@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,7 +62,7 @@ func newFanqieMode(e *env) (adapter, error) {
 	}
 	cfg := fq.DefaultConfig(dir)
 	cfg.DirectoryTTL = fqDirectoryTTL
-	cfg.Paused = func(string) bool { return e.hub.Paused() }
+	cfg.Paused = func(string) bool { return e.hub.Pause().For(hub.Fanqie) }
 	if dir != "" {
 		cfg.Secrets = fq.NewFileSecretStore(filepath.Join(dir, "fanqie-session.json"))
 	}
@@ -305,16 +306,46 @@ func (f *fanqieMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	return FeedPage{}, errNotFound("番茄小说没有这个频道：" + q.Channel)
 }
 
+// Search finds 番茄's books and the custom sources' (#1652), whose few hits
+// lead the page. The cursor is 番茄's offset and the sources' page,
+// "<offset>:<page>", either empty once that side has no more.
 func (f *fanqieMode) Search(ctx context.Context, q, cursor string) (SearchSection, error) {
 	const pageSize = 20
-	offset := adaptAtoi(cursor)
-	res, err := f.svc.Search(ctx, q, offset, pageSize)
-	if err != nil {
-		return SearchSection{}, err
+	if cursor == "" {
+		cursor = "0:1"
 	}
-	out := SearchSection{Items: f.bookCards(res.Items)}
+	offsetText, pageText, _ := strings.Cut(cursor, ":")
+	var (
+		res        = &fq.SearchResult{}
+		err        error
+		custom     []fq.BookSummary
+		customMore bool
+		wg         sync.WaitGroup
+	)
+	offset, page := adaptAtoi(offsetText), adaptAtoi(pageText)
+	if offsetText != "" {
+		wg.Go(func() { res, err = f.svc.Search(ctx, q, offset, pageSize) })
+	}
+	if pageText != "" {
+		wg.Go(func() { custom, customMore = f.searchSources(ctx, q, page) })
+	}
+	wg.Wait()
+	if err != nil {
+		if len(custom) == 0 {
+			return SearchSection{}, err
+		}
+		res = &fq.SearchResult{}
+	}
+	out := SearchSection{Items: f.bookCards(slices.Concat(custom, res.Items))}
+	offsetText, pageText = "", ""
 	if res.HasMore && len(res.Items) > 0 {
-		out.NextCursor = strconv.Itoa(offset + len(res.Items))
+		offsetText = strconv.Itoa(offset + len(res.Items))
+	}
+	if customMore {
+		pageText = strconv.Itoa(page + 1)
+	}
+	if offsetText != "" || pageText != "" {
+		out.NextCursor = offsetText + ":" + pageText
 	}
 	return out, nil
 }
@@ -322,7 +353,7 @@ func (f *fanqieMode) Search(ctx context.Context, q, cursor string) (SearchSectio
 func (f *fanqieMode) bookCards(bs []fq.BookSummary) []MediaCard {
 	out := make([]MediaCard, 0, len(bs))
 	for _, b := range bs {
-		if b.BookID == "" || !fqListed(b.SourceID) {
+		if b.BookID == "" || !f.listed(b.SourceID) {
 			continue
 		}
 		status := fqStatus(b.CreationStatus, "")
@@ -343,6 +374,9 @@ func (f *fanqieMode) bookCards(bs []fq.BookSummary) []MediaCard {
 		badge := ""
 		if len(tags) > 0 {
 			badge = tags[0]
+		}
+		if name := f.sourceName(b.SourceID); name != "" {
+			badge = name
 		}
 		var cardExtra map[string]any
 		if len(extra) > 0 {
@@ -415,9 +449,14 @@ func (f *fanqieMode) discoverCategories(ctx context.Context, gender string) []fq
 	return fqDefaultDiscoverCategories[key]
 }
 
+// fqBookStatus is a category page's own status filter. It is offered as
+// "status", the key 推荐's has: as two, one chosen before a category stayed on
+// unseen, and could rule out all the other let through (#1718).
+const fqBookStatus = "book_status"
+
 func fqFilterGroupLabel(key string) string {
 	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "book_status", "creation_status", "status":
+	case "status":
 		return "状态"
 	case "word_count", "word_number", "words":
 		return "字数"
@@ -456,9 +495,11 @@ func (f *fanqieMode) discoverFilters(cats []fq.FilterOption, upstream []fq.Filte
 
 	groups := []FilterGroup{genderGroup, catGroup}
 	seenKeys := map[string]bool{"gender": true, "category": true}
-	hasStatus := false
 	for _, g := range upstream {
 		k := strings.TrimSpace(g.Key)
+		if k == fqBookStatus {
+			k = "status"
+		}
 		if k == "" || seenKeys[k] || len(g.Options) == 0 {
 			continue
 		}
@@ -467,18 +508,19 @@ func (f *fanqieMode) discoverFilters(cats []fq.FilterOption, upstream []fq.Filte
 			if strings.TrimSpace(o.Name) == "" {
 				continue
 			}
-			opts = append(opts, FilterOption{Value: strings.TrimSpace(o.Value), Label: strings.TrimSpace(o.Name)})
+			v := strings.TrimSpace(o.Value)
+			if k == "status" && v == "2" {
+				v = "" // 全部, as 推荐's
+			}
+			opts = append(opts, FilterOption{Value: v, Label: strings.TrimSpace(o.Name)})
 		}
 		if len(opts) == 0 {
 			continue
 		}
 		seenKeys[k] = true
-		if k == "status" || k == "book_status" || k == "creation_status" {
-			hasStatus = true
-		}
 		groups = append(groups, FilterGroup{Key: k, Label: fqFilterGroupLabel(k), Options: opts})
 	}
-	if !hasStatus {
+	if !seenKeys["status"] {
 		groups = append(groups, FilterGroup{
 			Key:   "status",
 			Label: "状态",
@@ -502,13 +544,43 @@ func (f *fanqieMode) discoverFilters(cats []fq.FilterOption, upstream []fq.Filte
 	return groups
 }
 
+// The status and score filters are ours, over what a page of 番茄's holds: the
+// feed reads on until they leave fqFilteredCards books, a phone's screenful,
+// or fqFilteredPages more pages are read (#1718).
+const (
+	fqFilteredCards = 9
+	fqFilteredPages = 4
+)
+
 func (f *fanqieMode) discoverFeed(ctx context.Context, q FeedQuery) (FeedPage, error) {
+	cats := f.discoverCategories(ctx, strings.TrimSpace(q.Filter.Get("gender")))
+	page, upstream, err := f.discoverPage(ctx, q, cats)
+	if err != nil {
+		return FeedPage{}, err
+	}
+	for range fqFilteredPages {
+		if len(page.Items) >= fqFilteredCards || !page.HasMore {
+			break
+		}
+		q.Cursor = page.NextCursor
+		more, _, err := f.discoverPage(ctx, q, cats)
+		if err != nil {
+			break // NextCursor still reads that page
+		}
+		page.Items = prependUniqueCards(page.Items, more.Items) // pages repeat books
+		page.NextCursor, page.HasMore = more.NextCursor, more.HasMore
+	}
+	page.Filters = f.discoverFilters(cats, upstream)
+	return page, nil
+}
+
+// discoverPage is one page of 番茄's, less what the filters leave out, and the
+// filter groups 番茄 offers with it.
+func (f *fanqieMode) discoverPage(ctx context.Context, q FeedQuery, cats []fq.FilterOption) (FeedPage, []fq.FilterGroup, error) {
 	gender := strings.TrimSpace(q.Filter.Get("gender"))
 	category := strings.TrimSpace(q.Filter.Get("category"))
 	statusFilter := strings.TrimSpace(q.Filter.Get("status"))
 	scoreFilter := strings.TrimSpace(q.Filter.Get("score"))
-
-	cats := f.discoverCategories(ctx, gender)
 
 	upstreamFilters := map[string]string{}
 	for k, vals := range q.Filter {
@@ -534,6 +606,9 @@ func (f *fanqieMode) discoverFeed(ctx context.Context, q FeedQuery) (FeedPage, e
 			catID = cats[0].Value
 		}
 		if catID != "" {
+			if statusFilter != "" {
+				upstreamFilters[fqBookStatus] = statusFilter
+			}
 			var (
 				pg  *fq.CategoryPage
 				err error
@@ -558,7 +633,7 @@ func (f *fanqieMode) discoverFeed(ctx context.Context, q FeedQuery) (FeedPage, e
 	if !usedCategory {
 		res, err := f.svc.Discover(ctx, q.Cursor)
 		if err != nil {
-			return FeedPage{}, err
+			return FeedPage{}, nil, err
 		}
 		items = res.Items
 		if res.HasMore && res.Cursor != "" && res.Cursor != q.Cursor {
@@ -567,7 +642,9 @@ func (f *fanqieMode) discoverFeed(ctx context.Context, q FeedQuery) (FeedPage, e
 	}
 
 	catName := ""
-	if !usedCategory && category != "" {
+	if usedCategory {
+		statusFilter = "" // 番茄 applied it
+	} else if category != "" {
 		for _, c := range cats {
 			if c.Value == category {
 				catName = c.Name
@@ -577,12 +654,7 @@ func (f *fanqieMode) discoverFeed(ctx context.Context, q FeedQuery) (FeedPage, e
 	}
 
 	filtered := fqFilterSummaries(items, catName, statusFilter, scoreFilter)
-	return FeedPage{
-		Items:      f.bookCards(filtered),
-		Filters:    f.discoverFilters(cats, upstreamGrps),
-		NextCursor: nextCursor,
-		HasMore:    hasMore,
-	}, nil
+	return FeedPage{Items: f.bookCards(filtered), NextCursor: nextCursor, HasMore: hasMore}, upstreamGrps, nil
 }
 
 func fqFilterSummaries(items []fq.BookSummary, catName, statusFilter, scoreFilter string) []fq.BookSummary {
@@ -650,7 +722,7 @@ func fqBookTags(raw string) []string {
 func (f *fanqieMode) shelfCards(items []fq.ShelfItem) []MediaCard {
 	out := make([]MediaCard, 0, len(items))
 	for _, it := range items {
-		if !fqListed(it.SourceID) {
+		if !f.listed(it.SourceID) {
 			continue
 		}
 		c := MediaCard{
@@ -659,6 +731,7 @@ func (f *fanqieMode) shelfCards(items []fq.ShelfItem) []MediaCard {
 			Cover: f.e.ImageURL(ModeFanqie, it.CoverURL), Aspect: Aspect3x4,
 			Episode: it.LastOrder, TotalEpisodes: it.ChapterTotal, Subtitle: "未开始",
 		}
+		c.Badge = f.sourceName(it.SourceID)
 		if it.HasUpdate && it.InShelf {
 			c.Badge = "有更新"
 		}
@@ -749,12 +822,6 @@ func (f *fanqieMode) comicShelfCards(ctx context.Context) []MediaCard {
 		})
 	}
 	return out
-}
-
-// fqListed is whether books of the source show here: 番茄's own and those
-// imported from files. Their IDs are fq.BookRef's.
-func fqListed(sourceID string) bool {
-	return sourceID == "" || sourceID == fq.BuiltinSourceID || sourceID == fq.LocalSourceID
 }
 
 func (f *fanqieMode) shelfItem(ref string) (fq.ShelfItem, bool) {
@@ -1092,6 +1159,9 @@ func (f *fanqieMode) ChapterWithRefresh(ctx context.Context, bookID, itemID stri
 	case ch.Locked || len(ch.Paragraphs) == 0:
 		out.Locked = true
 		out.Notice = "这一章需要在番茄小说 App 里购买或登录后才能读"
+		if name := f.sourceName(src); name != "" {
+			out.Notice = "书源「" + name + "」没有给出这一章的正文"
+		}
 	default:
 		out.Paragraphs = ch.Paragraphs
 		for i := range ch.Paragraphs { // a publication's pictures (#1218)

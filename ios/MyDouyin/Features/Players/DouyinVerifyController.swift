@@ -13,16 +13,12 @@ enum DouyinVerifyProbe: Sendable {
 
     /// Starts one fetch of `probeURL` in the visible page; Douyin's scripts intercept it and mount
     /// the captcha modal if needed, leaving the settled result on `window.__mdVerifyProbe`.
-    static func startProbeScript(probeURL: String) -> String {
-        let encodedURL: String
-        if let data = try? JSONEncoder().encode(probeURL),
-           let literal = String(data: data, encoding: .utf8) {
-            encodedURL = literal
-        } else {
-            encodedURL = "\"\""
-        }
-        return "(function(){ window.__mdVerifyProbe = {pending: true};"
-            + " fetch(\(encodedURL), {credentials: 'include'}).then(async function(r){"
+    /// `headers` sign it where the page has no keys of its own, as internal/dy pageGuardJS does (#1520).
+    static func startProbeScript(probeURL: String, headers: [String: String] = [:]) -> String {
+        func literal(_ value: some Encodable) -> String { String(decoding: (try? JSONEncoder().encode(value)) ?? Data("null".utf8), as: UTF8.self) }
+        return "(function(){ window.__mdVerifyProbe = {pending: true}; var headers = \(literal(headers));"
+            + " try { if (JSON.parse(JSON.parse(localStorage.getItem('security-sdk/s_sdk_sign_data_key/web_protect')).data).ticket) headers = {}; } catch (e) {}"
+            + " fetch(\(literal(probeURL)), {credentials: 'include', headers: headers}).then(async function(r){"
             + " window.__mdVerifyProbe = {status: r.status, verifyHeader: r.headers.get('x-vc-bdturing-parameters') || '', text: await r.text()}; },"
             + " function(){ window.__mdVerifyProbe = {status: 0, verifyHeader: '', text: ''}; }); })();"
     }
@@ -44,7 +40,7 @@ enum DouyinVerifyProbe: Sendable {
     }
 
     /// HTTP 200, no `x-vc-bdturing-parameters`, and a JSON object with `status_code == 0`
-    /// carrying neither `verify_data` nor a `verify` nil/filter type.
+    /// carrying neither `verify_data`, `verify_event` nor a `verify` nil/filter type.
     static func passed(status: Int, verifyHeader: String, body: String) -> Bool {
         let trimmedHeader = verifyHeader.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -53,12 +49,12 @@ enum DouyinVerifyProbe: Sendable {
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return false
         }
-        guard let code = (root["status_code"] as? NSNumber),
-              CFGetTypeID(code) != CFBooleanGetTypeID(),
-              code.intValue == 0 else {
+        // TikTok's lists say statusCode, some with status_code beside it (#1748).
+        let codes = [root["status_code"], root["statusCode"]].compactMap { $0 as? NSNumber }
+        guard !codes.isEmpty, codes.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() && $0.intValue == 0 }) else {
             return false
         }
-        if isPresent(root["verify_data"]) {
+        if isPresent(root["verify_data"]) || isPresent(root["verify_event"]) {
             return false
         }
         let nilChecks: [(String, String)] = [
@@ -124,7 +120,7 @@ final class DouyinVerifyViewController: UIViewController, WKNavigationDelegate, 
     private let challenge: CoreVerifyChallenge
     private let store: AppStore
     private let onPassed: @MainActor () -> Void
-    private let site: WebLoginSiteSpec?
+    private let site: CoreWebLogin?
 
     private var webView: WKWebView!
     private let hintLabel = UILabel()
@@ -144,12 +140,28 @@ final class DouyinVerifyViewController: UIViewController, WKNavigationDelegate, 
         self.challenge = challenge
         self.store = store
         self.onPassed = onPassed
-        self.site = WebLoginSiteSpec.forMode(mode)
+        self.site = ModeRegistry.shared.webLogins(for: mode).first
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    /// Shows `challenge` over `presenter`, or the login that one without a captcha needs, then runs `onPassed` (#1704).
+    static func present(
+        _ challenge: CoreVerifyChallenge, mode: ModeID, store: AppStore,
+        from presenter: UIViewController, onPassed: @escaping @MainActor () -> Void
+    ) {
+        let page: UIViewController
+        if challenge.unsigned, let site = ModeRegistry.shared.webLogins(for: mode).first {
+            page = WebLoginViewController(mode: mode, site: site, store: store, onReplaced: onPassed)
+        } else {
+            page = DouyinVerifyViewController(mode: mode, challenge: challenge, store: store, onPassed: onPassed)
+        }
+        let nav = UINavigationController(rootViewController: page)
+        nav.modalPresentationStyle = .fullScreen
+        presenter.present(nav, animated: true)
     }
 
     override func viewDidLoad() {
@@ -259,7 +271,7 @@ final class DouyinVerifyViewController: UIViewController, WKNavigationDelegate, 
         }
         Task { [weak self] in
             guard let self else { return }
-            let script = DouyinVerifyProbe.startProbeScript(probeURL: self.challenge.probeUrl)
+            let script = DouyinVerifyProbe.startProbeScript(probeURL: self.challenge.probeUrl, headers: self.challenge.probeHeaders)
             _ = try? await self.webView.evaluateJavaScript(script)
             try? await Task.sleepCompat(milliseconds: 800)
             guard !Task.isCancelled, !self.finishing else { return }
@@ -306,9 +318,9 @@ final class DouyinVerifyViewController: UIViewController, WKNavigationDelegate, 
 
     private func startProbeLoopIfNeeded() {
         guard pageLoaded, !challenge.probeUrl.isEmpty, pollTask == nil, !finishing else { return }
-        let probeURL = challenge.probeUrl
-        let startScript = DouyinVerifyProbe.startProbeScript(probeURL: probeURL)
+        let startScript = DouyinVerifyProbe.startProbeScript(probeURL: challenge.probeUrl, headers: challenge.probeHeaders)
         pollTask = Task { [weak self] in
+            var unsigned = 0 // answers in a row that no verification would change
             while !Task.isCancelled {
                 guard let self, !self.finishing else { return }
                 let raw = (try? await self.webView.evaluateJavaScript(DouyinVerifyProbe.readStateScript)) as? String
@@ -322,6 +334,8 @@ final class DouyinVerifyViewController: UIViewController, WKNavigationDelegate, 
                         self.finishVerified()
                         return
                     }
+                    unsigned = status == 200 && header.isEmpty && text.isEmpty ? unsigned + 1 : 0
+                    if unsigned == 3, self.mode == .douyin { self.offerSignIn() }
                     try? await Task.sleepCompat(milliseconds: 2_000)
                     guard !Task.isCancelled, !self.finishing else { return }
                     _ = try? await self.webView.evaluateJavaScript(startScript)
@@ -329,6 +343,17 @@ final class DouyinVerifyViewController: UIViewController, WKNavigationDelegate, 
                 try? await Task.sleepCompat(milliseconds: 1_000)
             }
         }
+    }
+
+    /// Douyin answers this login with nothing and asks no verification either, as one synced from a computer (#1520).
+    private func offerSignIn() {
+        hintLabel.text = "这个抖音登录没有本机的签名（多半是从电脑同步来的），抖音不返回内容。请点「本机重新登录」，登录后会自动重新加载。"
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "本机重新登录", primaryAction: UIAction { [weak self] _ in
+            guard let self, let site = self.site else { return }
+            self.pollTask?.cancel()
+            let login = WebLoginViewController(mode: self.mode, site: site, store: self.store, onReplaced: self.onPassed)
+            self.navigationController?.setViewControllers([login], animated: true)
+        })
     }
 
     private func finishVerified() {

@@ -61,9 +61,13 @@ type StreamOptions struct {
 	FallbackSources []string // backup upstream URLs tried in order during preflight on failure/403/410/5xx
 	DecryptKey      []byte   // optional 16-byte AES-128-CTR (cenc) key
 	Client          *http.Client
-	DASH            *DASHSource // optional split-track DASH stream bridged to HLS
-	SABR            *SABRSource // optional YouTube SABR stream bridged to HLS
-	FilterAds       bool        // strip short inserted HLS ad bursts on VOD playlists
+	// ResponseTransform unwraps declared manifest and segment responses before
+	// the player sees them. Only the bounded operations in response_transform.go
+	// are supported.
+	ResponseTransform *ResponseTransform
+	DASH              *DASHSource // optional split-track DASH stream bridged to HLS
+	SABR              *SABRSource // optional YouTube SABR stream bridged to HLS
+	FilterAds         bool        // strip short inserted HLS ad bursts on VOD playlists
 	// SplitAudio plays a VOD HLS or DASH stream's sound apart from its
 	// picture, where splitAudioSupported, so that a change of speed does not
 	// stall the picture (#26) and keeps the sound's pitch (#223).
@@ -149,6 +153,7 @@ type proxyRoute struct {
 	client         *http.Client // fetches source upstream
 	filterAds      bool
 	h5e            bool // CCTV H5E-encrypted live video (see h5e_live.go)
+	cmg            bool // 央视频 CMG-encrypted live video (see h5e_live.go)
 	sessionID      string
 	live           bool
 	liveDelay      time.Duration
@@ -161,14 +166,15 @@ type proxyRoute struct {
 	split          *hlsSplit // see StreamOptions.SplitAudio; nil for none
 	mp4            *mp4Split
 	// passthrough: see StreamOptions.passthrough.
-	passthrough bool
-	plan        *cencPlan
-	dash        *dashPlan
-	sabr        *sabrPlan
-	mkvPlan     *mkvPlan
-	flv         *flvPlan
-	ctx         context.Context
-	cancel      context.CancelFunc
+	passthrough       bool
+	responseTransform *ResponseTransform
+	plan              *cencPlan
+	dash              *dashPlan
+	sabr              *sabrPlan
+	mkvPlan           *mkvPlan
+	flv               *flvPlan
+	ctx               context.Context
+	cancel            context.CancelFunc
 
 	segmentAudio   func(data []byte, kind string)
 	segmentAudioAt atomic.Int64 // UnixNano of the last segment handed to segmentAudio
@@ -930,8 +936,9 @@ func vodWindowEnd(pos, end int64) int64 {
 
 // relayRootRange writes bytes pos..end of the root to w, from body when one is
 // already open there (nil: none yet). When the upstream breaks off short of
-// end, it asks again from where it stopped, up to proxyResumeMax times, so the
-// player gets every byte its Content-Length promised (#1198).
+// end, or answers 502/503/504 for the next window (#1640), it asks again from
+// where it stopped, up to proxyResumeMax times, so the player gets every byte
+// its Content-Length promised (#1198).
 func (r *proxyRoute) relayRootRange(ctx context.Context, w io.Writer, body io.Reader, pos, partEnd, end, total int64) (written int64) {
 	out := &trackedWriter{w: w}
 	var open io.Closer
@@ -945,7 +952,10 @@ func (r *proxyRoute) relayRootRange(ctx context.Context, w io.Writer, body io.Re
 		if body == nil {
 			partEnd = vodWindowEnd(pos, end)
 			resp, err := r.fetchRoot(ctx, http.MethodGet, http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", pos, partEnd)}})
-			if err == nil {
+			if err == nil && isRetryableUpstreamStatus(resp.StatusCode) {
+				VideoDiagf("proxy resume got HTTP %d for bytes=%d-%d", resp.StatusCode, pos, partEnd)
+				_ = resp.Body.Close()
+			} else if err == nil {
 				start, last, ok := rootSpan(resp)
 				if resp.StatusCode == http.StatusPartialContent {
 					size, _ := parseContentRangeTotal(resp.Header.Get("Content-Range"))
@@ -2021,6 +2031,9 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 	if err != nil {
 		return "", nil, err
 	}
+	if err := validateResponseTransform(opts.ResponseTransform); err != nil {
+		return "", nil, err
+	}
 	var sourceHost string
 	var sourcePrivate bool
 	if opts.DASH == nil && opts.SABR == nil {
@@ -2056,25 +2069,27 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 	}
 	routeCtx, routeCancel := context.WithCancel(context.Background())
 	route := &proxyRoute{
-		addr:          addr,
-		originSource:  source,
-		source:        source,
-		sourceHost:    sourceHost,
-		sourcePrivate: sourcePrivate,
-		signKey:       signKey,
-		headers:       hdrs,
-		client:        client,
-		filterAds:     opts.FilterAds && vod,
-		h5e:           cctvH5ESource(source),
-		sessionID:     hex.EncodeToString(signKey[:]),
-		live:          !vod,
-		passthrough:   opts.passthrough,
-		ctx:           routeCtx,
-		cancel:        routeCancel,
+		addr:              addr,
+		originSource:      source,
+		source:            source,
+		sourceHost:        sourceHost,
+		sourcePrivate:     sourcePrivate,
+		signKey:           signKey,
+		headers:           hdrs,
+		client:            client,
+		filterAds:         opts.FilterAds && vod,
+		h5e:               cctvH5ESource(source),
+		cmg:               yspCMGSource(source),
+		sessionID:         hex.EncodeToString(signKey[:]),
+		live:              !vod,
+		passthrough:       opts.passthrough,
+		responseTransform: opts.ResponseTransform.Clone(),
+		ctx:               routeCtx,
+		cancel:            routeCancel,
 
 		segmentAudio: opts.onSegmentAudio,
 	}
-	if opts.SplitAudio && !opts.OneReader && vod && splitAudioSupported && !opts.passthrough && len(opts.DecryptKey) == 0 && opts.DASH == nil && opts.SABR == nil {
+	if opts.ResponseTransform == nil && opts.SplitAudio && !opts.OneReader && vod && splitAudioSupported && !opts.passthrough && len(opts.DecryptKey) == 0 && opts.DASH == nil && opts.SABR == nil {
 		route.split = &hlsSplit{ctx: routeCtx}
 	}
 
@@ -2239,7 +2254,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		splitsMP4 := vod && opts.SplitMP4Audio && splitAudioSupported && !route.passthrough && !opts.SourceReader
 		for _, cand := range cands {
 			candExt := urlExt(cand, fallbackExt)
-			candWantManifest := candExt == ".m3u8" || candExt == ".mpd"
+			candWantManifest := candExt == ".m3u8" || candExt == ".mpd" || route.responseTransformFor(true, "") != nil
 			pCtx, pDL, pStop := withIdleDeadline(ctx, vodPreflightIdle, vodPreflightMax)
 			probeClient := wrapClientWithProgress(client, pDL.bump, func(int) {
 				pDL.bump()
@@ -2334,6 +2349,20 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			return "", nil, lastErr
 		}
 		defer stopProbe()
+		if transform := route.responseTransformFor(true, ""); transform != nil {
+			if transform.needsBody() {
+				data, err := transform.decode(resp.Body, maxPlaylistBytes)
+				resp.Body.Close()
+				if err != nil {
+					routeCancel()
+					return "", nil, err
+				}
+				resp.Body = io.NopCloser(bytes.NewReader(data))
+			}
+			if transform.ContentType != "" {
+				resp.Header.Set("Content-Type", transform.ContentType)
+			}
+		}
 		br := bufio.NewReaderSize(resp.Body, 64<<10)
 		resp.Body = struct {
 			io.Reader
@@ -2345,10 +2374,20 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			peek64, _ = br.Peek(64)
 		}
 		if !route.passthrough && len(kept.data) == 0 {
+			// counted has what a live plan reads, on this connection and
+			// those it opens after, show as the route's progress.
+			counted := func() *http.Client {
+				resp.Body = &progressReadCloser{progressReader{r: resp.Body, onBytes: route.noteBytes}, resp.Body}
+				return wrapClientWithProgress(client, nil, route.noteBytes)
+			}
 			// An FLV, live or not, whatever its address says, which only
 			// its first bytes tell.
 			if sig, _ := br.Peek(9); isFLVHeader(sig) {
-				plan, ferr := newFLVPlan(probeCtx, routeCtx, client, source, hdrs, resp, vod, detach)
+				planClient := client
+				if !vod {
+					planClient = counted()
+				}
+				plan, ferr := newFLVPlan(probeCtx, routeCtx, planClient, source, hdrs, resp, vod, detach)
 				if ferr != nil {
 					routeCancel()
 					return "", nil, ferr
@@ -2366,7 +2405,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				// FLV does (#30). Peek returns what there is of a shorter
 				// body, as a playlist's.
 				if sig, _ := br.Peek(3 * tsPacketSize); isTSStart(sig) {
-					plan, terr := newTSLivePlan(probeCtx, routeCtx, client, source, hdrs, resp, detach, opts.mfRawMP2)
+					plan, terr := newTSLivePlan(probeCtx, routeCtx, counted(), source, hdrs, resp, detach, opts.mfRawMP2)
 					if terr != nil {
 						routeCancel()
 						return "", nil, terr
@@ -2435,7 +2474,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			}
 			trimmed := strings.TrimSpace(string(body))
 			if !strings.HasPrefix(trimmed, "#EXTM3U") {
-				if nextURL := singleLineHTTPURL(trimmed); nextURL != "" {
+				if nextURL := singleLineHTTPURL(trimmed); route.responseTransform == nil && nextURL != "" {
 					req2, err2 := http.NewRequestWithContext(probeCtx, http.MethodGet, nextURL, nil)
 					if err2 == nil {
 						for k, v := range hdrs {
@@ -2460,6 +2499,9 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				return "", nil, errors.New("media: invalid HLS playlist")
 			}
 			playlistText := string(body)
+			if route.split != nil {
+				playlistText = route.unwrapHLS(playlistText, playlistURL)
+			}
 			if route.filterAds {
 				playlistText, _ = filterM3U8Ads(playlistText)
 			}
@@ -2845,12 +2887,16 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		VideoDiagf("proxy %s range=%q cachedHead=false", r.Method, r.Header.Get("Range"))
 		target = route.currentSource()
-		if r.Method == http.MethodGet {
+		if r.Method == http.MethodGet && r.Header.Get(subtitleAudioHeader) == "" {
 			route.mu.Lock()
 			body, ct, at := route.cachedBody, route.cachedType, route.cachedAt
 			route.cachedBody = nil
 			route.mu.Unlock()
 			if len(body) > 0 && time.Since(at) < 5*time.Second {
+				if route.responseTransform != nil && route.responseTransform.Manifest != nil {
+					serveBytesWithRange(w, r, ct, body)
+					return
+				}
 				w.Header().Set("Content-Type", ct)
 				w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 				w.Header().Set("Cache-Control", "no-store")
@@ -2893,7 +2939,8 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stop := context.AfterFunc(route.ctx, cancel)
 	defer stop()
 
-	if route.split != nil && route.split.current() == splitOn && r.Method == http.MethodGet && leaf == "seg.ts" {
+	_, wrapped := route.split.unwrapped(target)
+	if (wrapped || route.split != nil && route.split.current() == splitOn) && r.Method == http.MethodGet && (leaf == "seg.ts" || remuxPlan != nil) {
 		// The picture alone, cut from the segment audio.ts plays the sound of.
 		ts, err := route.split.segment(target, route.fetchTS)
 		if err != nil {
@@ -2903,12 +2950,20 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if route.split.accept(ts) && r.Header.Get(subtitleAudioHeader) == "" {
 			ts = stripTS(ts, false)
 		}
+		if remuxPlan != nil {
+			serveRemuxedTS(w, r, ts, remuxPlan)
+			return
+		}
 		serveBytesWithRange(w, r, "video/mp2t", ts)
 		return
 	}
 
 	if route.h5e && leaf == "seg.ts" && r.Method == http.MethodGet {
 		route.serveH5ESegment(reqCtx, w, r, target)
+		return
+	}
+	if route.cmg && leaf == "seg.ts" && r.Method == http.MethodGet {
+		route.serveCMGSegment(reqCtx, w, r, target)
 		return
 	}
 
@@ -2938,17 +2993,8 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "segment read failed", http.StatusBadGateway)
 			return
 		}
-		seqIdx, _ := strconv.Atoi(r.URL.Query().Get("seq"))
-		if seqIdx < 0 {
-			seqIdx = 0
-		}
 		route.sampleSegmentAudio(tsBytes, "ts")
-		fmp4, err := remuxTSToFMP4(tsBytes, uint32(seqIdx+1), remuxPlan)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		serveBytesWithRange(w, r, "video/iso.segment", fmp4)
+		serveRemuxedTS(w, r, tsBytes, remuxPlan)
 		return
 	}
 
@@ -3012,9 +3058,14 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var resp *http.Response
 	var windowed bool
+	transform := route.responseTransformFor(isRoot, leaf)
+	// A byte offset into the decoded media has no meaning in the wrapper.
+	if transform.needsBody() {
+		method = http.MethodGet
+	}
 	if isRoot {
 		extra := http.Header{}
-		if !route.liveEndless {
+		if !route.liveEndless && !transform.needsBody() {
 			for _, h := range []string{"Range", "If-Range", "If-Modified-Since", "If-None-Match"} {
 				if v := r.Header.Get(h); v != "" {
 					extra.Set(h, v)
@@ -3040,6 +3091,9 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		route.applyHeaders(upReq.Header, upReq.URL)
 		for _, h := range []string{"Range", "If-Range", "If-Modified-Since", "If-None-Match"} {
+			if transform.needsBody() {
+				continue
+			}
 			if v := r.Header.Get(h); v != "" {
 				upReq.Header.Set(h, v)
 			}
@@ -3051,6 +3105,7 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
+
 	if emptyUpstreamResponse(resp) {
 		VideoDiagf("proxy rejected empty upstream response HTTP %d range=%q length=%q", resp.StatusCode, resp.Header.Get("Content-Range"), resp.Header.Get("Content-Length"))
 		http.Error(w, emptyUpstreamError(resp).Error(), http.StatusBadGateway)
@@ -3058,14 +3113,35 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ct := resp.Header.Get("Content-Type")
+	manifest := isRoot || isPlaylistLeaf(leaf)
+	if transform != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 && transform.ContentType != "" {
+		ct = transform.ContentType
+		resp.Header.Set("Content-Type", ct)
+	}
+	if transform.needsBody() && resp.StatusCode >= 200 && resp.StatusCode < 300 && !manifest {
+		data, err := transform.decode(resp.Body, maxResponseTransformBytes)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		rangeReq := r
+		if segByteRange != "" {
+			rangeReq = r.Clone(r.Context())
+			rangeReq.Header.Set("Range", "bytes="+segByteRange)
+		}
+		serveBytesWithRange(w, rangeReq, ct, data)
+		return
+	}
 	body := io.Reader(resp.Body)
-	if method == http.MethodGet && leaf == "seg.ts" && wholeResponse(resp) && !route.hasByteRange.Load() && !route.hasEncryption.Load() {
+	if transform == nil && method == http.MethodGet && leaf == "seg.ts" && wholeResponse(resp) && !route.hasByteRange.Load() && !route.hasEncryption.Load() {
 		br := bufio.NewReaderSize(resp.Body, tsDisguisePeek)
 		head, _ := br.Peek(tsDisguisePeek)
 		// Cloudflare in front of such a CDN at times gzips the segment
 		// even for a Range request that did not ask for it (2026-12-01).
 		gz := bytes.HasPrefix(head, []byte{0x1f, 0x8b, 0x08})
-		if off := tsStart(head); gz || off > 0 || (off == 0 && strings.HasPrefix(strings.ToLower(ct), "image/")) {
+		fixAUD := (runtime.GOOS == "darwin" || runtime.GOOS == "ios") && !route.passthrough
+		off := tsStart(head)
+		if gz || off > 0 || (off == 0 && strings.HasPrefix(strings.ToLower(ct), "image/")) {
 			// MPEG-TS behind a fake image header: the player would take it
 			// for a picture. Serve the bare TS, sized, for the player's own
 			// Range (Media Foundation asks for "bytes=0-").
@@ -3085,22 +3161,38 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				serveBytesWithRange(w, r, ct, data)
 				return
 			}
+			if fixAUD {
+				fixAVCDelimiters(data[off:])
+			}
 			route.sampleSegmentAudio(data[off:], "ts")
 			serveBytesWithRange(w, r, "video/mp2t", data[off:])
 			return
 		}
 		body = br
+		if fixAUD && off == 0 {
+			body = &avcTSReader{src: br}
+		}
 	}
 	if kind := segmentAudioKind(leaf); kind != "" && method == http.MethodGet && wholeResponse(resp) && !route.hasEncryption.Load() && route.claimSegmentAudio() {
 		body = &segmentTee{r: body, buf: make([]byte, 0, segmentAudioMax), kind: kind, done: route.segmentAudio}
 	}
-	if method == http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 && isPlaylistResponse(resp.Request.URL.String(), ct) {
-		body, rerr := io.ReadAll(io.LimitReader(body, maxPlaylistBytes+1))
+	if method == http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 && (isPlaylistResponse(resp.Request.URL.String(), ct) || transform != nil && manifest) {
+		var data []byte
+		var rerr error
+		if transform.needsBody() {
+			data, rerr = transform.decode(body, maxPlaylistBytes)
+		} else {
+			data, rerr = io.ReadAll(io.LimitReader(body, maxPlaylistBytes+1))
+		}
+		body := data
 		if rerr != nil || len(body) > maxPlaylistBytes {
 			http.Error(w, "playlist read failed", http.StatusBadGateway)
 			return
 		}
 		playlistText := string(body)
+		if route.split != nil {
+			playlistText = route.unwrapHLS(playlistText, resp.Request.URL)
+		}
 		if route.filterAds {
 			playlistText, _ = filterM3U8Ads(playlistText)
 		}
@@ -3117,7 +3209,17 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				playlistAddr = cur
 			}
 		}
-		rewritten := route.rewritePlaylist(reqCtx, playlistText, resp.Request.URL, playlistAddr, token)
+		var rewritten string
+		if r.Header.Get(subtitleAudioHeader) != "" {
+			// As TS: a split stream's fMP4 has no sound to transcribe.
+			rewritten = route.rewriteM3U8(playlistText, resp.Request.URL, playlistAddr, token)
+		} else {
+			rewritten = route.rewritePlaylist(reqCtx, playlistText, resp.Request.URL, playlistAddr, token)
+		}
+		if transform != nil {
+			serveBytesWithRange(w, r, "application/vnd.apple.mpegurl", []byte(rewritten))
+			return
+		}
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.Header().Set("Content-Length", strconv.Itoa(len(rewritten)))
 		w.Header().Set("Cache-Control", "no-store")
@@ -3678,6 +3780,15 @@ func (p *streamProxy) serveVODCached(
 			return true
 		}
 		*tailFirst = time.Since(t0)
+		if headersSent && isRetryableUpstreamStatus(resp.StatusCode) {
+			_ = resp.Body.Close()
+			stop()
+			cancel()
+			if !brokeOff() {
+				return true
+			}
+			continue
+		}
 		if route.rangeProbed || resume || resp.StatusCode == http.StatusPartialContent {
 			start, end, total, ok := parseContentRange(resp.Header.Get("Content-Range"))
 			VideoDiagf("proxy relay HTTP %d requested=%d-%d returned=%d-%d total=%d", resp.StatusCode, pos, holeEnd, start, end, total)
@@ -3788,6 +3899,16 @@ func isPrivateOrLocalHost(host string) bool {
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
 }
 
+func (r *proxyRoute) responseTransformFor(root bool, leaf string) *ResponseBodyTransform {
+	if r.responseTransform == nil || leaf == "seg.key" {
+		return nil
+	}
+	if root || isPlaylistLeaf(leaf) {
+		return r.responseTransform.Manifest
+	}
+	return r.responseTransform.Segment
+}
+
 func (r *proxyRoute) allowSubTarget(u *url.URL) bool {
 	if u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return false
@@ -3860,7 +3981,7 @@ func IsTikTokMediaHost(host string) bool {
 }
 
 func (r *proxyRoute) rewriteM3U8(body string, base *url.URL, proxyAddr, token string) string {
-	rewriteURL := func(raw string) string {
+	rewriteURL := func(raw, kind string) string {
 		ref, err := url.Parse(strings.TrimSpace(raw))
 		if err != nil {
 			return raw
@@ -3872,6 +3993,9 @@ func (r *proxyRoute) rewriteM3U8(body string, base *url.URL, proxyAddr, token st
 		inheritBaseQuery(abs, base)
 		absStr := abs.String()
 		ext := urlExt(absStr, ".ts")
+		if r.responseTransform != nil && kind != "" {
+			ext = kind
+		}
 		enc := base64.RawURLEncoding.EncodeToString([]byte(absStr))
 		sig := r.signTarget(absStr)
 		return fmt.Sprintf("http://%s/s/%s/seg%s?u=%s&s=%s", proxyAddr, token, ext, enc, sig)
@@ -3889,6 +4013,7 @@ func (r *proxyRoute) rewriteM3U8(body string, base *url.URL, proxyAddr, token st
 		}
 	}
 	hasVersionTag := strings.Contains(body, "#EXT-X-VERSION:")
+	var nextKind string
 
 	var out strings.Builder
 	out.Grow(len(body) + 256)
@@ -3918,16 +4043,26 @@ func (r *proxyRoute) rewriteM3U8(body string, base *url.URL, proxyAddr, token st
 			if strings.HasPrefix(trimmed, "#EXT-X-KEY:") && !strings.Contains(strings.ToUpper(trimmed), "METHOD=NONE") {
 				r.hasEncryption.Store(true)
 			}
+			var kind string
+			switch {
+			case strings.HasPrefix(trimmed, "#EXT-X-STREAM-INF:"):
+				nextKind = ".m3u8"
+			case strings.HasPrefix(trimmed, "#EXT-X-MEDIA:"), strings.HasPrefix(trimmed, "#EXT-X-I-FRAME-STREAM-INF:"), strings.HasPrefix(trimmed, "#EXT-X-RENDITION-REPORT:"):
+				kind = ".m3u8"
+			case strings.HasPrefix(trimmed, "#EXT-X-KEY:"), strings.HasPrefix(trimmed, "#EXT-X-SESSION-KEY:"):
+				kind = ".key"
+			}
 			if strings.Contains(line, `URI="`) {
 				line = m3u8URIAttr.ReplaceAllStringFunc(line, func(m string) string {
 					inner := m[5 : len(m)-1]
-					return `URI="` + rewriteURL(inner) + `"`
+					return `URI="` + rewriteURL(inner, kind) + `"`
 				})
 			}
 			out.WriteString(line)
 			out.WriteByte('\n')
 		default:
-			out.WriteString(rewriteURL(trimmed))
+			out.WriteString(rewriteURL(trimmed, nextKind))
+			nextKind = ""
 			out.WriteByte('\n')
 		}
 	}

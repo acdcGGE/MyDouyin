@@ -162,10 +162,9 @@ type RoomStatus struct {
 type FollowSync int
 
 const (
-	FollowSignedOut   FollowSync = iota // no account signed in: nothing asked
-	FollowSynced                        // Rooms are the followed rooms on air now
-	FollowUnsupported                   // signed in, but the follow list can't be read
-	FollowFailed                        // the request failed: Err says why
+	FollowSignedOut FollowSync = iota // no account signed in: nothing asked
+	FollowSynced                      // Rooms are the followed rooms on air now
+	FollowFailed                      // the request failed: Err says why
 )
 
 // AccountFollows is one platform's answer to which followed rooms are live.
@@ -267,6 +266,14 @@ type DanmakuMsg struct {
 	HeaderColor       uint32    `json:"headerColor,omitempty"`
 	BgColor           uint32    `json:"bgColor,omitempty"`
 	At                time.Time `json:"at"`
+}
+
+// Area is a part of a platform's rooms on air, such as 网游 or, under it,
+// 英雄联盟. One without an ID only holds its Children.
+type Area struct {
+	ID       string
+	Name     string
+	Children []Area
 }
 
 type SearchRoom struct {

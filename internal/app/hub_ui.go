@@ -82,6 +82,11 @@ func (a *app) applyIncognito() {
 		}
 	}
 	a.hub.SetPause(now)
+	if was.For(hub.Live) != now.For(hub.Live) {
+		for _, w := range a.allWindows() {
+			w.liveReconnectDouyin()
+		}
+	}
 	a.hubRev++
 	a.hubUI.items = a.hub.Visible(a.hubUI.items)
 	a.hubUI.itemsRev++
@@ -96,8 +101,13 @@ func (a *app) recordItem(it hub.Item) {
 	a.hub.Record(it)
 	a.hubRev++
 	a.hubLast = it
-	a.companionClientHistoryChanged()
+	a.companionHistoryChanged()
 	a.syncChanged()
+}
+
+// companionHistoryChanged has the paired devices sync the timeline.
+func (a *app) companionHistoryChanged() {
+	a.companionClientHistoryChanged()
 	if a.comp.srv != nil {
 		a.comp.srv.HistoryChanged()
 	}
@@ -105,12 +115,12 @@ func (a *app) recordItem(it hub.Item) {
 
 // hgTakeSyncedHistory moves each drama on to where a paired device's record
 // on the shared timeline has it, so a 历史 card plays from where it says
-// (#1156).
+// (#1156), and takes out of 最近观看 what the device deleted (#1679).
 func (a *app) hgTakeSyncedHistory() {
 	if a.hg == nil || a.hg.hist == nil || a.hub == nil {
 		return
 	}
-	if a.hg.hist.MergeSynced(a.hub.Recent(0)) > 0 {
+	if a.hg.hist.MergeSynced(a.hub.Recent(0), a.hub.Forgotten()) > 0 {
 		a.hg.trackRev++
 	}
 }
@@ -204,15 +214,17 @@ func (a *app) shortVideoSource() hub.Source {
 	return hub.Douyin
 }
 
-// hgRecordWatch puts a drama episode on the cross-mode timeline.
+// hgRecordWatch puts a drama episode on the cross-mode timeline, with when
+// the drama was taken back here, which paired devices then keep to (#1705).
 func (a *app) hgRecordWatch(series hg.Series, ep hg.Episode, pos, dur time.Duration) {
 	if dur <= 0 {
 		dur = ep.Duration
 	}
+	last, _ := a.hg.hist.Get(series.ID)
 	a.recordItem(hub.Item{
 		Source: hub.Hongguo, ID: series.ID, Episode: ep.Index,
 		Title: series.Title, Cover: series.CoverURL,
-		Duration: dur, Progress: pos,
+		Duration: dur, Progress: pos, RewoundAt: last.RewoundAt,
 	})
 }
 
@@ -506,6 +518,7 @@ func (a *app) forgetHubItem(it hub.Item) {
 	if a.hub == nil || !a.hub.Forget(it.Source, it.ID) {
 		return
 	}
+	a.companionHistoryChanged()
 	a.hubRev++
 	a.hubUI.items = a.hub.Visible(a.hubUI.items)
 	a.hubUI.itemsRev++
@@ -1616,10 +1629,7 @@ func (a *app) hubThumb(c *ui.Context, it hub.Item) {
 				})
 			}
 			if it.Progress > 0 && it.Duration > 0 && !it.Live {
-				frac := min(1, float32(it.Progress)/float32(it.Duration))
-				ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(3).Background(ui.RGBA(255, 255, 255, 0.3)).Children(func() {
-					ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(hubThumbW * frac).Background(a.hubSourceColor(it.Source))
-				})
+				a.watchBar(c, watchedFrac(it, 0), a.hubSourceColor(it.Source))
 			}
 		}
 	})

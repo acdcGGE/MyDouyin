@@ -24,7 +24,7 @@ final class CreatorProfileViewController: UIViewController, SystemNavigationBarH
     /// an author token; the others show a name search.
     private static let creatorFeedSources: Set<ModeID> = [.douyin, .bili, .youtube, .tiktok]
     private var hasCreatorFeed: Bool {
-        (Self.creatorFeedSources.contains(source) || !authorToken.isEmpty) && !store.usesMockData && !authorId.isEmpty
+        (Self.creatorFeedSources.contains(source) || !authorToken.isEmpty || authorId.hasPrefix(DetailProducer.idPrefix)) && !store.usesMockData && !authorId.isEmpty
     }
     private var isDouyinStyle: Bool { source == .douyin || source == .tiktok }
     /// Bilibili and YouTube creators post 16:9 videos; Douyin and TikTok post portrait ones.
@@ -47,6 +47,8 @@ final class CreatorProfileViewController: UIViewController, SystemNavigationBarH
     private var loadError: String?
     /// What failed asks for a login, not another try.
     private var needsLogin = false
+    /// The verification what failed asks for (#1748).
+    private var verifyChallenge: CoreVerifyChallenge?
     private var liveRoomFromShelves: MediaCard?
 
     private var collectionView: UICollectionView!
@@ -478,6 +480,7 @@ final class CreatorProfileViewController: UIViewController, SystemNavigationBarH
         moreFailed = false
         loadError = nil
         needsLogin = false
+        verifyChallenge = nil
         let cursor = reset ? "" : nextCursor
         let filter = reset && !fromNewest && !playingId.isEmpty ? ["at": playingId] : [:]
         Task { [weak self] in
@@ -495,6 +498,7 @@ final class CreatorProfileViewController: UIViewController, SystemNavigationBarH
                         self.prevCursor = page.prevCursor
                         self.loadError = page.itemsError?.message
                         self.needsLogin = page.itemsError?.action == .login
+                        self.verifyChallenge = page.itemsError?.verify
                         self.liveRoomFromShelves = page.snapshot.shelves.first(where: { $0.id == "live" })?.items.first
                     }
                     if let hero = page.snapshot.hero {
@@ -523,6 +527,7 @@ final class CreatorProfileViewController: UIViewController, SystemNavigationBarH
                 self.isLoading = false
                 self.moreFailed = !reset
                 if case .server(_, let detail)? = error as? CoreClientError { self.needsLogin = detail.action == .login }
+                self.verifyChallenge = error.verifyChallenge
                 self.collectionView.reloadData()
                 if !reset { ToastPresenter.show(error.localizedDescription, in: self) }
             }
@@ -606,6 +611,14 @@ final class CreatorProfileViewController: UIViewController, SystemNavigationBarH
                 self.collectionView.setContentOffset(.zero, animated: false)
                 self.staysAtPlaying = false
                 self.loadWorks(reset: true, fromNewest: true)
+            })
+        } else if let verifyChallenge {
+            action = (verifyChallenge.actionTitle, { [weak self] in
+                guard let self else { return }
+                DouyinVerifyViewController.present(verifyChallenge, mode: self.source, store: self.store, from: self) { [weak self] in
+                    guard let self else { return }
+                    self.loadWorks(reset: self.profile.works.isEmpty)
+                }
             })
         } else if loadError != nil, profile.works.isEmpty {
             action = needsLogin ? ("去登录", { [weak self] in
@@ -2002,7 +2015,7 @@ private final class CreatorWorkCell: UICollectionViewCell {
         artworkView.configure(
             mood: card.artworkMood,
             monogram: card.artworkMonogram,
-            topLeftText: card.isLive ? "LIVE" : (card.badge.isEmpty ? nil : card.badge),
+            topLeftText: card.isLive ? "LIVE" : (card.coverBadge.isEmpty ? nil : card.coverBadge),
             topLeftAccent: card.isLive ? Theme.positive : nil,
             bottomRightText: card.durationSec > 0 ? card.formattedDuration : nil,
             progress: card.progressFraction,

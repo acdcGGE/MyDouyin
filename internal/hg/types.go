@@ -100,9 +100,15 @@ type Series struct {
 	ReleaseStatus ReleaseStatus
 	Author        string
 	AuthorID      string
-	Actors        []string
-	Tags          []string
-	ContentType   int
+	// Producer is the 出品方. Detail gives its account, ProducerID, and the
+	// account's name (#1707); search results have only the company that holds
+	// the copyright (#1651).
+	Producer       string
+	ProducerID     string
+	ProducerAvatar string // with ProducerID
+	Actors         []string
+	Tags           []string
+	ContentType    int
 	// FollowCount is how many people 追剧 the series (video_detail's
 	// followed_cnt); only series detail carries it, zero elsewhere.
 	FollowCount int64
@@ -339,10 +345,24 @@ func (s Season) DisplayStatus() string {
 
 type Person struct {
 	UserID     string
+	HongguoID  string // 红果号, as the app shows it
 	Name       string
 	AvatarURL  string
 	Intro      string
 	WorksCount int
+	Followers  int64
+	// EncryptedID is 红果's encrypted_celebrity_id (e.g. "#c8662_...") when the
+	// celebrity endpoints supplied one; empty for plain UGC accounts.
+	EncryptedID string
+	// Role is what the person did in the series SeriesCast was asked about, as
+	// "饰 李青" or 导演.
+	Role string
+}
+
+// CastLister is a Service that knows who made a series, beyond the two names
+// its detail gives (#1817).
+type CastLister interface {
+	SeriesCast(ctx context.Context, seriesID string, offset, count int) ([]Person, error)
 }
 
 type Page[T any] struct {
@@ -364,9 +384,16 @@ type Service interface {
 	GetSeriesBatch(ctx context.Context, seriesIDs []string) ([]Series, error)
 	ListEpisodes(ctx context.Context, seriesID string) ([]Episode, error)
 	Seasons(ctx context.Context, seriesID string) ([]Season, error)
+	// SameIP is 红果's own list of the series made from the same novel as
+	// seriesID, by id; empty when it lists none.
+	SameIP(ctx context.Context, seriesID string) ([]string, error)
 	SeriesRecommend(ctx context.Context, seriesID string) ([]Series, error)
 	Person(ctx context.Context, userID string) (Person, error)
 	PersonWorks(ctx context.Context, userID, cursor string) (Page[Series], error)
+	// ProducerWorks is a page of what the 出品方 put out, newest first, and on
+	// the first page its account. With userID "" it is looked for by name, and
+	// one that has no account comes without a UserID.
+	ProducerWorks(ctx context.Context, userID, name, cursor string) (Person, Page[Series], error)
 	ResolvePlayback(ctx context.Context, episodeID string) (Playback, error)
 	ListDanmaku(ctx context.Context, seriesID, episodeID string, startMs int64, cursor string) (DanmakuPage, error)
 	ListEpisodeComments(ctx context.Context, seriesID, episodeID, cursor string) (CommentPage, error)

@@ -2357,7 +2357,7 @@ func (a *app) rrVolumeButton(c *ui.Context, rp *rrPlayer) {
 	btn := iconButton(c.Key("rr-volume"), icon, 17, white, "音量").HandleInput(a.volumeWheel(a.nudgeVolume))
 	a.volumeMenu(c, "rr-volume-menu", btn, &rp.volumeOpen, a.nudgeVolume, func() {
 		if v, ok := a.volumeControl(c, "rr-volume", "音量大小", a.loudness(), &a.bar().held); ok {
-			a.setVolume(v, false)
+			a.setVolumeManually(v, false)
 		}
 		m := iconButton(c.Key("rr-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)
 		if m.Clicked() {
@@ -3013,7 +3013,7 @@ func (a *app) rrRecommendDrawerBody(c *ui.Context, r *rrApp, rp *rrPlayer) {
 		} else if d.CornerMark != "" {
 			badge = d.CornerMark
 		}
-		if sideRow(c, "rrrec:"+d.ID, rrFirstNonEmpty(d.Title, d.ID), d.CoverURL != "", cover, badge, rp.drawerW, false, func() {
+		if a.sideRow(c, "rrrec:"+d.ID, rrFirstNonEmpty(d.Title, d.ID), d.CoverURL != "", cover, badge, a.watchedOn(hub.Renren, d.ID, d.EpisodeTotal), rp.drawerW, false, func() {
 			var parts []string
 			if lbl := d.DramaTypeLabel(); lbl != "" {
 				parts = append(parts, lbl)

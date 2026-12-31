@@ -23,6 +23,7 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 
 	"douyin/internal/bili"
+	"douyin/internal/securestore"
 )
 
 const (
@@ -245,7 +246,7 @@ func (a *app) restoreBiliProfile() {
 		b := a.ensureBili()
 		b.signedIn, b.account = b.svc.LoggedIn(), b.svc.CurrentAccount()
 		if !b.signedIn {
-			raw, err := os.ReadFile(filepath.Join(dir, name))
+			raw, err := securestore.ReadFile(filepath.Join(dir, name))
 			log.Printf("bili: startup no active session store=%s readable=%t valid_json=%t saved_accounts=%d", name, err == nil, json.Valid(raw), len(b.savedAccounts()))
 		}
 		return
@@ -378,6 +379,9 @@ func (a *app) biliRefreshActiveAccountAsync(b *biliApp) {
 				log.Print("bili: nav rejected login, signed out")
 			}
 			b.signedIn, b.account = ok, acc
+			if ok {
+				a.biliPullBlocked(b)
+			}
 		})
 		return err == nil && ok
 	}
@@ -1077,6 +1081,7 @@ func (a *app) biliOnLoginSuccess(acc bili.Account) {
 	}
 	a.toast = "已登录 B 站：" + name
 	a.biliResetAccountViews(b)
+	a.biliPullBlocked(b)
 }
 
 func (a *app) biliOnAppAuthSuccess(acc bili.Account) {

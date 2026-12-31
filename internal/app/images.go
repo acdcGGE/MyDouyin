@@ -48,7 +48,6 @@ const (
 
 type picture struct {
 	bmp      *ui.Bitmap
-	edge     int    // the maxEdge bmp was decoded for
 	url      string // where it was last asked for from
 	loading  bool
 	failed   bool // kept, so a broken address is not asked for every frame
@@ -237,14 +236,11 @@ func (im *images) getKeyed(key, url string, maxEdge int) *ui.Bitmap {
 	return im.show(im.picture(key, url, maxEdge, false, false, imageLaneMain))
 }
 
-// motionKey is the cache key getMotion keeps a moving picture under.
-func motionKey(key string) string { return "@motion:" + key }
-
 // getMotion is getKeyed for a picture that may move, a comment's GIF or
 // animated WebP (#230): with its still, the player of its frames, which
 // ui.Video plays while it shows; nil for a still one.
 func (im *images) getMotion(key, url string, maxEdge int) (*ui.Bitmap, *ui.VideoPlayer) {
-	if p := im.picture(motionKey(key), url, maxEdge, true, false, imageLaneMain); p != nil {
+	if p := im.picture("@motion:"+key, url, maxEdge, true, false, imageLaneMain); p != nil {
 		return im.show(p), p.player
 	}
 	return nil, nil
@@ -289,20 +285,6 @@ func (im *images) picture(key, url string, maxEdge int, motion, across bool, lan
 		p.loading, p.url = true, url
 		go im.load(key, url, p, maxEdge, motion, across, lane)
 		return nil
-	}
-	if p.bmp != nil && !motion && p.edge > 0 && maxEdge > p.edge+p.edge/2 {
-		// The cached decode is much smaller than this box asks for (a 224px
-		// history row loaded before the 640px card): re-decode at the larger
-		// edge, showing the small one meanwhile. Keying by url keeps one entry
-		// per cover, which the disk cache and the tests also assume.
-		if !p.loading {
-			select {
-			case ch <- struct{}{}:
-				p.loading = true
-				go im.load(key, url, p, maxEdge, false, across, lane)
-			default:
-			}
-		}
 	}
 	return p
 }
@@ -406,9 +388,6 @@ func (im *images) load(key, url string, p *picture, maxEdge int, motion, across 
 			return
 		}
 		p.loading, p.bmp, p.player, p.failed = false, bmp, player, err != nil
-		if bmp != nil {
-			p.edge = maxEdge
-		}
 		if err != nil {
 			p.retryAt = time.Time{}
 			if passing && p.retries < len(pictureRetries) {
@@ -551,9 +530,6 @@ func decodePictureBytes(data []byte, maxEdge int, across bool) (*ui.Bitmap, []by
 		}
 		return ui.NewBitmap(rgba), nil, nil
 	}
-	// AcFun's CDN ignores its resize parameters, so a 动态 or 文章 picture can
-	// arrive as a full 25MP panorama; maxLargePixels still bounds a decode bomb
-	// while letting those through. They are scaled to maxEdge before being kept.
 	pixels := int64(cfg.Width) * int64(cfg.Height)
 	if cfg.Width <= 0 || cfg.Height <= 0 || pixels > maxLargePixels {
 		return nil, nil, fmt.Errorf("cover dimensions exceed limit: %dx%d", cfg.Width, cfg.Height)

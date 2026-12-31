@@ -3,13 +3,13 @@ package app
 // enTextWindowKeys1254 holds English labels for customizable window and mode-group shortcuts (#1254).
 var enTextWindowKeys1254 = map[string]string{
 	"切换分组 1（短视频）":       "Switch group 1 (Short Video)",
-	"切换分组 2（红果短剧）":      "Switch group 2 (Hongguo Dramas)",
+	"切换分组 2（红果）":        "Switch group 2 (Hongguo)",
 	"切换分组 3（视频社区）":      "Switch group 3 (Video)",
 	"切换分组 4（影视剧集）":      "Switch group 4 (Movies & TV)",
 	"切换分组 5（聚合直播）":      "Switch group 5 (Live Hub)",
 	"切换分组 6（阅读听书）":      "Switch group 6 (Read & Audio)",
-	"置顶窗口和小窗更不透明（会先置顶）": "Make pinned window and mini player more opaque (pins first)",
-	"置顶窗口和小窗更透明（会先置顶）":  "Make pinned window and mini player more transparent (pins first)",
+	"窗口更不透明（在小窗里只调小窗）": "Make the window more opaque (in the mini player, only it)",
+	"窗口更透明（在小窗里只调小窗）":  "Make the window more transparent (in the mini player, only it)",
 	"放大界面":      "Zoom in interface",
 	"缩小界面":      "Zoom out interface",
 	"还原界面缩放":    "Reset interface zoom",

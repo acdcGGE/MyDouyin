@@ -42,6 +42,10 @@ func cookieValue(cookie, name string) string {
 // with a web sign-in's cookies, "" when they lack the ones it is made of.
 // As in the browser, __Secure-3PAPISID stands in for a missing SAPISID.
 func webAuthorization(cookie string, now time.Time) string {
+	return webAuthorizationFor(cookie, defaultBaseURL, now)
+}
+
+func webAuthorizationFor(cookie, origin string, now time.Time) string {
 	third := cookieValue(cookie, "__Secure-3PAPISID")
 	sapisid := cookieValue(cookie, "SAPISID")
 	if sapisid == "" {
@@ -55,7 +59,7 @@ func webAuthorization(cookie string, now time.Time) string {
 		{"SAPISID3PHASH", third},
 	} {
 		if s.sid != "" {
-			sum := sha1.Sum([]byte(ts + " " + s.sid + " " + defaultBaseURL))
+			sum := sha1.Sum([]byte(ts + " " + s.sid + " " + origin))
 			out = append(out, s.scheme+" "+ts+"_"+hex.EncodeToString(sum[:]))
 		}
 	}
@@ -63,6 +67,12 @@ func webAuthorization(cookie string, now time.Time) string {
 }
 
 func (c *Client) webCookie() string {
+	c.mu.RLock()
+	saved := c.webCookieSaved
+	c.mu.RUnlock()
+	if saved != "" {
+		return saved
+	}
 	if c.cfg.WebCookies == nil {
 		return ""
 	}
@@ -249,7 +259,7 @@ func (s *WatchSession) playAs(acc *WatchSession) {
 	s.PlayabilityErr, s.NeedSignIn = "", false
 	s.ServerABRURL, s.UstreamerConfig, s.HLSManifestURL = acc.ServerABRURL, acc.UstreamerConfig, acc.HLSManifestURL
 	s.Formats, s.Loudness = acc.Formats, acc.Loudness
-	s.IsLive, s.Detail.IsLive = acc.IsLive, acc.IsLive
+	s.IsLive, s.Detail.IsLive, s.DVRSegment = acc.IsLive, acc.IsLive, acc.DVRSegment
 	if s.Detail.DurationSec == 0 {
 		s.Detail.DurationSec, s.Detail.DurationText = acc.Detail.DurationSec, acc.Detail.DurationText
 	}
@@ -288,15 +298,39 @@ func hasPreroll(player map[string]any) bool {
 
 // Renew watches ws's video again after its stream was turned away. When
 // that was an account's stream that had only just been fetched, playback
-// goes back to asking anonymously first.
-func Renew(ctx context.Context, svc Service, ws *WatchSession) (*WatchSession, error) {
-	if c, ok := svc.(*Client); ok && c.now().Sub(ws.fetched) < accountTrial {
+// goes back to asking anonymously first. rejected tells that YouTube takes no
+// poToken for the stream: the TV login's needs none, so it plays that where
+// there is one (#1642).
+func Renew(ctx context.Context, svc Service, ws *WatchSession, rejected bool) (*WatchSession, error) {
+	if c, ok := svc.(*Client); ok && c.cfg.PureWeb {
+		return c.watchPureWeb(ctx, ws.VideoID)
+	}
+	c, ok := svc.(*Client)
+	if !ok {
+		return svc.Watch(ctx, ws.VideoID)
+	}
+	if rejected || c.now().Sub(ws.fetched) < accountTrial {
 		switch {
 		case ws.TVClient:
 			c.refuse(c.tvLogin())
-		case ws.SignedIn:
+		case ws.SignedIn && !c.cfg.PureWeb:
 			c.refuse(webLogin(c.webCookie()))
 		}
+	}
+	if rejected && !ws.TVClient && c.hasOAuth() && !c.cfg.PureWeb {
+		c.mu.RLock()
+		sts := c.sts
+		c.mu.RUnlock()
+		if sts <= 0 {
+			sts = c.stsOf(ctx, ws.PlayerJSURL)
+		}
+		acc, err := c.watchAccount(ctx, ws.VideoID, sts)
+		if err == nil {
+			next := *ws
+			next.playAs(acc)
+			return &next, nil
+		}
+		log.Printf("youtube: %s poToken rejected, TV login: %v", ws.VideoID, err)
 	}
 	return svc.Watch(ctx, ws.VideoID)
 }

@@ -121,7 +121,7 @@ class PhoneFeedControlsTest {
         compose.idleMain()
     }
 
-    private fun controlsShown() = compose.onAllNodes(hasText("播放设置")).fetchSemanticsNodes().isNotEmpty()
+    private fun controlsShown() = compose.onAllNodes(hasContentDescription("播放设置")).fetchSemanticsNodes().isNotEmpty()
 
     // ------------------------------------------------------------------ 自动隐藏控制栏 (#1118)
 
@@ -175,7 +175,7 @@ class PhoneFeedControlsTest {
         assertTrue("held on the progress bar, they stay", controlsShown())
         bar.performTouchInput { up() }
 
-        compose.onNodeWithText("播放设置").performClick()
+        compose.onNodeWithContentDescription("播放设置").performClick()
         advance(CONTROLS_HIDE_AFTER_MS + 1_000)
         compose.onNodeWithText("1.5×").assertIsDisplayed()
         compose.activity.onBackPressedDispatcher.onBackPressed()
@@ -258,16 +258,16 @@ class PhoneFeedControlsTest {
     @Test fun hiddenTheBarIsGoneWhilePlayingAndBackWhilePaused() {
         val vm = bingeFeed()
         val bar = compose.onNodeWithContentDescription("播放进度").getBoundsInRoot()
-        val options = compose.onNodeWithText("播放设置").getBoundsInRoot()
+        val options = compose.onNodeWithContentDescription("播放设置").getBoundsInRoot()
 
-        compose.onNodeWithText("播放设置").performClick()
+        compose.onNodeWithContentDescription("播放设置").performClick()
         compose.idleMain()
         compose.onNodeWithText("隐藏进度条").performScrollTo().performClick()
         advance(600)
         assertTrue("the switch turns it on", vm.hongguoProgressHidden)
         assertTrue("playing, there is no bar", !barShown())
         assertTrue(controlsShown())
-        assertEquals("the controls stay where they were", options, compose.onNodeWithText("播放设置").getBoundsInRoot())
+        assertEquals("the controls stay where they were", options, compose.onNodeWithContentDescription("播放设置").getBoundsInRoot())
 
         // A tap where the bar was reaches the picture: it hides the controls and seeks nowhere.
         val before = compose.runMain { vm.playback.positionMs() }
@@ -292,12 +292,18 @@ class PhoneFeedControlsTest {
 
     // ------------------------------------------------------------------ 锁屏 (#1119)
 
+    private fun lockFromMoreSheet() {
+        compose.onNodeWithContentDescription("播放设置").performClick()
+        compose.onNodeWithText("锁屏").performClick()
+        advance(600)
+    }
+
     private fun unlockKeyShown() = compose.onAllNodes(hasContentDescription("解锁屏幕")).fetchSemanticsNodes().isNotEmpty()
 
     @Test fun lockedFeedTakesNoTouchAndBackOnlyShowsTheUnlockKey() {
         val vm = bingeFeed()
-        compose.onNodeWithText("锁屏").performClick()
-        compose.idleMain()
+        compose.onNodeWithContentDescription("锁定屏幕").performClick() // in the control bar (#1736)
+        advance(600)
         assertTrue("locking hides the controls", !controlsShown())
         compose.onNodeWithText("设置").assertDoesNotExist()
         compose.onNodeWithTag(SHORT_PEEK_PROGRESS_TAG).assertExists()
@@ -326,9 +332,17 @@ class PhoneFeedControlsTest {
         compose.onNodeWithText("设置").assertIsDisplayed()
     }
 
+    @Test fun aShortVideoLocksFromItsPills() {
+        bingeFeed(clip)
+        compose.onNodeWithContentDescription("锁定屏幕").performClick()
+        advance(600)
+        compose.onNodeWithContentDescription("分享和更多").assertDoesNotExist()
+        assertTrue(unlockKeyShown())
+    }
+
     @Test fun leavingTheFeedUnlocksIt() {
         val vm = bingeFeed()
-        compose.onNodeWithText("锁屏").performClick()
+        lockFromMoreSheet()
         compose.runMain { vm.showPage(Page.SETTINGS) }
         compose.idleMain()
         compose.runMain { vm.showPage(Page.FEED) }

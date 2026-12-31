@@ -177,6 +177,15 @@ const (
 	actBrowserNextTab
 	actBrowserPrevTab
 	actBrowserReload
+	actBrowserTab1
+	actBrowserTab2
+	actBrowserTab3
+	actBrowserTab4
+	actBrowserTab5
+	actBrowserTab6
+	actBrowserTab7
+	actBrowserTab8
+	actBrowserTab9
 	actModeGroup1
 	actModeGroup2
 	actModeGroup3
@@ -190,6 +199,7 @@ const (
 	actZoomOut
 	actZoomReset
 	actOpenSettings
+	actRelaunch
 	actCount
 	actNone keyActionID = -1
 )
@@ -310,7 +320,7 @@ var keyActions = [actCount]keyAction{
 	actQuickBili:     {"quickBili", scopeWindow, "快速打开 B 站", nil, func(a *app, _ *slot) { quickOpenModeFn(a, modeBili) }},
 	actQuickYouTube:  {"quickYouTube", scopeWindow, "快速打开 YouTube", nil, func(a *app, _ *slot) { quickOpenModeFn(a, modeYouTube) }},
 	actQuickTikTok:   {"quickTikTok", scopeWindow, "快速打开 TikTok", nil, func(a *app, _ *slot) { quickOpenModeFn(a, modeTikTok) }},
-	actQuickHongguo:  {"quickHongguo", scopeWindow, "快速打开红果短剧", nil, func(a *app, _ *slot) { quickOpenModeFn(a, modeHongguo) }},
+	actQuickHongguo:  {"quickHongguo", scopeWindow, "快速打开红果", nil, func(a *app, _ *slot) { quickOpenModeFn(a, modeHongguo) }},
 	actQuickLive:     {"quickLive", scopeWindow, "快速打开聚合直播", nil, func(a *app, _ *slot) { quickOpenModeFn(a, modeLive) }},
 	actQuickTV:       {"quickTV", scopeWindow, "快速打开影视 / MyTV", nil, func(a *app, _ *slot) { quickOpenModeFn(a, modeTVBox) }},
 	actQuickFanqie:   {"quickFanqie", scopeWindow, "快速打开番茄小说", nil, func(a *app, _ *slot) { quickOpenModeFn(a, modeFanqie) }},
@@ -405,20 +415,32 @@ var keyActions = [actCount]keyAction{
 	actBrowserNextTab:   {"browserNextTab", scopeBrowser, "切换到下一个标签页", []keyCombo{{ui.Ctrl, ui.KeyTab}, {ui.Cmd | ui.Shift, ui.KeyBracketRight}, {ui.Cmd | ui.Alt, ui.KeyRight}}, nil},
 	actBrowserPrevTab:   {"browserPrevTab", scopeBrowser, "切换到上一个标签页", []keyCombo{{ui.Ctrl | ui.Shift, ui.KeyTab}, {ui.Cmd | ui.Shift, ui.KeyBracketLeft}, {ui.Cmd | ui.Alt, ui.KeyLeft}}, nil},
 	actBrowserReload:    {"browserReload", scopeBrowser, "刷新当前标签页", []keyCombo{{ui.Cmd, ui.KeyR}}, nil},
+	// #1649: in the order of the tabs, which browserTabKeys counts on.
+	actBrowserTab1: {"browserTab1", scopeBrowser, "切换到第 1 个标签页", []keyCombo{{ui.Cmd, ui.Key1}}, nil},
+	actBrowserTab2: {"browserTab2", scopeBrowser, "切换到第 2 个标签页", []keyCombo{{ui.Cmd, ui.Key2}}, nil},
+	actBrowserTab3: {"browserTab3", scopeBrowser, "切换到第 3 个标签页", []keyCombo{{ui.Cmd, ui.Key3}}, nil},
+	actBrowserTab4: {"browserTab4", scopeBrowser, "切换到第 4 个标签页", []keyCombo{{ui.Cmd, ui.Key4}}, nil},
+	actBrowserTab5: {"browserTab5", scopeBrowser, "切换到第 5 个标签页", []keyCombo{{ui.Cmd, ui.Key5}}, nil},
+	actBrowserTab6: {"browserTab6", scopeBrowser, "切换到第 6 个标签页", []keyCombo{{ui.Cmd, ui.Key6}}, nil},
+	actBrowserTab7: {"browserTab7", scopeBrowser, "切换到第 7 个标签页", []keyCombo{{ui.Cmd, ui.Key7}}, nil},
+	actBrowserTab8: {"browserTab8", scopeBrowser, "切换到第 8 个标签页", []keyCombo{{ui.Cmd, ui.Key8}}, nil},
+	actBrowserTab9: {"browserTab9", scopeBrowser, "切换到最后一个标签页", []keyCombo{{ui.Cmd, ui.Key9}}, nil},
 	// #1254: former hardcoded windowKeys, now individually customizable and clearable.
 	actModeGroup1:     {"modeGroup1", scopeNormal, "切换分组 1（短视频）", []keyCombo{{ui.Cmd, ui.Key1}}, nil},
-	actModeGroup2:     {"modeGroup2", scopeNormal, "切换分组 2（红果短剧）", []keyCombo{{ui.Cmd, ui.Key2}}, nil},
+	actModeGroup2:     {"modeGroup2", scopeNormal, "切换分组 2（红果）", []keyCombo{{ui.Cmd, ui.Key2}}, nil},
 	actModeGroup3:     {"modeGroup3", scopeNormal, "切换分组 3（视频社区）", []keyCombo{{ui.Cmd, ui.Key3}}, nil},
 	actModeGroup4:     {"modeGroup4", scopeNormal, "切换分组 4（影视剧集）", []keyCombo{{ui.Cmd, ui.Key4}}, nil},
 	actModeGroup5:     {"modeGroup5", scopeNormal, "切换分组 5（聚合直播）", []keyCombo{{ui.Cmd, ui.Key5}}, nil},
 	actModeGroup6:     {"modeGroup6", scopeNormal, "切换分组 6（阅读听书）", []keyCombo{{ui.Cmd, ui.Key6}}, nil},
 	actWindowPin:      {"windowPin", scopeNormal, "窗口置顶", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyT}}, nil},
-	actSeeThroughDown: {"seeThroughDown", scopeNormal, "置顶窗口和小窗更不透明（会先置顶）", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyBracketLeft}}, nil},
-	actSeeThroughUp:   {"seeThroughUp", scopeNormal, "置顶窗口和小窗更透明（会先置顶）", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyBracketRight}}, nil},
+	actSeeThroughDown: {"seeThroughDown", scopeNormal, "窗口更不透明（在小窗里只调小窗）", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyBracketLeft}}, nil},
+	actSeeThroughUp:   {"seeThroughUp", scopeNormal, "窗口更透明（在小窗里只调小窗）", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyBracketRight}}, nil},
 	actZoomIn:         {"zoomIn", scopeWindow, "放大界面", []keyCombo{{ui.Cmd, ui.KeyEqual}, {ui.Cmd | ui.Shift, ui.KeyEqual}}, nil},
 	actZoomOut:        {"zoomOut", scopeWindow, "缩小界面", []keyCombo{{ui.Cmd, ui.KeyMinus}}, nil},
 	actZoomReset:      {"zoomReset", scopeWindow, "还原界面缩放", []keyCombo{{ui.Cmd, ui.Key0}}, nil},
 	actOpenSettings:   {"openSettings", scopeWindow, "打开设置", []keyCombo{{ui.Cmd, ui.KeyComma}}, nil}, // #1576
+	// #1869: none by default, so that no slip restarts the app.
+	actRelaunch: {"relaunch", scopeWindow, "重启并接着播放", nil, nil},
 }
 
 var modeGroupActionIDs = [...]keyActionID{
@@ -492,17 +514,17 @@ var keyGroups = []struct {
 	{"窗口", nil, []keyActionID{
 		actModeGroup1, actModeGroup2, actModeGroup3, actModeGroup4, actModeGroup5, actModeGroup6,
 		actWindowPin, actSeeThroughDown, actSeeThroughUp, actZoomIn, actZoomOut, actZoomReset,
-		actOpenSettings, actCycleMode, actFocusSearch, actSplit, actNavBack, actNavForward, actPanelTabNext, actPanelTabPrev, actAppMute, actBoss, actStealth, actPipThrough, actGlobalPlay, actGlobalMute,
+		actOpenSettings, actRelaunch, actCycleMode, actFocusSearch, actSplit, actNavBack, actNavForward, actPanelTabNext, actPanelTabPrev, actAppMute, actBoss, actStealth, actPipThrough, actGlobalPlay, actGlobalMute,
 	}},
-	// ⌘1–9 are nine keys of one rule, and ⌘[ ⌘] are B 站's 返回 on macOS too:
-	// 页面后退 / 前进 take other keys for the same history.
+	// ⌘[ ⌘] are B 站's 返回 on macOS too: 页面后退 / 前进 take other keys for the
+	// same history. An action given ⌘[ or ⌘] has it instead (#1649).
 	{"浏览器标签页", []fixedKey{
-		{onOff(runtime.GOOS == "darwin", "⌘1–⌘9", "Ctrl + 1–9"), "跳转到第 1–8 个标签页（9 为最后一个）"},
 		{onOff(runtime.GOOS == "darwin", "⌘[ / ⌘]", "Ctrl + [ / ]"), "当前标签页后退 / 前进（另设快捷键见「窗口」的页面后退 / 前进）"},
-	}, []keyActionID{actBrowserMode, actBrowserNewTab, actBrowserCloseTab, actBrowserReopenTab, actBrowserOmnibox, actBrowserSwitcher, actBrowserSidebar, actBrowserNextTab, actBrowserPrevTab, actBrowserReload}},
+	}, []keyActionID{actBrowserMode, actBrowserNewTab, actBrowserCloseTab, actBrowserReopenTab, actBrowserOmnibox, actBrowserSwitcher, actBrowserSidebar, actBrowserNextTab, actBrowserPrevTab, actBrowserReload,
+		actBrowserTab1, actBrowserTab2, actBrowserTab3, actBrowserTab4, actBrowserTab5, actBrowserTab6, actBrowserTab7, actBrowserTab8, actBrowserTab9}},
 	{"抖音 / TikTok", []fixedKey{{refreshKeyName, "刷新推荐、精选、关注、直播等当前列表"}}, []keyActionID{actLike, actComments, actCommentFind, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
 	{"本地视频", nil, []keyActionID{actLocalCategory, actLocalTrash}},
-	{"红果短剧", nil, []keyActionID{actHGComments, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actHGDownload}},
+	{"红果", nil, []keyActionID{actHGComments, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actHGDownload}},
 	{"哔哩哔哩", []fixedKey{{"F5", "刷新首页、动态等当前列表或搜索结果"}}, []keyActionID{
 		actBiliDrawer, actBiliFullscreen, actBiliTheater,
 		actBiliLike, actBiliTriple, actBiliCoin, actBiliFav,
@@ -519,11 +541,17 @@ var keyGroups = []struct {
 		{"滚轮", "单页、双页翻页"},
 	}, nil},
 	{"聚合直播", []fixedKey{
-		{"1 / 2 / 3 / 4", "独听对应画面（其他画面静音，再按恢复）"},
+		{"1 ~ 9", "独听对应画面（其他画面静音，再按恢复）"},
 		{"M", "当前选中画面静音 / 恢复声音"},
 		{"R", "重新连接当前选中画面直播流"},
 		{"Tab", "依次切换当前选中的多屏画面"},
 		{"F5", "立即刷新全部关注主播开播状态"},
+	}, nil},
+	{"聚合直播独立窗口", []fixedKey{
+		{"1 / 2 / 3 / 4", "窗口调为视频原始大小的 0.5 / 1 / 1.5 / 2 倍"},
+		{"Alt+1 ~ Alt+4", "窗口调为显示器的 30% / 45% / 60% / 75%"},
+		{"5 / 6", "最大化 / 还原"},
+		{"F / Alt+Enter", "全屏播放"},
 	}, nil},
 }
 
@@ -715,6 +743,7 @@ func resolveKeys(overrides map[string]string) keyBindings {
 		actVideoMute, actNavBack, actNavForward,
 		actBrowserMode, actBrowserNewTab, actBrowserCloseTab, actBrowserReopenTab, actBrowserOmnibox,
 		actBrowserSwitcher, actBrowserSidebar, actBrowserNextTab, actBrowserPrevTab, actBrowserReload,
+		actBrowserTab1, actBrowserTab2, actBrowserTab3, actBrowserTab4, actBrowserTab5, actBrowserTab6, actBrowserTab7, actBrowserTab8, actBrowserTab9,
 		actModeGroup1, actModeGroup2, actModeGroup3, actModeGroup4, actModeGroup5, actModeGroup6,
 		actWindowPin, actSeeThroughDown, actSeeThroughUp, actZoomIn, actZoomOut, actZoomReset, actPipThrough, actOpenSettings,
 	} {
@@ -1278,7 +1307,7 @@ func (a *app) seekBy() (seek func(time.Duration), canResume, finished bool) {
 	case modeYouTube:
 		if a.ytPlaying() && a.yt.player != nil {
 			yp := a.yt.player
-			return a.ytSeekRelative, yp.paused && yp.pl.vp != nil && !yp.isLive(), yp.finished
+			return a.ytSeekRelative, yp.paused && yp.pl.vp != nil && (!yp.isLive() || yp.rewinds()), yp.finished
 		}
 	case modeRenren:
 		if a.rrPlaying() && a.rr.player != nil {
@@ -1333,10 +1362,11 @@ func (a *app) seekStart() {
 		a.biliSeek(a.bili.player, 0)
 	case modeYouTube:
 		yp := a.yt.player
-		if yp.pl.vp == nil || yp.isLive() || yp.duration() <= 0 {
+		start, end := yp.span()
+		if yp.pl.vp == nil || end <= 0 {
 			return
 		}
-		yp.jump(0)
+		yp.jump(start)
 		a.ytCheckpoint()
 	case modeRenren:
 		if a.rr.player.pl.vp == nil {
@@ -1418,6 +1448,17 @@ func (a *app) quickModeKeys(c *ui.Context) {
 	}
 }
 
+// customKey reports whether the user gave k to an action that does not have it
+// by default: a key a view takes itself yields to it (#1649).
+func (a *app) customKey(k keyCombo) bool {
+	for id, b := range a.keys {
+		if slices.Contains(b.combos, k) && !slices.Contains(keyActionOf(id).keys, k) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *app) comboBoundIn(k keyCombo, scope keyScope) bool {
 	for id := range actCount {
 		if keyActions[id].scope.overlaps(scope) && slices.Contains(a.bound(id).combos, k) {
@@ -1468,19 +1509,15 @@ func (a *app) windowPinKeys(c *ui.Context, windowScope bool, fn func()) {
 	}
 }
 
-func (a *app) windowSeeThroughKeys(c *ui.Context, windowScope, redraw bool) {
+// windowSeeThroughKeys are 透明度's keys in the main window, or in 小窗 for
+// its own.
+func (a *app) windowSeeThroughKeys(c *ui.Context, pip bool) {
 	register := func(id keyActionID, delta float64) {
 		for _, k := range a.bound(id).combos {
-			run := func() {
-				a.pickSeeThrough(a.seeThrough + delta)
-				if redraw {
-					a.redraw()
-				}
-			}
-			if windowScope {
-				c.OnWindowShortcut(k.mods, k.key, run)
+			if pip {
+				c.OnShortcut(k.mods, k.key, func() { a.pickPipSeeThrough(a.pipSeeThrough + delta) })
 			} else {
-				c.OnShortcut(k.mods, k.key, run)
+				c.OnWindowShortcut(k.mods, k.key, func() { a.pickSeeThrough(a.seeThrough + delta) })
 			}
 		}
 	}
@@ -1504,23 +1541,28 @@ func (a *app) windowZoomKeys(c *ui.Context, redraw bool) {
 	register(actZoomReset, 0)
 }
 
-// openSettingsKeys opens 设置 as its button does (#1576). While it or another
-// dialog shows, the key does nothing. In a text field only a key held with
-// Ctrl, Alt or ⌘ works, so that one bound to a letter still types it.
+// openSettingsKeys opens 设置 (#1576) and restarts the app (#1869) as their
+// buttons do. While 设置 or another dialog shows, the keys do nothing. In a
+// text field only a key held with Ctrl, Alt or ⌘ works, so that one bound to
+// a letter still types it.
 func (a *app) openSettingsKeys(c *ui.Context, modalOpen, textFocused bool) {
 	if modalOpen {
 		return
 	}
-	for _, k := range a.bound(actOpenSettings).combos {
-		if textFocused && k.mods&(ui.Ctrl|ui.Alt|ui.Super) == 0 {
-			continue
-		}
-		c.OnWindowShortcut(k.mods, k.key, func() {
-			if !c.ShortcutRepeated() {
-				a.settingsOpen = true
+	register := func(id keyActionID, run func()) {
+		for _, k := range a.bound(id).combos {
+			if textFocused && k.mods&(ui.Ctrl|ui.Alt|ui.Super) == 0 {
+				continue
 			}
-		})
+			c.OnWindowShortcut(k.mods, k.key, func() {
+				if !c.ShortcutRepeated() {
+					run()
+				}
+			})
+		}
 	}
+	register(actOpenSettings, func() { a.settingsOpen = true })
+	register(actRelaunch, a.relaunch)
 }
 
 func (a *app) quickOpenMode(mode appMode) {
@@ -1922,7 +1964,7 @@ func (a *app) nudgeVolume(d float64) {
 	if a.muted {
 		base = 0
 	}
-	a.setVolume(base+d, false)
+	a.setVolumeManually(base+d, false)
 	a.indicator = a.volumeIndicator(a.volume)
 }
 

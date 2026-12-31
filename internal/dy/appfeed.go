@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"path/filepath"
 	"strings"
@@ -30,7 +31,8 @@ type appFeed struct {
 }
 
 // appFeedEmptyPages is how many pages in a row may bring nothing to show
-// before the list ends: the desktop takes one empty batch for the end.
+// before the list stops: App 推荐 never ends, so it stops with the reason,
+// where 同城 may have run out (#1777).
 const appFeedEmptyPages = 8
 
 // sessionFor is the feed of the login cookies hold. Another login starts its
@@ -60,30 +62,30 @@ func (f *appFeed) page(cookies []Cookie, refresh bool) ([]Video, error) {
 	for range appFeedEmptyPages {
 		p, err := next(context.Background())
 		if err != nil {
-			return nil, appFeedError(err)
+			return nil, appFeedError("App 推荐", err)
 		}
 		if vs := appVideos(p.Items); len(vs) > 0 {
 			return vs, nil
 		}
 		next = s.Next
 	}
-	return nil, nil
+	return nil, appFeedError("App 推荐", osdk.ErrEmptyResponse)
 }
 
-// appFeedError is what the user reads for err, whose own text names the SDK's
-// English status. Douyin's verification page is the web's and does not lift
+// appFeedError is what the user reads for err from the App's list named, whose
+// own text names the SDK's English status. Douyin's verification page is the web's and does not lift
 // what it holds back from the App, so that points to 推荐 instead.
-func appFeedError(err error) error {
-	log.Printf("dy: App 推荐: %v", err)
+func appFeedError(list string, err error) error {
+	log.Printf("dy: %s: %v", list, err)
 	switch {
 	case errors.Is(err, osdk.ErrNeedLogin):
 		return ErrNeedLogin
 	case errors.Is(err, osdk.ErrVerifyRequired), errors.Is(err, osdk.ErrRateLimited):
-		return errors.New("抖音暂时限制了 App 推荐，请稍后再试，或先看「推荐」")
+		return fmt.Errorf("抖音暂时限制了「%s」，请稍后再试，或先看「推荐」", list)
 	case errors.Is(err, osdk.ErrTransport):
-		return errors.New("连不上抖音的 App 推荐，请检查网络后重试")
+		return fmt.Errorf("连不上抖音的「%s」，请检查网络后重试", list)
 	}
-	return errors.New("抖音没有给出 App 推荐，请稍后再试，或先看「推荐」")
+	return fmt.Errorf("抖音没有给出「%s」，请稍后再试，或先看「推荐」", list)
 }
 
 // appFeedSource builds the App feed once. It sends through the client's own
@@ -153,6 +155,7 @@ func webAweme(a omodel.Aweme) aweme {
 	if a.Collected {
 		w.Saved = 1
 	}
+	w.Risk.Content = a.RiskNotice
 	w.Author.Nickname, w.Author.UID, w.Author.SecUID = a.Author.Nickname, a.Author.UID, a.Author.SecUID
 	w.Author.Avatar, w.Author.FollowStatus = oneURL(a.Author.AvatarURL), int(a.Author.FollowStatus)
 	w.Stats.Likes, w.Stats.Comments = int(a.Stats.DiggCount), int(a.Stats.CommentCount)

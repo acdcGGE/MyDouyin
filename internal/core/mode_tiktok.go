@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -151,6 +152,9 @@ func (m *ttMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	if secUID, ok := strings.CutPrefix(q.Channel, "author:"); ok {
 		return m.authorFeed(ctx, strings.TrimSpace(secUID), q.Cursor)
 	}
+	if tab, ok := strings.CutPrefix(q.Channel, "me:"); ok {
+		return m.myFeed(ctx, tab, q.Cursor)
+	}
 	var start func() dy.Pager[dy.Video]
 	switch q.Channel {
 	case "", "foryou":
@@ -167,7 +171,7 @@ func (m *ttMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	}
 	vs, next, err := m.pages.page(ctx, q.Channel, q.Cursor, start)
 	if err != nil {
-		return FeedPage{}, m.err(err)
+		return FeedPage{}, m.readErr(err)
 	}
 	skipLive := q.Channel != "live" && m.e.settings.Get().SkipLive
 	return FeedPage{Items: shortCards(m.e, ModeTikTok, m.videos, vs, skipLive, false), NextCursor: next, HasMore: next != ""}, nil
@@ -193,7 +197,7 @@ func (m *ttMode) authorFeed(ctx context.Context, secUID, cursor string) (FeedPag
 	vs, next, err := m.pages.page(ctx, "author:"+secUID, cursor, func() dy.Pager[dy.Video] { return m.api().Posts(secUID) })
 	out := FeedPage{Items: shortCards(m.e, ModeTikTok, m.videos, vs, false, false), NextCursor: next, HasMore: next != ""}
 	if cursor != "" {
-		return out, m.err(err)
+		return out, m.readErr(err)
 	}
 	select {
 	case <-got:
@@ -213,7 +217,10 @@ func (m *ttMode) authorFeed(ctx context.Context, secUID, cursor string) (FeedPag
 		err = profErr
 	}
 	if err != nil && out.Hero == nil {
-		return FeedPage{}, m.err(err)
+		return FeedPage{}, m.readErr(err)
+	}
+	if err != nil {
+		out.ItemsError = asError(m.readErr(err))
 	}
 	return out, nil
 }
@@ -222,7 +229,7 @@ func (m *ttMode) Search(ctx context.Context, q, cursor string) (SearchSection, e
 	m.syncRegion()
 	vs, next, err := m.pages.page(ctx, "search:"+q, cursor, func() dy.Pager[dy.Video] { return m.c.Search(q) })
 	if err != nil {
-		return SearchSection{}, m.err(err)
+		return SearchSection{}, m.readErr(err)
 	}
 	return SearchSection{Items: shortCards(m.e, ModeTikTok, m.videos, vs, false, false), NextCursor: next}, nil
 }
@@ -302,9 +309,40 @@ func (m *ttMode) CommentReplies(ctx context.Context, id, replyID, cursor string)
 	return shortComments(m.e, ModeTikTok, cs, next), nil
 }
 
-func (m *ttMode) TranslateComment(_ context.Context, text string) (string, error) {
-	out, err := m.c.TranslateText(text, m.translateTarget())
-	return out, m.err(err)
+// TranslateTexts asks for the one-line texts at once, and for a text with
+// line breaks, which that would lose, by itself, as the desktop's
+// ttBatchTranslator.
+func (m *ttMode) TranslateTexts(_ context.Context, texts []string) ([]string, error) {
+	target := m.translateTarget()
+	out := make([]string, len(texts))
+	var at []int
+	var lines []tiktok.SubtitleCue
+	for i, text := range texts {
+		if !strings.ContainsAny(text, "\r\n") {
+			at, lines = append(at, i), append(lines, tiktok.SubtitleCue{Text: text})
+		}
+	}
+	translated, firstErr := m.c.TranslateCues(lines, target)
+	for i, cue := range translated {
+		if cue.Text != lines[i].Text {
+			out[at[i]] = cue.Text
+		}
+	}
+	for i, text := range texts {
+		if out[i] != "" || !strings.ContainsAny(text, "\r\n") {
+			continue
+		}
+		one, err := m.c.TranslateText(text, target)
+		if err != nil {
+			firstErr = cmp.Or(firstErr, err)
+			continue
+		}
+		out[i] = one
+	}
+	if strings.Join(out, "") == "" {
+		return nil, m.err(firstErr)
+	}
+	return out, nil
 }
 
 // translateTarget is the Chinese the region reads.

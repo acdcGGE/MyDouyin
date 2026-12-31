@@ -65,7 +65,7 @@ extension CommentItem {
     var asReply: CommentReplyItem {
         CommentReplyItem(
             id: id, author: author, text: text, timeText: timeText,
-            avatarURL: avatarURL, avatarMood: avatarMood, replyTo: replyTo, location: location,
+            avatarURL: avatarURL, avatarMood: avatarMood, replyTo: replyTo, replyToReplyId: replyToReplyId, location: location,
             likeCount: likeCount, liked: liked, imageURLs: imageURLs, segments: segments, translatable: translatable
         )
     }
@@ -99,16 +99,71 @@ final class CommentTranslations {
             set(.ready(text: translated, shown: !shown), for: id)
             return
         }
-        set(.loading, for: id)
+        translate([(id, text)], source: source, repository: repository)
+    }
+
+    private var wanted: [(id: String, text: String)] = []
+    /// Texts asked for in one request; the core's providers take about as many at once.
+    private static let batch = 24
+
+    /// 自动翻译: translates a comment as its row is drawn, once. The rows of one layout pass go in one request.
+    func want(_ id: String, text: String, source: ModeID, repository: CoreMediaRepository?) {
+        guard let repository, byId[id] == nil, !wanted.contains(where: { $0.id == id }) else { return }
+        wanted.append((id, text))
+        guard wanted.count == 1 else { return }
         Task { [weak self] in
-            let translated = try? await repository.translateComment(text, source: source)
-            self?.set(translated.map { .ready(text: $0, shown: true) } ?? .failed, for: id)
+            guard let self else { return }
+            let asked = self.wanted
+            self.wanted = []
+            for start in stride(from: 0, to: asked.count, by: Self.batch) {
+                self.translate(Array(asked[start..<min(start + Self.batch, asked.count)]), source: source, repository: repository)
+            }
+        }
+    }
+
+    /// Shows the Chinese ones, or the originals again, as 自动翻译 is turned on or off.
+    func showAll(_ shown: Bool) {
+        for case (let id, .ready(let text, let was)) in byId where was != shown { set(.ready(text: text, shown: shown), for: id) }
+    }
+
+    private func translate(_ asked: [(id: String, text: String)], source: ModeID, repository: CoreMediaRepository) {
+        // All of them first: a change redraws its row, which asks for what is not here yet.
+        for (id, _) in asked { byId[id] = .loading }
+        for (id, _) in asked { onChange?(id) }
+        Task { [weak self] in
+            let chinese = (try? await repository.translateTexts(asked.map(\.text), source: source)) ?? []
+            for (i, comment) in asked.enumerated() {
+                let text = chinese.indices.contains(i) ? chinese[i] : ""
+                self?.set(text.isEmpty ? .failed : .ready(text: text, shown: true), for: comment.id)
+            }
         }
     }
 
     private func set(_ translation: CommentTranslation, for id: String) {
         byId[id] = translation
         onChange?(id)
+    }
+}
+
+/// 自动翻译 over TikTok's and YouTube's comments, lit while on (#1651).
+@MainActor
+final class AutoTranslateButton: UIButton {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setTitle("自动翻译", for: .normal)
+        contentEdgeInsets = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func show(on: Bool, accent: UIColor) {
+        titleLabel?.font = .systemFont(ofSize: 12.5, weight: on ? .semibold : .medium)
+        setTitleColor(on ? accent : Theme.textTertiary, for: .normal)
+        accessibilityValue = on ? "开" : "关"
     }
 }
 
@@ -349,7 +404,11 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
         dark: UIColor(hex: 0x4DA3FF)
     )
 
-    init(content: CommentContent, accent: UIColor, accentInk: UIColor, avatarSize: CGFloat = 36, canReply: Bool, compact: Bool = false, textScale: CGFloat = 1) {
+    /// Extra leading inset for a nested reply, in points.
+    private let indent: CGFloat
+
+    init(content: CommentContent, accent: UIColor, accentInk: UIColor, avatarSize: CGFloat = 36, canReply: Bool, compact: Bool = false, textScale: CGFloat = 1, indent: CGFloat = 0) {
+        self.indent = indent
         self.content = content
         self.accent = accent
         self.accentInk = accentInk
@@ -453,7 +512,7 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
 
         NSLayoutConstraint.activate([
             avatar.topAnchor.constraint(equalTo: topAnchor, constant: compact ? 1 : 14),
-            avatar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            avatar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: indent),
             avatar.widthAnchor.constraint(equalToConstant: avatarSize),
             avatar.heightAnchor.constraint(equalToConstant: avatarSize),
 

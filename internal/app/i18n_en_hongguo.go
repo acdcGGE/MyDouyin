@@ -5,7 +5,7 @@ var enTextHongguo = map[string]string{
 	// hg_auth.go
 	"红果账号":       "Hongguo account",
 	"登录":         "Sign in",
-	"登录红果短剧":     "Sign in to Hongguo Dramas",
+	"登录红果":       "Sign in to Hongguo",
 	"扫码登录":       "Scan to sign in",
 	"手机号 / 网页登录": "Phone / web sign-in",
 	"支持手机号短信验证码（含 +60 / +852 等海外区号）与滑块验证，登录成功后自动关闭": "Supports SMS codes (including overseas codes like +60 / +852) and slider verification; closes automatically after signing in",
@@ -269,6 +269,9 @@ var enTextHongguo = map[string]string{
 	"查看剧集":         "View drama",
 	"同步到账号":        "Sync to account",
 	"取消追剧":         "Remove from My shows",
+	"加入追剧":         "Add to My shows",
+	"立即播放":         "Play now",
+	"查看详情":         "View details",
 	"删除记录":         "Delete record",
 	"没有找到相关短剧或漫剧":  "No matching dramas or animated dramas",
 	"主演":           "Starring",
@@ -406,6 +409,10 @@ var enTextHongguo = map[string]string{
 	"导入追剧":      "Import Dramas",
 	"已导出红果追剧备份": "Exported Hongguo drama backup",
 	"已导入红果追剧：新增 %d 部，更新进度 %d 部": "Imported Hongguo dramas: %d added, %d with progress moved forward",
+	// #1869
+	"红果软件解码":   "Hongguo software decoding",
+	"红果软件解码开关": "Hongguo software decoding toggle",
+	"画面卡住、花屏或绿屏而声音正常时可开启：改用 CPU 解码，更费电，起播会慢一点。从下一集起生效": "Turn on if the picture freezes, breaks up or goes green while the sound plays on: the CPU decodes instead, which uses more power and starts episodes a little later. Takes effect from the next episode",
 	// #1561
 	"单解码引擎":     "Single decoding engine",
 	"红果单解码引擎开关": "Hongguo single decoding engine toggle",

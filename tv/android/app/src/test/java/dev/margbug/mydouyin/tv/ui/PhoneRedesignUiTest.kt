@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.ui
 
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.hasScrollToIndexAction
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -20,8 +22,11 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import dev.margbug.mydouyin.tv.core.Aspect
+import dev.margbug.mydouyin.tv.core.CompanionPeer
 import dev.margbug.mydouyin.tv.core.CompanionStatus
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreEndpoint
@@ -188,7 +193,7 @@ class PhoneRedesignUiTest {
                             host = "192.168.1.18",
                             port = 43220,
                             capabilities = listOf("t3", "cookies"),
-                            lastSyncAt = "刚刚",
+                            lastSyncAt = "2026-12-03T18:00:00Z",
                             saved = listOf(
                                 SavedCompanion(
                                     peerId = "peer-mac",
@@ -197,7 +202,7 @@ class PhoneRedesignUiTest {
                                     port = 43220,
                                     active = true,
                                     online = true,
-                                    lastSyncAt = "刚刚",
+                                    lastSyncAt = "2026-12-03T18:00:00Z",
                                 ),
                             ),
                         ),
@@ -361,8 +366,8 @@ class PhoneRedesignUiTest {
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         awaitCondition { vm.channels is Load.Ready }
 
-        // The header search is mode-locked (with a back arrow) and the query is typed there.
-        compose.onNodeWithContentDescription("搜索").performClick()
+        // A mode search (a card's menu) is mode-locked, with a back arrow, and the query is typed there.
+        compose.runMain { vm.openModeSearch() }
         compose.onNode(hasSetTextAction()).performTextInput("三体")
         compose.idleMain()
         assertEquals(Mode.BILI, vm.search.lockedMode)
@@ -379,20 +384,21 @@ class PhoneRedesignUiTest {
     }
 
     @Test
-    fun modeDeckLabelsTvboxAndItsQuickNavOpensUnlockedSearch() {
+    fun theHeadersSwitchOpensAGridOfEveryPlatformAndACardPicksOne() {
         val vm = createReadyVm()
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         awaitCondition { vm.channels is Load.Ready }
-        compose.onNodeWithText("哔哩哔哩").performClick()
+        compose.onNodeWithContentDescription("切换平台，当前哔哩哔哩").performClick()
         compose.onNodeWithText("切换平台").assertIsDisplayed()
-        assertTrue(compose.onAllNodesWithText("TVBox").fetchSemanticsNodes().isNotEmpty())
 
-        // The deck's quick-nav capsule is the last 搜索 in the tree (the dock's sits under the scrim).
-        compose.onAllNodesWithText("搜索").onLast().performClick()
+        // Every built-in shows at once, over several rows, with nothing to swipe (#1717).
+        val rows = listOf("抖音", "TikTok", "红果", "B 站", "YouTube", "人人", "影视", "聚合直播", "番茄", "喜马拉雅")
+            .map { compose.onNodeWithText(it).assertIsDisplayed().getUnclippedBoundsInRoot().top }.distinct()
+        assertEquals(3, rows.size)
+        compose.onNodeWithText("影视").performClick()
         compose.idleMain()
         compose.onNodeWithText("切换平台").assertDoesNotExist()
-        assertEquals(Page.SEARCH, vm.page)
-        assertEquals(null, vm.search.lockedMode)
+        assertEquals(Mode.TVBOX, vm.mode)
     }
 
     @Test
@@ -483,6 +489,31 @@ class PhoneRedesignUiTest {
         assertTrue("立即同步 should stay inside 390dp: $syncBounds", syncBounds.left >= 0.dp && syncBounds.right <= 390.dp)
         assertTrue("断开 should stay inside 390dp: $disconnectBounds", disconnectBounds.left >= syncBounds.right && disconnectBounds.right <= 390.dp)
         assertTrue("移除 should stay inside 390dp: $removeBounds", removeBounds.left >= disconnectBounds.right && removeBounds.right <= 390.dp)
+    }
+
+    /** #1861: Xiaomi's input method reports one edit twice before the screen draws again. */
+    @Test
+    fun pairingCodeTakesAnEditReportedTwiceOnceAndDeletes() {
+        val vm = createReadyVm()
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        awaitCondition { vm.channels is Load.Ready }
+        compose.runMain {
+            vm.showPage(Page.COMPANION)
+            vm.beginPairing(CompanionPeer(name = "Mac", host = "192.168.1.2", port = 43220))
+        }
+        awaitCondition { vm.pairing != null }
+        fun edit(text: String) {
+            val set = compose.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsActions.SetText].action!!
+            compose.runMain { repeat(2) { set(AnnotatedString(text)) } }
+            compose.waitForIdle()
+        }
+        edit("5")
+        assertEquals("5", vm.pairing?.code)
+        edit("56")
+        edit("5")
+        assertEquals("5", vm.pairing?.code)
+        edit("")
+        assertEquals("", vm.pairing?.code)
     }
 
     @Test

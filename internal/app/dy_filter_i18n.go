@@ -59,8 +59,18 @@ func init() {
 		"连续过滤暂停上限条数":                  "Videos filtered in a row before pausing",
 		"连续过滤暂停上限为 10–100 条，已设为 %d 条": "The pause after filtering in a row is 10–100 videos, so it is set to %d",
 		"最短时长不能长于最长时长":                "The shortest length can't be longer than the longest",
+		// #1681: photo posts.
+		"过滤图文":   "Hide photo posts",
+		"过滤图文开关": "Hide photo posts toggle",
+		"推荐、App 推荐和同城只看视频，跳过图文作品": "Videos only in For You, App For You and Nearby",
+		// #1756: works AI made.
+		"不看 AI": "Hide AI videos",
+		"严格":    "Strict",
+		"在推荐、App 推荐、同城和精选生效。标准跳过抖音标明由 AI 生成或疑似 AI 的作品，严格再跳过文案或话题写明用 AI 制作的，可能误伤": "In For You, App For You, Nearby and Featured. Standard skips what Douyin labels as made by AI or possibly so. Strict also skips captions and hashtags that say AI made it, and may skip a few it shouldn't",
+		"不看 AI 强度选择": "Hide AI videos strength",
+		"接连刷到的都是 AI 作品，已先停下。再点一次左侧栏可刷新，或在设置里调低「不看 AI」": "Everything lately was made by AI, so loading paused. Click the sidebar again to refresh, or lower Hide AI videos in Settings",
 		// #1037: which shape 推荐 and 精选 leave out.
-		"按画幅、点赞、时长、关键词与作者过滤推荐，仅保存在本机": "Filter For You by shape, likes, length, keywords and creators. Kept on this computer only",
+		"按图文、画幅、点赞、时长、关键词与作者过滤推荐，仅保存在本机": "Filter For You by photo posts, shape, likes, length, keywords and creators. Kept on this computer only",
 		"全部（默认）":     "All (default)",
 		"过滤横屏（仅看竖屏）": "Hide landscape (portrait only)",
 		"过滤竖屏（仅看横屏）": "Hide portrait (landscape only)",

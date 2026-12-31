@@ -118,7 +118,7 @@ enum ModeGroup: String, CaseIterable, Hashable, Sendable {
     var title: String {
         switch self {
         case .shortVideo: return "短视频"
-        case .hongguo: return "红果短剧"
+        case .hongguo: return "红果"
         case .videoCommunity: return "视频社区"
         case .vodDrama: return "影视剧集"
         case .liveHub: return "聚合直播"
@@ -230,7 +230,7 @@ struct ModeDescriptor: Hashable, Sendable {
     static let builtins: [ModeID: ModeDescriptor] = Dictionary(uniqueKeysWithValues: [
         ModeDescriptor(id: .douyin, brandName: "MyDouyin", label: "抖音", tagline: "短视频、精选长视频与直播", group: .shortVideo, content: .shortVideo),
         ModeDescriptor(id: .tiktok, brandName: "MyTikTok", label: "TikTok", tagline: "For You · 字幕译中 · 海外代理隔离", group: .shortVideo, content: .shortVideo, needsProxy: true),
-        ModeDescriptor(id: .hongguo, brandName: "MyHongguo", label: "红果短剧", shortLabel: "红果", tagline: "免登录看真人短剧与漫剧", group: .hongguo, content: .drama),
+        ModeDescriptor(id: .hongguo, brandName: "MyHongguo", label: "红果", shortLabel: "红果", tagline: "免登录看真人短剧与漫剧", group: .hongguo, content: .drama),
         ModeDescriptor(id: .bili, brandName: "MyBili", label: "哔哩哔哩", shortLabel: "B 站", tagline: "App / 网页双推荐 · 分段弹幕", group: .videoCommunity),
         ModeDescriptor(id: .youtube, brandName: "MyYouTube", label: "YouTube", tagline: "纯原生硬解 · 双语字幕与章节", group: .videoCommunity, needsProxy: true),
         ModeDescriptor(id: .renren, brandName: "MyRenren", label: "人人视频", tagline: "美剧、韩剧、日剧、电影与动漫", group: .vodDrama),
@@ -258,6 +258,7 @@ final class ModeRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var plugins: [ModeID: ModeDescriptor] = [:]
     private var pluginOrder: [ModeID] = []
+    private var logins: [ModeID: CoreModeInfo] = [:]
     private var loaded = false
 
     func descriptor(for id: ModeID) -> ModeDescriptor {
@@ -280,7 +281,16 @@ final class ModeRegistry: @unchecked Sendable {
         ModeDescriptor.builtins[id] != nil || lock.withLock { plugins[id] != nil }
     }
 
-    /// Replaces the plugins with GET /api/v1/modes' `isPlugin` entries.
+    /// The login pages of a mode, built-in or plugin: MyLive has two.
+    func webLogins(for id: ModeID) -> [CoreWebLogin] {
+        lock.withLock { logins[id]?.webLogins ?? [] }
+    }
+
+    func qrLogins(for id: ModeID) -> [CoreQRLogin] {
+        lock.withLock { logins[id]?.qrLogins ?? [] }
+    }
+
+    /// Replaces the plugins with GET /api/v1/modes' `isPlugin` entries, and every mode's login pages.
     func update(plugins infos: [CoreModeInfo], iconURL: (String) -> URL?) {
         var next: [ModeID: ModeDescriptor] = [:]
         var order: [ModeID] = []
@@ -292,6 +302,7 @@ final class ModeRegistry: @unchecked Sendable {
         lock.withLock {
             plugins = next
             pluginOrder = order
+            logins = Dictionary(infos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             loaded = true
         }
     }
@@ -301,6 +312,7 @@ final class ModeRegistry: @unchecked Sendable {
         lock.withLock {
             plugins = [:]
             pluginOrder = []
+            logins = [:]
             loaded = false
         }
     }

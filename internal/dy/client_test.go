@@ -540,6 +540,26 @@ func TestCommentPics(t *testing.T) {
 	}
 }
 
+// A reply names the reply it answers in reply_to_reply_id, which lets clients
+// nest it under its parent instead of guessing from the nickname.
+func TestCommentReplyToReplyID(t *testing.T) {
+	t.Parallel()
+	var x comment
+	err := json.Unmarshal([]byte(`{"cid":"3","text":"再回复","reply_to_username":"乙","reply_to_reply_id":"7724574034092278587"}`), &x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cm := x.comment(); cm.ReplyToReplyID != "7724574034092278587" || cm.ReplyTo != "乙" {
+		t.Fatalf("comment: %+v", cm)
+	}
+	for _, raw := range []string{`{"cid":"4","text":"顶层"}`, `{"cid":"5","reply_id":"1","reply_to_reply_id":"0"}`} {
+		var root comment
+		if err := json.Unmarshal([]byte(raw), &root); err != nil || root.comment().ReplyToReplyID != "" {
+			t.Fatalf("%s: %v %+v", raw, err, root.comment())
+		}
+	}
+}
+
 func TestLiveEmojis(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LIVE") == "" {
@@ -1922,7 +1942,7 @@ func TestPostsNewer(t *testing.T) {
 		}
 	})
 
-	t.Run("stops at ceilMs without fetching max_cursor=0 and MyPostsNewer drops strategy", func(t *testing.T) {
+	t.Run("stops at ceilMs without fetching max_cursor=0 and MyPostsNewer asks both ways", func(t *testing.T) {
 		c, reqs := fakeDouyin(servePosts)
 		c.login.Store(&login{cookie: "sessionid=s"})
 		c.nowFunc = func() time.Time { return time.Unix(baseSec+3600, 0) }
@@ -1942,13 +1962,15 @@ func TestPostsNewer(t *testing.T) {
 				break
 			}
 		}
+		asked := map[bool]bool{}
 		for _, r := range *reqs {
 			if r.URL.Query().Get("max_cursor") == "0" {
 				t.Fatalf("unexpected max_cursor=0 request with ceilMs set: %s", r.URL.RawQuery)
 			}
-			if r.URL.Query().Has("publish_video_strategy_type") {
-				t.Fatalf("MyPostsNewer sent publish_video_strategy_type: %s", r.URL.RawQuery)
-			}
+			asked[r.URL.Query().Has("publish_video_strategy_type")] = true
+		}
+		if len(asked) != 2 {
+			t.Fatalf("MyPostsNewer asked with the strategy or without only: %v", asked)
 		}
 		// Should cover chrono[17..39] inclusive of ceil (chrono[17]) and exclusive of anchor (chrono[40]).
 		var want, gotIDs []string

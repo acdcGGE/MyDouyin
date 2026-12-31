@@ -11,14 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +27,7 @@ import (
 	"github.com/coder/websocket"
 
 	"douyin/internal/hub"
+	"douyin/internal/securestore"
 )
 
 // Handlers is the desktop's side of the work a TV asks for. A nil func
@@ -102,7 +102,7 @@ type Server struct {
 // NewServer loads the pairings in cfg.StateDir.
 func NewServer(cfg ServerConfig, h Handlers) *Server {
 	s := &Server{cfg: cfg, h: h, nonces: map[string]time.Time{}, streams: map[string]map[chan Event]context.CancelFunc{}, grants: map[string]map[int]time.Time{}}
-	if b, err := os.ReadFile(s.statePath()); err == nil {
+	if b, err := securestore.ReadFile(s.statePath()); err == nil {
 		_ = json.Unmarshal(b, &s.state)
 	}
 	if s.state.PeerID == "" {
@@ -130,14 +130,7 @@ func (s *Server) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return securestore.WriteFile(p, b)
 }
 
 // Start listens on the LAN and answers discovery.
@@ -508,12 +501,11 @@ func (s *Server) historySync(_ *http.Request, _ Device, body []byte) (any, error
 	if err := json.Unmarshal(body, &in); err != nil {
 		return nil, err
 	}
-	items := slices.DeleteFunc(in.Items, func(it hub.Item) bool { return it.WatchedAt.IsZero() })
-	s.h.History.RecordBatch(items)
+	in.MergeInto(s.h.History)
 	if s.h.HistorySynced != nil {
 		s.h.HistorySynced()
 	}
-	return HistorySync{Items: s.h.History.Recent(0)}, nil
+	return HistoryOf(s.h.History), nil
 }
 
 func (s *Server) ytPrepare(r *http.Request, _ Device, body []byte) (any, error) {
@@ -673,8 +665,18 @@ func (s *Server) engine(w http.ResponseWriter, r *http.Request) {
 			s.grantFrom(device, resp, false)
 			return nil
 		},
+		ErrorHandler: proxyError,
 	}
 	rp.ServeHTTP(w, r)
+}
+
+// proxyError is ReverseProxy's own, but for a device that hung up: a player
+// does so at every seek and change of episode (#1858).
+func proxyError(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() == nil {
+		log.Printf("http: proxy error: %v", err)
+	}
+	w.WriteHeader(http.StatusBadGateway)
 }
 
 func randomHex(n int) string {

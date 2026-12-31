@@ -20,6 +20,7 @@ import (
 	"douyin/internal/aisub"
 	"douyin/internal/dy"
 	"douyin/internal/hg"
+	"douyin/internal/hub"
 	"douyin/internal/media"
 )
 
@@ -1473,6 +1474,11 @@ func openStreamPlayers(ctx context.Context, rawURL string, opts media.StreamOpti
 		err = ctx.Err()
 	} else if ctx.Err() != nil {
 		err = ctx.Err()
+		// Whether the CDN sent nothing or the system's player made nothing of
+		// what it sent (#1831).
+		if diag, _ := stream.LoopbackStallDiagnostic("not ready in time"); diag != "" && errors.Is(err, context.DeadlineExceeded) {
+			log.Printf("media: %s", diag)
+		}
 	}
 	if err != nil {
 		pl.close()
@@ -1584,7 +1590,7 @@ func (a *app) hgOpener(quality string, preview bool) func(ctx context.Context, e
 	svc := a.hg.svc
 	// A poster is drawn inline, without a native video surface.
 	native := !preview && a.win != nil && media.NativeAvailable
-	readerFirst := a.hgSourceReader
+	readerFirst := a.hgReaderFirst()
 	customOpen := a.openHGStream != nil
 	openFn := a.openHGStream
 	if openFn == nil {
@@ -1817,6 +1823,7 @@ func (a *app) hgShowEpisode(h *hgApp, hp *hgPlayer, ep hg.Episode, o hgOpened, r
 			hp.openedEpIdx = ep.Index
 			hp.openedPos = startPos
 			hp.savedAt = time.Now()
+			a.hubLast = hub.Item{Source: hub.Hongguo, ID: hp.series.ID} // on the timeline already
 		} else {
 			_ = h.hist.RecordProgressAsync(hp.series, ep, startPos)
 			h.hist.SetListedEpisodes(hp.series.ID, hg.EpisodeTotal(hp.episodes)) // the record may be new
@@ -2109,6 +2116,12 @@ func (a *app) hgSeek(hp *hgPlayer, target time.Duration) {
 	} else {
 		target = max(0, target)
 	}
+	// Back in the episode the series is at, it goes on from there: the further
+	// place the account or a paired device has is from before (#1705).
+	ep, _ := hp.currentEpisode()
+	if last, _ := hgMergedProgress(a.hg, hp.series.ID); ep.Index == last.EpisodeIndex && target < last.Position {
+		_ = a.hg.hist.Rewind(hp.series, ep, target)
+	}
 	hp.jump(target)
 	hp.dm.seek(target)
 	a.hgCheckpoint(true)
@@ -2138,7 +2151,7 @@ func (a *app) hgPrefetchEpisode(hp *hgPlayer, ep hg.Episode) {
 	pending := make(chan *hg.Playback, 1)
 	hp.prefetchCh = pending
 	gen, epID, svc, quality := hp.prefetchGen, ep.ID, h.svc, hp.quality
-	prewarm := a.win != nil && a.openHGStream == nil && !a.hgSourceReader
+	prewarm := a.win != nil && a.openHGStream == nil && !a.hgReaderFirst()
 	go func() {
 		pb, err := hgResolvePrefetch(svc, epID, pending)
 		a.postTab(h, func() {
@@ -2160,8 +2173,13 @@ func (a *app) hgPrefetchEpisode(hp *hgPlayer, ep hg.Episode) {
 // Media Engines share one D3D11 device, and Source Reader uses none, so it
 // opens ahead on any GPU.
 func (a *app) hgOpensAhead() bool {
-	return a.hgOpenAhead && (!a.oneEngine() || a.hgSourceReader)
+	return a.hgOpenAhead && (!a.oneEngine() || a.hgReaderFirst())
 }
+
+// hgReaderFirst reports whether episodes open with Source Reader, which
+// decodes on the CPU, before Media Engine: this computer needs it, or 设置
+// asks for it (#1869).
+func (a *app) hgReaderFirst() bool { return a.hgSourceReader || a.hgSoftDecode }
 
 // oneEngine reports whether to keep to one Media Engine at a time: as 设置
 // says once the user chose there, else as the GPU's driver needs (#1561).
@@ -2336,7 +2354,7 @@ func (a *app) hgTickAt(hp *hgPlayer, at, dur time.Duration, now time.Time) {
 			if hp.prefetchCh == nil && (at >= dur*3/4 || at >= hgPrefetchAfter && left <= hgPrefetchLeft) {
 				a.hgPrefetchEpisode(hp, nextEp)
 			}
-		} else if a.hgOpensAhead() && hp.prefetchPB != nil && hp.prefetchAhead == nil && left <= onOff(a.hgSourceReader, hgAheadReaderLeft, hgAheadLeft) {
+		} else if a.hgOpensAhead() && hp.prefetchPB != nil && hp.prefetchAhead == nil && left <= onOff(a.hgReaderFirst(), hgAheadReaderLeft, hgAheadLeft) {
 			a.hgOpenEpisodeAhead(hp, nextEp)
 		}
 	}
@@ -3482,7 +3500,7 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 	b := iconButton(c.Key("hg-volume"), icon, 17, white, "音量").HandleInput(a.volumeWheel(a.nudgeVolume))
 	a.volumeMenu(c, "hg-volume-menu", b, &hp.volumeOpen, a.nudgeVolume, func() {
 		if v, ok := a.volumeControl(c, "hg-volume", "音量大小", a.loudness(), &a.bar().held); ok {
-			a.setVolume(v, false)
+			a.setVolumeManually(v, false)
 		}
 		m := iconButton(c.Key("hg-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)
 		if m.Clicked() {

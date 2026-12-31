@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -28,13 +29,19 @@ import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import dev.margbug.mydouyin.tv.core.unit
 import dev.margbug.mydouyin.tv.core.DownloadItem
+import dev.margbug.mydouyin.tv.image.saveDownloads
+import dev.margbug.mydouyin.tv.image.savedVideosFolder
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneChip
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
+import dev.margbug.mydouyin.tv.ui.designsystem.PhonePrimaryButton
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSecondaryButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +50,26 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 internal fun DownloadItem.canExport(): Boolean = phase == DownloadPhase.COMPLETED && filePath.isNotEmpty() && !streamType.equals("hls", ignoreCase = true)
+
+/** Whether [saveDownloads] takes it: a finished video, one in segments too, which the core joins. */
+internal fun DownloadItem.canSaveToPhone(): Boolean = phase == DownloadPhase.COMPLETED && mediaType == "video"
+
+/** What 导出 does with a finished video: a copy in the phone's own folder, or the share sheet ([onShare], null for one in segments). */
+@Composable
+internal fun DownloadExportSheet(item: DownloadItem, onSave: () -> Unit, onShare: (() -> Unit)?, onDismiss: () -> Unit) {
+    PhoneRootSheet { PhoneBottomSheet(onDismiss = onDismiss) {
+        val sheet = this
+        Column(Modifier.fillMaxWidth().padding(20.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            PhoneText("导出「${item.title.ifBlank { "未命名视频" }}」", style = PhoneTypography.sheetTitle, maxLines = 2)
+            PhoneText(
+                "存到手机会复制一份到 ${savedVideosFolder(LocalContext.current)}，占用 ${formatBytes(item.diskBytes)}",
+                style = PhoneTypography.caption, color = MyDouyinColors.current.textSecondary,
+            )
+            PhonePrimaryButton("存到手机", { sheet.dismiss(onSave) }, Modifier.fillMaxWidth())
+            if (onShare != null) PhoneSecondaryButton("分享给其他应用", { sheet.dismiss(onShare) }, Modifier.fillMaxWidth())
+        }
+    } }
+}
 
 internal suspend fun exportDownloads(context: Context, items: List<DownloadItem>): Int {
     val streams = withContext(Dispatchers.IO) {
@@ -109,7 +136,7 @@ internal fun DownloadBatchBar(vm: AppViewModel, selected: List<DownloadItem>, vi
     Column(Modifier.fillMaxWidth().background(MyDouyinColors.current.surface).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            PhoneText("已选 ${selected.size} 集 · 共 ${formatBytes(selected.sumOf { it.diskBytes })}", style = PhoneTypography.cardTitleCompact)
+            PhoneText("已选 ${selected.size} ${selected.firstOrNull()?.unit ?: "集"} · 共 ${formatBytes(selected.sumOf { it.diskBytes })}", style = PhoneTypography.cardTitleCompact)
             if (visible.isNotEmpty()) {
                 val all = visible.all { it.jobId in selection.ids.orEmpty() }
                 PhoneChip(if (all) "取消全选" else "全选", all, { selection.toggle(visible) })
@@ -125,6 +152,11 @@ internal fun DownloadBatchBar(vm: AppViewModel, selected: List<DownloadItem>, vi
                     }
                 })
             }
+            val saveable = selected.filter { it.canSaveToPhone() }
+            if (saveable.isNotEmpty()) PhoneChip("存到手机", false, {
+                vm.saveDownloads(saveable)
+                selection.ids = null
+            })
             if (exportable.isNotEmpty()) PhoneChip("导出", false, {
                 val targets = vm.downloads.items.filter { it.jobId in selection.ids.orEmpty() && it.canExport() }
                 scope.launch {
@@ -136,7 +168,7 @@ internal fun DownloadBatchBar(vm: AppViewModel, selected: List<DownloadItem>, vi
         }
     }
     deleting?.let { targets ->
-        PhoneConfirmSheet("删除所选下载？", "共 ${targets.size} 集，将释放 ${formatBytes(targets.sumOf { it.diskBytes })}", onConfirm = {
+        PhoneConfirmSheet("删除所选下载？", "共 ${targets.size} ${targets.first().unit}，将释放 ${formatBytes(targets.sumOf { it.diskBytes })}", onConfirm = {
             vm.downloads.perform(DownloadAction.DELETE, targets)
             selection.ids = null
         }) { deleting = null }

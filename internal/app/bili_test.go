@@ -70,6 +70,7 @@ type stubBiliService struct {
 	cleanInvalidFn  func(ctx context.Context, folderID int64) error
 	followAuthorFn  func(ctx context.Context, mid int64, follow bool) error
 	blockAuthorFn   func(ctx context.Context, mid int64, blocked bool) error
+	blocked         []bili.Author
 	postCommentFn   func(ctx context.Context, aid, rootRPID, parentRPID int64, message string) (bili.Comment, error)
 	likeCommentFn   func(ctx context.Context, aid, rpid int64, like bool) error
 	sendDanmakuFn   func(ctx context.Context, aid, cid int64, at time.Duration, text string, color uint32, mode int) (int64, error)
@@ -78,6 +79,7 @@ type stubBiliService struct {
 	// Phase 3 hooks
 	dynamicFn       func(ctx context.Context, q bili.DynamicQuery) (bili.DynamicPage, error)
 	dynamicUpsFn    func(ctx context.Context) ([]bili.DynamicUp, error)
+	followingsFn    func(context.Context, int64, int) ([]bili.SearchUser, bool, error)
 	historyFn       func(ctx context.Context, cursor bili.HistoryCursor) (bili.HistoryPage, error)
 	favResourcesFn  func(ctx context.Context, folderID int64, page int) ([]bili.Video, bool, error)
 	watchLaterFn    func(ctx context.Context) ([]bili.Video, error)
@@ -508,6 +510,10 @@ func (s *stubBiliService) FollowAuthor(ctx context.Context, mid int64, follow bo
 	return nil
 }
 
+func (s *stubBiliService) BlockedAuthors(context.Context) ([]bili.Author, error) {
+	return s.blocked, nil
+}
+
 func (s *stubBiliService) SetAuthorBlocked(ctx context.Context, mid int64, blocked bool) error {
 	s.mu.Lock()
 	fn := s.blockAuthorFn
@@ -580,6 +586,16 @@ func (s *stubBiliService) DynamicUps(ctx context.Context) ([]bili.DynamicUp, err
 		return fn(ctx)
 	}
 	return nil, nil
+}
+
+func (s *stubBiliService) Followings(ctx context.Context, mid int64, page int) ([]bili.SearchUser, bool, error) {
+	s.mu.Lock()
+	fn := s.followingsFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, mid, page)
+	}
+	return nil, false, nil
 }
 
 func (s *stubBiliService) History(ctx context.Context, cursor bili.HistoryCursor) (bili.HistoryPage, error) {
@@ -879,6 +895,8 @@ func newBiliTestApp(t *testing.T, svc bili.Service) (*app, *ui.Tester, *biliOpen
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(dir, "settings.json"),
 		volume:       1,
+		// Most tests look at the side panel, which 关闭, the default, leaves shut.
+		defaultVideoPanel: "comments",
 		newBiliService: func(bili.Config) bili.Service {
 			return svc
 		},
@@ -2759,8 +2777,8 @@ func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
 
 		bp1 := a.bili.player
 		dur := 2 * time.Minute
-		bp1.pl = players{vp: &fakeHGVideoPlayer{playing: true, pos: dur - 100*time.Millisecond, dur: dur}}
-		a.biliTick(bp1, dur-100*time.Millisecond, dur)
+		bp1.pl = players{vp: &fakeHGVideoPlayer{playing: true, pos: dur, dur: dur}}
+		a.biliTick(bp1, dur, dur)
 		waitUntil(t, a, tt, "auto-advanced to ep2", func() bool {
 			return a.bili.player != nil && a.bili.player.video.BVID == "BV1mo4y1y7x4" && a.bili.player.detailLoaded && a.bili.player.pl.vp != nil && !a.bili.player.loading
 		})
@@ -2771,8 +2789,8 @@ func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
 		// Last episode in the season stops/pauses instead of looping.
 		bp2 := a.bili.player
 		dur2 := 3 * time.Minute
-		bp2.pl = players{vp: &fakeHGVideoPlayer{playing: true, pos: dur2 - 100*time.Millisecond, dur: dur2}}
-		a.biliTick(bp2, dur2-100*time.Millisecond, dur2)
+		bp2.pl = players{vp: &fakeHGVideoPlayer{playing: true, pos: dur2, dur: dur2}}
+		a.biliTick(bp2, dur2, dur2)
 		for len(a.posted) > 0 {
 			(<-a.posted)()
 		}
@@ -2911,8 +2929,8 @@ func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
 			return a.bili.player.partIdx == 1 && a.bili.player.pl.vp != nil && !a.bili.player.loading
 		})
 		bpMulti := a.bili.player
-		bpMulti.pl = players{vp: &fakeHGVideoPlayer{playing: true, pos: time.Minute - 100*time.Millisecond, dur: time.Minute}}
-		a.biliTick(bpMulti, time.Minute-100*time.Millisecond, time.Minute)
+		bpMulti.pl = players{vp: &fakeHGVideoPlayer{playing: true, pos: time.Minute, dur: time.Minute}}
+		a.biliTick(bpMulti, time.Minute, time.Minute)
 		waitUntil(t, a, tt, "auto-next from BV1 P2 to BV2", func() bool {
 			return a.bili.player != nil && a.bili.player.video.BVID == "BV1multi0002" && a.bili.player.detailLoaded
 		})
@@ -2960,9 +2978,9 @@ func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
 				playingCount++
 			}
 		}
-		// One for P2 in 视频选集 + one for 同BV-2 in 合集 = 2 (never 3).
-		if playingCount != 2 {
-			t.Fatalf("same-BVID multi-CID active markers = %d, want 2 (1 page + 1 season row); texts=%q", playingCount, tt.Texts())
+		// One for 同BV-2 in 合集 (never 2): the 分P above it are only tinted.
+		if playingCount != 1 {
+			t.Fatalf("same-BVID multi-CID active markers = %d, want 1 season row; texts=%q", playingCount, tt.Texts())
 		}
 		if err := tt.Click("同BV-1"); err != nil {
 			t.Fatalf("click sidebar 同BV-1: %v", err)
@@ -3125,6 +3143,36 @@ func TestBiliFullScreenPreservedAcrossNavigation(t *testing.T) {
 			}
 		}
 	})
+}
+
+// 打开视频后默认展开右侧面板 off opens a video with the panel shut however wide
+// the window, in the main window and in one of its own; the user still opens
+// it, and it stays open (#1675).
+func TestBiliPanelStaysShutWithTheSettingOff(t *testing.T) {
+	t.Parallel()
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	tt.SetSize(1400, 900)
+	a.defaultVideoPanel = ""
+	v := bili.Video{AID: 301, BVID: "BV1cm0000002", CID: 3002, Title: "另一个视频"}
+	a.biliOpenVideoInMain(v, 0, nil, false)
+	tt.Frame()
+	if a.bili.player.drawerOpen {
+		t.Fatal("the panel opened by itself")
+	}
+	if err := tt.Click("展开侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	a.redrawerMode(modeBili) // moved to another pane, as wide
+	tt.Frame()
+	if !a.bili.player.drawerOpen {
+		t.Fatal("the panel the user opened is shut")
+	}
+
+	bw := a.biliOpenVideoInWindow(nil, v, 0, nil, false)
+	newBiliWinTester(bw, 1400, 900).Frame()
+	if bw.player.drawerOpen {
+		t.Fatal("the panel opened by itself in a window of its own")
+	}
 }
 
 // #285: 全屏 puts the B 站 player's side panel away, as it hides the dock,

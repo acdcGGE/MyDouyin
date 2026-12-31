@@ -90,6 +90,7 @@ type fqBookLayoutKey struct {
 	fontSize      int
 	linePct       int
 	noIndent      bool
+	traditional   bool
 	bubblesOn     bool
 	locked        bool
 	fontUnmapped  bool
@@ -109,6 +110,7 @@ type fqDualGeometry struct {
 	cols         int
 	autoFallback bool
 	outerPadX    float32
+	padTop       float32
 	padBottom    float32
 	spineGap     float32
 	colW         float32
@@ -122,6 +124,7 @@ type fqBookLayout struct {
 	cols         int
 	autoFallback bool
 	outerPadX    float32
+	padTop       float32
 	padBottom    float32
 	spineGap     float32
 	colW         float32
@@ -134,7 +137,7 @@ type fqBookLayout struct {
 	totalWords    int
 }
 
-func computeFQDualGeometry(bodyW, stageH float32, pageWidthSetting int, bubblesAllowed, ttsBarOpen bool) fqDualGeometry {
+func computeFQDualGeometry(bodyW, stageH float32, pageWidthSetting int, bubblesAllowed, ttsBarOpen, book bool) fqDualGeometry {
 	autoFallback := bodyW < fqDualMinStageW
 	cols := onOff(autoFallback, 1, 2)
 
@@ -142,18 +145,25 @@ func computeFQDualGeometry(bodyW, stageH float32, pageWidthSetting int, bubblesA
 	if cols == 2 {
 		outerPadX = min(float32(52), max(float32(28), bodyW*0.04))
 		spineGap = min(float32(64), max(float32(40), bodyW*0.045))
+		if book {
+			outerPadX = min(float32(110), max(float32(60), bodyW*0.065))
+			spineGap = min(float32(88), max(float32(56), bodyW*0.06))
+		}
 		colW = max(float32(220), (bodyW-2*outerPadX-spineGap)/2)
 	} else {
-		colW = min(float32(pageWidthSetting), max(float32(220), bodyW-40))
+		colW = min(float32(pageWidthSetting), max(float32(220), bodyW-onOff[float32](book, 2*fqBookMargin+32, 40)))
 		outerPadX = max(float32(20), (bodyW-colW)/2)
 		spineGap = 0
 	}
 
-	padBottom := fqDualPadBottom
+	padTop, padBottom := fqDualPadTop, fqDualPadBottom
+	if book {
+		padTop, padBottom = fqBookPadTop, fqBookPadBottom
+	}
 	if ttsBarOpen {
 		padBottom += fqDualTTSReserveH
 	}
-	colH := max(float32(120), stageH-fqDualPadTop-padBottom-fqDualRunHeaderH-fqDualRunFooterH-2*fqDualRunGap)
+	colH := max(float32(120), stageH-padTop-padBottom-fqDualRunHeaderH-fqDualRunFooterH-2*fqDualRunGap)
 
 	bubbleGutter := float32(0)
 	textW := colW
@@ -166,6 +176,7 @@ func computeFQDualGeometry(bodyW, stageH float32, pageWidthSetting int, bubblesA
 		cols:         cols,
 		autoFallback: autoFallback,
 		outerPadX:    outerPadX,
+		padTop:       padTop,
 		padBottom:    padBottom,
 		spineGap:     spineGap,
 		colW:         colW,
@@ -258,6 +269,7 @@ func buildFQBookLayout(rd *fqReaderState, nb fqNeighborInfo, geom fqDualGeometry
 		cols:          geom.cols,
 		autoFallback:  geom.autoFallback,
 		outerPadX:     geom.outerPadX,
+		padTop:        geom.padTop,
 		padBottom:     geom.padBottom,
 		spineGap:      geom.spineGap,
 		colW:          geom.colW,
@@ -689,7 +701,7 @@ func (a *app) fqReaderSyncDualLayout(c *ui.Context, f *fqApp, rd *fqReaderState,
 	a.fqSyncParaBubbles(f)
 	bubblesAllowed := !f.paraBubblesOff && fqNormSource(rd.sourceID) == fq.BuiltinSourceID && !ch.FontUnmapped
 	ttsBarOpen := a.fqTTSActiveForReader(f, rd)
-	geom := computeFQDualGeometry(bodyW, stageH, a.fqPageWidthValue(), bubblesAllowed, ttsBarOpen)
+	geom := computeFQDualGeometry(bodyW, stageH, a.fqPageWidthValue(), bubblesAllowed, ttsBarOpen, a.fqBookPaperOn())
 
 	effectiveFont := a.fqBodyFont(rd)
 	if effectiveFont == "" {
@@ -708,6 +720,7 @@ func (a *app) fqReaderSyncDualLayout(c *ui.Context, f *fqApp, rd *fqReaderState,
 			fontSize:      a.fqFontSizeValue(),
 			linePct:       a.fqLineHeightPctValue(),
 			noIndent:      rd.noIndent,
+			traditional:   rd.traditional,
 			bubblesOn:     bubblesAllowed,
 			locked:        r.chapter.Locked,
 			fontUnmapped:  r.chapter.FontUnmapped,
@@ -858,7 +871,7 @@ func (a *app) fqReaderDualBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 	}
 
 	spread := ui.Row(c.Key("fq-rd-dual-spread:"+ch.ItemID)).Fill().
-		Padding(fqDualPadTop, layout.outerPadX, layout.padBottom, layout.outerPadX).Bind(&rd.textBox)
+		Padding(layout.padTop, layout.outerPadX, layout.padBottom, layout.outerPadX).Bind(&rd.textBox)
 	spreadBounds := spread.Bounds()
 	if spreadBounds.W <= 0 || math.Abs(float64(spreadBounds.W-bodyW)) > 1 {
 		spreadBounds.W = bodyW
@@ -921,6 +934,10 @@ func (a *app) fqReaderDualSpine(c *ui.Context, rp fqReaderPalette, spineGap floa
 	if spineGap <= 0 {
 		return
 	}
+	if rp.book { // fqReaderBook draws the spine
+		ui.Box(c.Key("fq-rd-spine-book")).Width(spineGap).FillHeight()
+		return
+	}
 	switch a.fqSpineStyleValue() {
 	case fqSpineLine:
 		ui.Box(c.Key("fq-rd-spine-line")).Width(spineGap).FillHeight().Center().Children(func() {
@@ -972,7 +989,7 @@ func (a *app) fqReaderDualLeaf(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 		}
 		hdrRow.Children(func() {
 			if strings.TrimSpace(headerText) != "" {
-				rawText(c, headerText).FontSize(11).TextColor(rp.faint).SingleLine().Shrink(1).MinWidth(0)
+				rawText(c, rd.text(headerText)).FontSize(11).TextColor(rp.faint).SingleLine().Shrink(1).MinWidth(0)
 			}
 		})
 
@@ -1159,7 +1176,7 @@ func (a *app) fqReaderDualHeader(c *ui.Context, rd *fqReaderState, rp fqReaderPa
 			ui.Text(c, tl(eyebrow)).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(rp.accent).SingleLine()
 		}
 		if strings.TrimSpace(ch.Title) != "" {
-			t := rawText(c, ch.Title).FontSize(fontSize + 7).FontWeight(boldWeight(700)).TextColor(rp.strong).LineHeight(1.32)
+			t := rawText(c, rd.text(ch.Title)).FontSize(fontSize + 7).FontWeight(boldWeight(700)).TextColor(rp.strong).LineHeight(1.32)
 			if family := a.fqBodyFont(rd); family != "" {
 				t.Font(family)
 			}
@@ -1168,14 +1185,14 @@ func (a *app) fqReaderDualHeader(c *ui.Context, rd *fqReaderState, rp fqReaderPa
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 				hasPrev := false
 				if ch.BookName != "" {
-					rawText(c, ch.BookName).FontSize(12).TextColor(rp.muted).SingleLine()
+					rawText(c, rd.text(ch.BookName)).FontSize(12).TextColor(rp.muted).SingleLine()
 					hasPrev = true
 				}
 				if ch.Author != "" {
 					if hasPrev {
 						ui.Text(c, "·").FontSize(11).TextColor(rp.faint).SingleLine()
 					}
-					rawText(c, ch.Author).FontSize(12).TextColor(rp.muted).SingleLine()
+					rawText(c, rd.text(ch.Author)).FontSize(12).TextColor(rp.muted).SingleLine()
 					hasPrev = true
 				}
 				if rd.chapterWordLabel != "" {

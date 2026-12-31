@@ -3465,6 +3465,10 @@ func (c *Client) ThrowArticleBanana(ctx context.Context, articleID string, count
 	return n, nil
 }
 
+// EmoticonPack is the site's built-in emoticon pack name, as comments encode
+// its images as [emot=acfun,<id>/].
+const EmoticonPack = "acfun"
+
 // Emotions maps the site's newer "acfun" emoticon ids to their image URLs, as
 // comments encode them as [emot=acfun,<id>/].
 func (c *Client) Emotions(ctx context.Context) (map[string]string, error) {

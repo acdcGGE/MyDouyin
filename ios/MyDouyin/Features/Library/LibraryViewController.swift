@@ -1412,14 +1412,14 @@ private final class DownloadRowCell: UICollectionViewCell {
         artworkView.configure(
             mood: card?.artworkMood ?? .obsidianEmber,
             monogram: card?.artworkMonogram ?? "",
-            topLeftText: item.isAudio ? "音频" : nil,
+            topLeftText: item.isAudio ? "音频" : item.isComic ? "漫画" : nil,
             showBottomScrim: false,
             coverURL: card?.coverURL
         )
         titleLabel.text = item.title.isEmpty ? item.id : item.title
 
         let size = { (bytes: Int64) in ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
-        let episode = item.episodeIndex > 0 ? "第 \(item.episodeIndex + 1) 集" : ""
+        let episode = item.isComic ? item.subtitle : item.episodeIndex > 0 ? "第 \(item.episodeIndex + 1) 集" : ""
         progressView.isHidden = item.phase != .active
         switch item.phase {
         case .active:
@@ -1462,7 +1462,7 @@ private final class DownloadRowCell: UICollectionViewCell {
 private final class ContinueWatchingCell: UICollectionViewCell {
     static let reuseId = "ContinueWatchingCell"
 
-    private let cardContainer = UIView()
+    private let cardContainer = CardSurfaceView()
     private let artworkView = MediaArtworkView()
     private let modeIconView = UIImageView()
     private let titleLabel = UILabel()
@@ -1635,7 +1635,7 @@ private final class ContinueWatchingCell: UICollectionViewCell {
 private final class LibrarySourceRowCell: UICollectionViewCell {
     static let reuseId = "LibrarySourceRowCell"
 
-    private let cardContainer = UIView()
+    private let cardContainer = CardSurfaceView()
     private let iconContainer = UIView()
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
@@ -1781,7 +1781,7 @@ private final class LibrarySourceRowCell: UICollectionViewCell {
 private final class AddSourceActionCell: UICollectionViewCell {
     static let reuseId = "AddSourceActionCell"
 
-    private let cardContainer = UIView()
+    private let cardContainer = CardSurfaceView()
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
     private var accentColor = Theme.accent(for: .tvbox)

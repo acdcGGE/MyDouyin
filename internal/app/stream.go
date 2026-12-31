@@ -142,7 +142,11 @@ func (p *streamPlayer) Play() {
 	}
 	p.paused = false
 }
-func (p *streamPlayer) Pause()        { p.paused = true }
+func (p *streamPlayer) Pause() { p.paused = true }
+
+// Window is what of a broadcast can be sought in (media.Live.Window).
+func (p *streamPlayer) Window() (start, end time.Duration) { return p.live.Window() }
+
 func (p *streamPlayer) Playing() bool { return !p.paused && !p.closed && p.Err() == nil }
 func (p *streamPlayer) Err() error {
 	if p.err != nil {
@@ -247,7 +251,7 @@ func (p *streamPlayer) update() {
 		if errors.Is(p.err, errNoPicture) {
 			p.err = nil
 		}
-	} else if (p.native && (p.layer == nil || p.layer.Ready() || p.layer.Hidden())) ||
+	} else if (p.native && (p.layer == nil || p.layer.Ready() || p.layer.Hidden()) && p.stoodStill() < nativeStood) ||
 		(!p.room && p.width == 0 && p.height == 0 && p.audioOnlyAdvancing()) { // no pixels to wait for before mounting, while hidden, or for audio-only playback
 		p.waitFrom = now
 		p.resetByteProgress()
@@ -260,6 +264,17 @@ func (p *streamPlayer) update() {
 			p.failWithStall(errNoPicture, wait, p.bitmap != nil, false, p.live.Position(), p.lastPictures)
 		}
 	}
+}
+
+// nativeStood is how long a native layer's playhead may stand between two
+// updates of a video that plays on.
+const nativeStood = time.Second
+
+func (p *streamPlayer) stoodStill() time.Duration {
+	if p.live == nil {
+		return 0
+	}
+	return p.live.StoodStill()
 }
 
 func (p *streamPlayer) audioOnlyAdvancing() bool {

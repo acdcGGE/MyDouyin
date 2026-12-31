@@ -23,6 +23,7 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
+	"douyin/internal/tvbox"
 	"douyin/internal/yt"
 )
 
@@ -64,6 +65,7 @@ func (c *Core) routes() http.Handler {
 	mode("GET /api/v1/modes", c.listModes)
 	mux.HandleFunc("GET /api/v1/modes/{mode}/icon", c.modeIcon)
 	mode("POST /api/v1/modes/{mode}/ai_search", c.modeAISearch)
+	mode("POST /api/v1/modes/{mode}/skip", c.setSkip)
 	mode("GET /api/v1/modes/{mode}/settings", c.modePluginSettings)
 	mode("POST /api/v1/modes/{mode}/settings/action", c.modePluginSettingAction)
 	mode("GET /api/v1/plugins", c.listPlugins)
@@ -109,6 +111,7 @@ func (c *Core) routes() http.Handler {
 	h("DELETE /api/v1/downloads/{jobId}", c.deleteDownload)
 	h("GET /api/v1/downloads/{jobId}/danmaku", c.downloadDanmaku)
 	mux.HandleFunc("GET /api/v1/downloads/{jobId}/file", c.downloadFile)
+	mux.HandleFunc("GET /api/v1/downloads/{jobId}/export", c.exportDownload)
 	mux.HandleFunc("GET /api/v1/downloads/{jobId}/hls/{path...}", c.downloadHLS)
 	mode("GET /api/v1/hub/bookmarks", c.bookmarks)
 	mode("PUT /api/v1/hub/bookmarks", c.bookmarks)
@@ -120,7 +123,7 @@ func (c *Core) routes() http.Handler {
 	mode("POST /api/v1/tvbox/sources/import", c.tvImportSources)
 	mode("DELETE /api/v1/tvbox/sources/{id}", c.tvRemoveSource)
 	mode("POST /api/v1/tvbox/sources/{id}/activate", c.tvActivate)
-	mode("POST /api/v1/tvbox/skip", c.tvSetSkip)
+	mode("POST /api/v1/tvbox/depots/activate", c.tvActivateDepot)
 	mode("GET /api/v1/tvbox/disk/list", c.tvDiskList)
 	mode("GET /api/v1/tvbox/live/groups", c.tvLiveGroups)
 	mode("GET /api/v1/fanqie/chapter", c.fqChapter)
@@ -150,14 +153,22 @@ func (c *Core) routes() http.Handler {
 	mode("POST /api/v1/modes/{mode}/comic/prompts/{id}", c.comicRespondPrompt)
 	mode("POST /api/v1/fanqie/progress", c.fqProgress)
 	h("POST /api/v1/fanqie/books", c.fqImportBook) // takes the lock itself, once the file is in
+	mode("GET /api/v1/fanqie/sources", c.fqSources)
+	mode("POST /api/v1/fanqie/sources", c.fqImportSources)
+	mode("PUT /api/v1/fanqie/sources/{id}", c.fqUpdateSource)
+	mode("DELETE /api/v1/fanqie/sources/{id}", c.fqDeleteSource)
 	mode("GET /api/v1/fanqie/audio/tones", c.fqAudioTones)
 	mode("GET /api/v1/fanqie/audio/play", c.fqAudioPlay)
 	mode("POST /api/v1/fanqie/audio/stream", c.fqAudioStream)
 	mode("DELETE /api/v1/hongguo/reservations", c.hgDeleteReservation)
+	mode("POST /api/v1/hongguo/reservations", c.hgCreateReservation)
 	mode("POST /api/v1/hongguo/sync", c.hgSync)
 	mode("POST /api/v1/hongguo/check-updates", c.hgCheckUpdates)
 	mode("GET /api/v1/hongguo/backup", c.hgExportBackup)
 	mode("POST /api/v1/hongguo/backup", c.hgImportBackup)
+	mode("POST /api/v1/hongguo/danmaku", c.hgPostDanmaku)
+	mode("POST /api/v1/hongguo/reviews", c.hgPostReview)
+	mode("POST /api/v1/hongguo/reviews/like", c.hgLikeReview)
 	mode("GET /api/v1/douyin/dms", c.dyDMInbox)
 	mode("GET /api/v1/douyin/dms/{id}", c.dyDMThread)
 	mode("POST /api/v1/douyin/dms/{id}", c.dyDMSend)
@@ -165,6 +176,10 @@ func (c *Core) routes() http.Handler {
 	mode("POST /api/v1/douyin/share", c.dyShareToFriend)
 	mux.HandleFunc("GET /api/v1/douyin/dms/video/{id}", c.dyDMVideo)
 	mux.HandleFunc("GET /api/v1/douyin/dms/picture/{id}", c.dyDMPicture)
+	mode("GET /api/v1/modes/{mode}/me", c.getMe)
+	mode("POST /api/v1/modes/{mode}/me", c.editMe)
+	mode("GET /api/v1/modes/{mode}/privacy", c.getPrivacy)
+	mode("POST /api/v1/modes/{mode}/privacy", c.setPrivacy)
 	mode("GET /api/v1/auth/status", c.authStatus)
 	mode("POST /api/v1/auth/{mode}/qr/start", c.qrStart)
 	mode("GET /api/v1/auth/{mode}/qr/poll", c.qrPoll)
@@ -351,7 +366,7 @@ func (c *Core) feed(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	filter, _ := url.ParseQuery(q.Get("filter"))
 	fq := FeedQuery{Channel: q.Get("channel"), Cursor: q.Get("cursor"), Filter: filter}
-	incognito := c.env.hub.Paused()
+	incognito := c.env.hub.Pause().For(hubSource(m))
 	isHistory := historyChannels[string(m)+"/"+fq.Channel] || m == ModeHongguo && fq.Channel == "track" && filter.Get("track") == "recent"
 	if incognito && isHistory {
 		return FeedPage{Items: []MediaCard{}}, nil
@@ -589,14 +604,28 @@ func (c *Core) translateComment(r *http.Request) (any, error) {
 	if err := decodeBody(r, &req); err != nil {
 		return nil, err
 	}
-	text, err := tr.TranslateComment(r.Context(), req.Text)
+	out := CommentTranslation{Texts: make([]string, len(req.Texts))}
+	var at []int
+	var foreign []string
+	for i, text := range req.Texts {
+		if needsTranslation(text) {
+			at, foreign = append(at, i), append(foreign, text)
+		}
+	}
+	if len(foreign) == 0 {
+		return out, nil
+	}
+	translated, err := tr.TranslateTexts(r.Context(), foreign)
 	if err != nil {
 		return nil, err
 	}
-	if text == "" {
+	if strings.Join(translated, "") == "" {
 		return nil, ErrUpstream(errors.New("翻译服务暂不可用"))
 	}
-	return CommentTranslation{Text: text}, nil
+	for i, text := range translated {
+		out.Texts[at[i]] = text
+	}
+	return out, nil
 }
 
 func (c *Core) emotes(r *http.Request) (any, error) {
@@ -617,6 +646,12 @@ func (c *Core) emotes(r *http.Request) (any, error) {
 
 const searchTimeout = 12 * time.Second
 
+// stagedKey marks a search whose client shows the first sections at once and
+// asks for the others by SearchSection.RestCursor.
+type stagedKey struct{}
+
+func stagedSearch(ctx context.Context) bool { return ctx.Value(stagedKey{}) != nil }
+
 func (c *Core) search(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	text := strings.TrimSpace(q.Get("q"))
@@ -624,7 +659,8 @@ func (c *Core) search(r *http.Request) (any, error) {
 		return nil, errBadRequest("缺少搜索词")
 	}
 	mode := q.Get("mode")
-	targets := c.allModes()
+	hidden := c.env.settings.Get().HiddenModes
+	targets := slices.DeleteFunc(c.allModes(), func(m Mode) bool { return slices.Contains(hidden, m) })
 	singleMode := false
 	if mode != "" && mode != "all" {
 		m, ok := c.parseMode(mode)
@@ -641,6 +677,9 @@ func (c *Core) search(r *http.Request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), searchTimeout)
 	defer cancel()
+	if q.Get("staged") == "1" {
+		ctx = context.WithValue(ctx, stagedKey{}, true)
+	}
 	if singleMode {
 		return map[string]any{"sections": c.searchModeMulti(ctx, targets[0], text, cursor, filter)}, nil
 	}
@@ -748,7 +787,8 @@ func (c *Core) searchMode(ctx context.Context, m Mode, q, cursor string, filter 
 	case ans := <-got:
 		if ans.err != nil {
 			sec.Error = ans.err.Error()
-			sec.ErrorCode = asError(ans.err).Code
+			e := asError(ans.err)
+			sec.ErrorCode, sec.Verify = e.Code, e.Verify
 			return sec
 		}
 		sec.Items, sec.NextCursor = ans.s.Items, ans.s.NextCursor
@@ -896,7 +936,7 @@ func (c *Core) progress(r *http.Request) (any, error) {
 	if _, ok := c.parseMode(string(p.Source)); !ok || p.ID == "" {
 		return nil, errBadRequest("缺少 source 或 id")
 	}
-	if c.env.hub.Paused() { // 无痕模式: neither the hub nor the site hears of the play (#1151)
+	if c.env.hub.Pause().For(hubSource(p.Source)) { // 无痕模式: neither the hub nor the site hears of the play (#1151)
 		return map[string]bool{"ok": true}, nil
 	}
 	c.downloads.watched(p)
@@ -1277,6 +1317,9 @@ func (c *Core) itemCard(it hub.Item) MediaCard {
 			} else {
 				card.Aspect = Aspect2x3
 			}
+			if it.ContentKind == "short_drama" { // plays in the vertical player again (#1825)
+				card.Extra["contentKind"] = it.ContentKind
+			}
 			if e, ok := plugin.ParseEpisodeRef(it.EpisodeTitle); ok && e.Season != plugin.NoSeason {
 				card.Subtitle = "看到" + e.String()
 				card.Extra["episodeLabel"] = e.Unnamed()
@@ -1307,6 +1350,8 @@ func (c *Core) deleteHistory(r *http.Request) (any, error) {
 	default:
 		key := hub.Item{Source: hub.Source(src), ID: id}.Key()
 		c.hidden.hide(key)
+		c.env.hub.Forget(hub.Source(src), id)
+		c.comp.historyChanged()
 		if m, ok := c.parseMode(src); ok {
 			var a adapter
 			if l := c.lazyModeOf(m); l != nil {
@@ -1339,6 +1384,8 @@ func (c *Core) authStatus(r *http.Request) (any, error) {
 			defer wg.Done()
 			if a := c.signInMode(m); a != nil {
 				states[i] = a.Auth(ctx)
+			} else {
+				states[i] = c.signedOutState(m)
 			}
 		}(i, m)
 	}
@@ -1354,6 +1401,13 @@ func (c *Core) qrStart(r *http.Request) (any, error) {
 	_, a, err := c.pathMode(r)
 	if err != nil {
 		return nil, err
+	}
+	var body struct {
+		Site string `json:"site"` // one of the mode's QRLogins
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&body)
+	if s, ok := a.(siteQRStarter); ok && body.Site != "" {
+		return s.QRStartSite(r.Context(), body.Site)
 	}
 	return a.QRStart(r.Context())
 }
@@ -1433,6 +1487,45 @@ func (c *Core) verified(r *http.Request) (any, error) {
 	}
 	return map[string]bool{"ok": true}, nil
 }
+
+// SkipRule is POST /api/v1/modes/{mode}/skip: the seconds left out at either end
+// of each episode of the title ID, both 0 for none. The desktop keeps the same.
+type SkipRule struct {
+	ID       string `json:"id"`
+	IntroSec int    `json:"introSec"`
+	OutroSec int    `json:"outroSec"`
+}
+
+// skipSetter is a mode whose titles take a SkipRule (PlaySession.CanSetSkip).
+type skipSetter interface {
+	SetSkip(id string, rule tvbox.SkipRule) error
+}
+
+func (c *Core) setSkip(r *http.Request) (any, error) {
+	m, a, err := c.pathMode(r)
+	if err != nil {
+		return nil, err
+	}
+	var in SkipRule
+	if err := decodeBody(r, &in); err != nil {
+		return nil, err
+	}
+	in.IntroSec, in.OutroSec = max(in.IntroSec, 0), max(in.OutroSec, 0)
+	s, ok := a.(skipSetter)
+	if !ok {
+		return nil, errNoSkip
+	}
+	if err := s.SetSkip(in.ID, tvbox.SkipRule{IntroSec: in.IntroSec, OutroSec: in.OutroSec}); err != nil {
+		return nil, err
+	}
+	c.downloads.update(m, in.ID, func(it *DownloadItem) bool {
+		it.SkipIntroSec, it.SkipOutroSec = in.IntroSec, in.OutroSec
+		return true
+	})
+	return in, nil
+}
+
+var errNoSkip = ErrUnsupported("这个平台不能设置片头片尾")
 
 func (c *Core) emitAuth(ctx context.Context, m Mode, a adapter) {
 	st := a.Auth(ctx)
@@ -1529,7 +1622,7 @@ func (c *Core) applySettings(patch []byte) (Settings, error) {
 	if err != nil {
 		return cur, err
 	}
-	c.env.hub.SetPaused(cur.Incognito)
+	c.env.hub.SetPause(cur.incognitoPause())
 	netproxy.SetReleaseSource(cur.ReleaseSource)
 	if old.ProxyURL != cur.ProxyURL {
 		c.syncWebProxy(cur.ProxyURL, true, true)

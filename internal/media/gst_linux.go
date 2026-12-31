@@ -113,7 +113,16 @@ func probeGstInspect() (hwDecoders, error) {
 		}
 		listed.Write(out)
 	}
-	return hwDecodersFrom(gstInspectHas(listed.String())), nil
+	hw := hwDecodersFrom(gstInspectHas(listed.String()))
+	// Rockchip's mppvideodec handles several codecs. Its name alone
+	// doesn't tell us whether this build accepts HEVC.
+	if !hw.hevc {
+		cmd := exec.CommandContext(ctx, tool, "--no-colors", "mppvideodec")
+		cmd.Env = append(os.Environ(), "LC_ALL=C")
+		out, err := cmd.Output()
+		hw.hevc = err == nil && gstInspectHEVCSink(string(out))
+	}
+	return hw, nil
 }
 
 func probeGstRegistry() (hwDecoders, error) {
@@ -253,7 +262,7 @@ func PreloadStream(ctx context.Context, source string, opts StreamOptions) *Warm
 	}
 	go func() {
 		defer close(w.done)
-		pu, rel, rerr := localProxy.registerOptions(wctx, norm, StreamOptions{Headers: hdrCopy, DecryptKey: keyCopy, Client: opts.Client}, true)
+		pu, rel, rerr := localProxy.registerOptions(wctx, norm, StreamOptions{Headers: hdrCopy, DecryptKey: keyCopy, Client: opts.Client, ResponseTransform: opts.ResponseTransform}, true)
 		w.mu.Lock()
 		if w.closed {
 			w.mu.Unlock()
@@ -614,7 +623,7 @@ func (l *Live) SetVolume(volume float64) {
 	if l.closed || l.vp == nil {
 		return
 	}
-	l.userVol = max(0, min(MaxVolumeGain, volume))
+	l.userVol = max(0, min(MaxVolumeBoost, volume))
 	l.applyVolumeLocked()
 }
 
@@ -698,6 +707,9 @@ func (l *Live) WaitReady() (int, int, error) {
 	w, h := l.vp.Size()
 	return w, h, nil
 }
+
+// StoodStill is for AVPlayer's layer; the engine here tells its own stalls.
+func (l *Live) StoodStill() time.Duration { return 0 }
 
 func (l *Live) UntilEnd() time.Duration {
 	l.mu.Lock()

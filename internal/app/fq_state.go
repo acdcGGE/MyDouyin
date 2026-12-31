@@ -96,6 +96,8 @@ var fqPaperThemes = []fqChoice{
 	{"follow", "跟随"},
 	{"paper", "素纸"},
 	{"sepia", "羊皮"},
+	{"bright", "雪白"},
+	{"news", "新闻纸"},
 	{"green", "护眼"},
 	{"night", "夜间"},
 }
@@ -143,7 +145,7 @@ func clampFQPageWidth(v int) int {
 
 func normalizeFQPaperTheme(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "paper", "sepia", "green", "night", "follow":
+	case "paper", "sepia", "bright", "news", "green", "night", "follow":
 		return strings.ToLower(strings.TrimSpace(s))
 	default:
 		return fqDefaultPaperTheme
@@ -213,8 +215,12 @@ func (a *app) fqLineHeightFloat() float32 {
 }
 func (a *app) fqPageWidthValue() int     { return clampFQPageWidth(a.fqPageWidth) }
 func (a *app) fqPaperThemeValue() string { return normalizeFQPaperTheme(a.fqPaperTheme) }
-func (a *app) fqPageModeValue() string   { return normalizeFQPageMode(a.fqPageMode) }
-func (a *app) fqIsPagedMode() bool       { return isFQPagedMode(a.fqPageModeValue()) }
+
+// fqBookPaperOn tells whether the text lies on 书页质感's paper. The little
+// window of 画中画 has no room for a desk.
+func (a *app) fqBookPaperOn() bool     { return a.fqBookPaper && !a.fqReaderPip() }
+func (a *app) fqPageModeValue() string { return normalizeFQPageMode(a.fqPageMode) }
+func (a *app) fqIsPagedMode() bool     { return isFQPagedMode(a.fqPageModeValue()) }
 
 // fqCommentScales are the 评论字号 steps, in percent of the comment lists'
 // own sizes (#946).
@@ -1607,7 +1613,7 @@ func (a *app) fqLoadMallCategory(reset bool) {
 		if len(fetchedCats) > 0 {
 			activeCats = fetchedCats
 		}
-		if reset && len(activeCats) > 0 && (catID == "" || !fqHasFilterOption(activeCats, catID)) {
+		if reset && len(activeCats) > 0 && catID != fq.AllCategoriesID && !fqHasFilterOption(activeCats, catID) {
 			catID = activeCats[0].Value
 			if len(filters) > 0 {
 				filters = nil
@@ -1618,7 +1624,7 @@ func (a *app) fqLoadMallCategory(reset bool) {
 			pg  *fq.CategoryPage
 			err error
 		)
-		if reset && !haveTabs && tab == "" && len(filters) == 0 {
+		if reset && !haveTabs && tab == "" && len(filters) == 0 && catID != fq.AllCategoriesID {
 			pg, err = svc.Categories(ctx, catID)
 		} else {
 			pg, err = svc.CategoryLanding(ctx, catID, tab, filters, cursor)
@@ -1693,7 +1699,7 @@ func (a *app) fqSelectMallCategoryTab(tab string) {
 	cat.activeTab = tab
 	if cached := cat.catsByTab[fqFirstNonEmpty(tab, "8")]; len(cached) > 0 {
 		cat.categories = cached
-		if !fqHasFilterOption(cached, cat.catID) {
+		if cat.catID != fq.AllCategoriesID && !fqHasFilterOption(cached, cat.catID) {
 			cat.catID = cached[0].Value
 			cat.filters = map[string]string{}
 		}

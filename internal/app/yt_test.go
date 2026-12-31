@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -41,8 +42,6 @@ type stubYTService struct {
 	setLikedFn    func(ctx context.Context, videoID string, like bool) error
 	setSubFn      func(ctx context.Context, channelID string, sub bool) error
 	watchLatFn    func(ctx context.Context, videoID string) error
-	startLoginFn  func(ctx context.Context) (yt.DeviceAuthCode, error)
-	pollLoginFn   func(ctx context.Context, deviceCode string) (yt.DeviceAuthPollResult, error)
 	logoutFn      func() error
 	accountFn     func(ctx context.Context) (yt.Account, error)
 
@@ -234,36 +233,22 @@ func (s *stubYTService) AddToWatchLater(ctx context.Context, videoID string) err
 	return nil
 }
 
-func (s *stubYTService) StartDeviceLogin(ctx context.Context) (yt.DeviceAuthCode, error) {
-	s.mu.Lock()
-	fn := s.startLoginFn
-	s.mu.Unlock()
-	if fn != nil {
-		return fn(ctx)
-	}
-	return yt.DeviceAuthCode{
-		DeviceCode:      "dev-1",
-		UserCode:        "ABC-DEF-GHI",
-		VerificationURL: "https://www.google.com/device",
-		ActivateURL:     "https://www.youtube.com/activate?user_code=ABC-DEF-GHI",
-		ExpiresIn:       1800,
-		Interval:        1,
-	}, nil
+func (s *stubYTService) StartDeviceLogin(context.Context) (yt.DeviceAuthCode, error) {
+	return yt.DeviceAuthCode{}, errors.New("the desktop must not start a device login")
 }
 
-func (s *stubYTService) PollDeviceLogin(ctx context.Context, deviceCode string) (yt.DeviceAuthPollResult, error) {
-	s.mu.Lock()
-	fn := s.pollLoginFn
-	s.mu.Unlock()
-	if fn != nil {
-		return fn(ctx, deviceCode)
+func (s *stubYTService) PollDeviceLogin(context.Context, string) (yt.DeviceAuthPollResult, error) {
+	return yt.DeviceAuthPollResult{}, errors.New("the desktop must not poll a device login")
+}
+
+func (s *stubYTService) SetWebCookie(_ context.Context, raw string) (yt.Account, error) {
+	if !strings.Contains(raw, "SAPISID=") {
+		return yt.Account{}, errors.New("no SAPISID")
 	}
-	acc := yt.Account{Name: "YouTube Tester", Handle: "@yttester"}
 	s.mu.Lock()
-	s.hasSession = true
-	s.account = acc
-	s.mu.Unlock()
-	return yt.DeviceAuthPollResult{Status: yt.DeviceAuthSuccess, Message: "登录成功", Account: acc}, nil
+	defer s.mu.Unlock()
+	s.hasSession, s.account = true, yt.Account{Name: "YouTube Tester", Handle: "@yttester"}
+	return s.account, nil
 }
 
 func (s *stubYTService) Logout() error {
@@ -630,6 +615,12 @@ func TestYTDirectVideoURLOpensSABRPlayerWithSubtitlesAndChapters(t *testing.T) {
 	if !tt.HasText("SABR Pure Go Demo") || !tt.HasText("你好 YouTube") || !tt.HasText("Hello YouTube") {
 		t.Fatalf("expected title and bilingual subtitles rendered, texts=%q", tt.Texts())
 	}
+	a.setClear(true)
+	tt.Frame()
+	if !tt.HasText("你好 YouTube") {
+		t.Fatalf("清屏 took the subtitle off (#1746): %q", tt.Texts())
+	}
+	a.setClear(false)
 
 	// Switch to Chapters and Comments drawer tabs and render cleanly.
 	a.yt.player.drawerTab = ytDrawerTabChapters
@@ -669,7 +660,7 @@ func TestYTDirectVideoURLOpensSABRPlayerWithSubtitlesAndChapters(t *testing.T) {
 	}
 }
 
-func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
+func TestYTProxyPropagationAndWebLogin(t *testing.T) {
 	read, del := overseasCookies, deleteOverseasCookie
 	defer func() { overseasCookies, deleteOverseasCookie = read, del }()
 	overseasCookies = func(_ *mygo.Session, site string) ([]mygo.Cookie, error) {
@@ -683,24 +674,7 @@ func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
 		cleared[m] = ck.Name == "SAPISID"
 		return nil
 	}
-	var pollCount int
-	var openedMu sync.Mutex
-	var openedURL string
-	allowSuccess := make(chan struct{})
 	svc := &stubYTService{
-		pollLoginFn: func(_ context.Context, code string) (yt.DeviceAuthPollResult, error) {
-			pollCount++
-			select {
-			case <-allowSuccess:
-				return yt.DeviceAuthPollResult{
-					Status:  yt.DeviceAuthSuccess,
-					Message: "登录成功",
-					Account: yt.Account{Name: "YouTube Tester", Handle: "@yttester"},
-				}, nil
-			default:
-				return yt.DeviceAuthPollResult{Status: yt.DeviceAuthWaiting, Message: "等待授权"}, nil
-			}
-		},
 		channelFn: func(_ context.Context, cid, _ string) (yt.ChannelInfo, error) {
 			return yt.ChannelInfo{
 				ID:           cid,
@@ -717,12 +691,6 @@ func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
 		pages:        []*page{stub("推荐", 1)},
 		posted:       make(chan func(), 64),
 		newYTService: func(yt.Config) yt.Service { return svc },
-		openExternalURL: func(rawURL string) error {
-			openedMu.Lock()
-			openedURL = rawURL
-			openedMu.Unlock()
-			return nil
-		},
 	})
 	tt := newTester(a)
 	t.Cleanup(func() { a.ytClose() })
@@ -741,21 +709,20 @@ func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
 		t.Fatalf("expected proxy propagated to yt.Service, got %v", gotProxies)
 	}
 
-	// Zero-friction Device OAuth2 login flow: open modal -> click browser button -> auto-poll login.
-	a.yt.authPollInterval = 15 * time.Millisecond
+	// The web page and a pasted Cookie are the only sign-ins offered.
 	a.ytOpenLogin()
-	waitYTPost(t, a, tt, func() bool {
-		return a.yt.loginOpen && a.yt.authUserCode == "ABC-DEF-GHI" && a.yt.authQRBmp != nil
-	})
-	if err := tt.Click("一键前往浏览器登录"); err != nil {
-		t.Fatalf("click 一键前往浏览器登录: %v", err)
+	tt.Frame()
+	if !tt.HasText("Google 网页登录") || tt.HasText("授权码") || tt.HasText("一键前往浏览器登录") {
+		t.Fatalf("sign-in dialog texts=%q", tt.Texts())
 	}
-	waitYTPost(t, a, tt, func() bool {
-		openedMu.Lock()
-		defer openedMu.Unlock()
-		return strings.Contains(openedURL, "user_code=ABC-DEF-GHI") && a.yt.authBrowserOpened
-	})
-	close(allowSuccess)
+	if err := tt.Click("粘贴 Cookie 登录"); err != nil {
+		t.Fatal(err)
+	}
+	a.yt.webPasteDraft = "SAPISID=abc; __Secure-3PSID=def"
+	tt.Frame()
+	if err := tt.Click("验证并登录"); err != nil {
+		t.Fatal(err)
+	}
 	waitYTPost(t, a, tt, func() bool {
 		return a.yt.signedIn && a.yt.account.Name == "YouTube Tester" && !a.yt.loginOpen
 	})
@@ -1732,6 +1699,44 @@ func TestYTDefaultTheaterOpensWithoutSidePanel(t *testing.T) {
 	ytOpenAndWait(t, a, tt, "second")
 	if a.theater {
 		t.Fatal("with the default off a video opens in the regular layout")
+	}
+}
+
+// 剧场模式同时展开评论区 opens a video in 剧场 with its comments beside it, and
+// the back button and the X there each leave the video at once, with 默认剧场模式
+// still on for the next (#1843).
+func TestYTTheaterOpensCommentsAndLeavesAtOnce(t *testing.T) {
+	t.Parallel()
+	a, tt, _ := ytPlayerHarness(t, filepath.Join(t.TempDir(), "settings.json"), nil, nil)
+	a.ytTheater, a.ytTheaterPanel = true, true
+	for _, leave := range []string{"返回", "退出播放"} {
+		yp := ytOpenAndWait(t, a, tt, "first")
+		tt.Move(500, 400)
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		if _, ok := tt.Find("收起侧栏"); !a.theater || !ok || yp.drawerTab != ytDrawerTabComments {
+			t.Fatalf("theater %v, panel open %v, tab %d: want 剧场 with the comments open", a.theater, ok, yp.drawerTab)
+		}
+		shotTo(t, tt, "yt-theater-"+onOff(leave == "返回", "back", "exit"))
+		if err := tt.Click(leave); err != nil {
+			t.Fatalf("%s: %v", leave, err)
+		}
+		tt.Frame()
+		if a.ytPlaying() || a.theater || !a.ytTheater {
+			t.Fatalf("%s: playing %v, theater %v, default %v, want the list with the default kept", leave, a.ytPlaying(), a.theater, a.ytTheater)
+		}
+	}
+
+	a.ytTheater = false
+	ytOpenAndWait(t, a, tt, "regular")
+	shotTo(t, tt, "yt-regular")
+	if err := tt.Click("退出播放"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.ytPlaying() {
+		t.Fatal("the X of the regular layout should leave the video")
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/bili"
+	"douyin/internal/hub"
 )
 
 const (
@@ -16,6 +17,7 @@ const (
 	biliMineTabFavorites
 	biliMineTabCollections
 	biliMineTabWatchLater
+	biliMineTabFollowings
 
 	biliSearchTabVideo = 0
 	biliSearchTabPGC   = 1
@@ -150,6 +152,7 @@ type biliMineState struct {
 	favBatch       biliFavBatchState
 
 	collections biliCollections
+	followings  *biliUserList
 
 	watchLater        []bili.Video
 	watchLaterLoaded  bool
@@ -163,6 +166,8 @@ func newBiliMineState() *biliMineState {
 	return &biliMineState{
 		history:  &biliHistoryState{seen: map[string]bool{}, hasMore: true},
 		favLists: map[int64]*biliVideoList{},
+
+		followings: newBiliUserList(),
 	}
 }
 
@@ -186,6 +191,7 @@ func (m *biliMineState) resetAll() {
 	m.favLists = map[int64]*biliVideoList{}
 	m.resetFavBatch()
 	m.collections = biliCollections{gen: m.collections.gen + 1}
+	m.followings.reset()
 	m.watchLater = nil
 	m.watchLaterLoaded = false
 	m.watchLaterLoading = false
@@ -431,6 +437,20 @@ func (a *app) biliDynamicUps(c *ui.Context, b *biliApp, d *biliDynamicState, ins
 				ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.faint).Padding(8, 10)
 			}
 		})
+		// The panel has only the UPs who posted lately; the rest are in 我的.
+		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+		all := ui.ButtonBase(c.Key("bdyn-followings")).Row().FillWidth().Height(36).PaddingX(16).Gap(6).
+			AlignItems(ui.Center).FocusRing(false).Label(tl("我关注的 UP"))
+		if all.Hovered() {
+			all.Background(pal.hover)
+		}
+		all.Children(func() {
+			ui.Text(c, tl("我关注的 UP")).FontSize(12.5).FontWeight(500).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			ui.Icon(c, iconNext).Size(12, 12).TextColor(pal.faint)
+		})
+		if all.Clicked() {
+			a.biliOpenMineTab(biliMineTabFollowings)
+		}
 	})
 }
 
@@ -467,7 +487,19 @@ func (a *app) biliEnsureMineLoaded() {
 		if !m.watchLaterLoaded && !m.watchLaterLoading && m.watchLaterErr == "" {
 			a.biliLoadWatchLater()
 		}
+	case biliMineTabFollowings:
+		if !m.followings.loaded && m.followings.err == "" {
+			a.biliLoadFollowings(false)
+		}
 	}
+}
+
+// biliLoadFollowings adds the next page of the UPs the account follows (#1655).
+func (a *app) biliLoadFollowings(reset bool) {
+	svc, mid := a.bili.svc, a.bili.account.MID
+	a.biliLoadUsers(a.bili.mine.followings, reset, func(ctx context.Context, page int) ([]bili.SearchUser, bool, error) {
+		return svc.Followings(ctx, mid, page)
+	})
 }
 
 func (a *app) biliLoadHistory(reset bool) {
@@ -760,7 +792,7 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 	winW, _ := a.roomSize(c)
 	inset := biliFeedMargin(winW - a.pageLeft())
 	ui.Column(c.Key("bili-mine-header")).Padding(8, inset+barGutter, 0, inset).Children(func() {
-		ui.Row(c.Key("bili-mine-bar")).Height(42).Gap(onOff(uiEnglish.Load(), float32(12), 24)).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key("bili-mine-bar")).Height(42).Gap(onOff(uiEnglish.Load(), float32(4), 24)).AlignItems(ui.Center).Children(func() {
 			tab := func(key, label string, target int) {
 				if a.biliUnderlineTab(c, key, label, m.tab == target) && m.tab != target {
 					m.resetFavBatch()
@@ -772,6 +804,7 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 			tab("bmine-fav", "收藏夹", biliMineTabFavorites)
 			tab("bmine-collections", "合集与订阅", biliMineTabCollections)
 			tab("bmine-wl", "稍后再看", biliMineTabWatchLater)
+			tab("bmine-followings", "我关注的 UP", biliMineTabFollowings)
 			if a.biliUnderlineTab(c, "bmine-pgc", "我的追番", false) { // lives on 番剧, which it opens (#301)
 				a.biliOpenPGCFollows()
 			}
@@ -800,6 +833,8 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 						a.biliLoadMineCollections()
 					case biliMineTabWatchLater:
 						a.biliLoadWatchLater()
+					case biliMineTabFollowings:
+						a.biliLoadFollowings(true)
 					}
 				}
 			})
@@ -814,6 +849,8 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 		a.biliCollectionsBody(c, b, &m.collections, "暂无收藏的合集与订阅", a.biliLoadMineCollections)
 	case biliMineTabWatchLater:
 		a.biliMineWatchLaterBody(c, b, m)
+	case biliMineTabFollowings:
+		a.biliUserRows(c, b, "bili-followings", m.followings, biliUserWords{"载入关注的 UP 主中…", "还没有关注 UP 主", "没有更多 UP 主了"}, a.biliLoadFollowings, nil)
 	default:
 		a.biliMineHistoryBody(c, b, m.history)
 	}
@@ -867,30 +904,18 @@ func (a *app) biliMineHistoryBody(c *ui.Context, b *biliApp, h *biliHistoryState
 // its cover's foot and in words under the title, with when.
 func (a *app) biliHistoryCard(c *ui.Context, b *biliApp, i int, it bili.HistoryItem, spec biliGridSpec) {
 	v := it.Video
-	progText := "尚未播放"
+	progText, watched := "尚未播放", float32(0)
 	switch {
 	case it.Progress < 0:
-		progText = "已看完"
+		progText, watched = "已看完", 1
 	case it.Progress > 0:
-		progText = "看到 " + biliClock(it.Progress)
+		progText, watched = "看到 "+biliClock(it.Progress), watchedFrac(hub.Item{Progress: it.Progress, Duration: v.Duration}, 0)
 	}
 	if when := ago(it.ViewAt, time.Now()); when != "" {
 		progText += " · " + when
 	}
 	if a.biliWideCardView(c, b, biliWideCard{
-		key: fmt.Sprintf("bhist:%d:%s", i, v.BVID), video: v, spec: spec,
-		mark: func() {
-			if v.Duration <= 0 || it.Progress == 0 {
-				return
-			}
-			frac := float32(1)
-			if it.Progress > 0 {
-				frac = min(1, float32(it.Progress)/float32(v.Duration))
-			}
-			ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(4).Background(ui.RGBA(255, 255, 255, 0.25)).Children(func() {
-				ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(248 * frac).Background(pal.accent)
-			})
-		},
+		key: fmt.Sprintf("bhist:%d:%s", i, v.BVID), video: v, spec: spec, watched: watched,
 		foot: func() {
 			if it.Business == "pgc" {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -1242,6 +1267,9 @@ func (a *app) biliToggleSpaceFollow(sp *biliSpaceState) {
 				return
 			}
 			sp.profile.IsFollowing = target
+			if b.mine != nil {
+				b.mine.followings.reset()
+			}
 			if target {
 				sp.profile.Fans++
 				a.toast = "已关注 " + sp.profile.Name

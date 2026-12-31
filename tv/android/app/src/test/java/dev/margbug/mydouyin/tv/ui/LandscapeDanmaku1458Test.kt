@@ -4,11 +4,20 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.DpRect
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.media3.common.VideoSize
@@ -39,7 +48,7 @@ import org.robolectric.shadows.ShadowLooper
 
 /**
  * #1458: on a phone in landscape a 9:16 video's danmaku fly across the whole screen from its top, and 显示区域
- * reaches down to the controls; upright they are where they were.
+ * reaches down to the controls. Upright 推荐's fly under the header (#1700), or from the top too as 弹幕位置 has it (#1639).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "sw390dp-w844dp-h390dp-land-xhdpi")
@@ -153,15 +162,41 @@ class LandscapeDanmaku1458Test {
 
     @Test
     @Config(qualifiers = "sw390dp-w390dp-h844dp-port-xhdpi")
-    fun uprightRecommendStaysUnderTheHeader() {
-        open(area = 0.35f)
+    fun uprightRecommendFliesUnderTheHeaderOrFromTheTop() {
+        val vm = open(area = 0.35f)
         assertLayer(top = 60f, height = (844f - 60f) * 0.35f)
+        val tabs = compose.onNodeWithText("推荐").getUnclippedBoundsInRoot()
+        assertTrue("clear of the tabs (#1700)", tabs.bottom < layer().top)
+        // 弹幕位置 is in the player's own sheet, not in 设置 alone (#1744).
+        compose.onNodeWithContentDescription("分享和更多").performClick()
+        settle()
+        // performScrollTo waits for good on a clock driven by hand.
+        compose.onNode(hasScrollAction() and hasAnyDescendant(hasText("顶部"))).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1_000f) }
+        repeat(4) { settle() } // a tap while it still moves only stops it
+        compose.onNodeWithText("顶部").performClick()
+        settle()
+        assertTrue(vm.settings.danmakuBehindHeader)
+        assertLayer(top = 0f, height = 844f * 0.35f)
+    }
+
+    /** A tablet's sidebar layout has the tabs above the feed, so there is nothing to keep clear of. */
+    @Test
+    @Config(qualifiers = "sw800dp-w1280dp-h800dp-land-xhdpi")
+    fun aTabletsFeedStartsUnderItsTabsAlready() {
+        open(area = 0.35f)
+        val tabs = compose.onNodeWithText("推荐").getUnclippedBoundsInRoot()
+        assertTrue("$tabs ${layer()}", layer().top - tabs.bottom in 0.dp..30.dp)
     }
 
     @Test
     @Config(qualifiers = "sw390dp-w390dp-h844dp-port-xhdpi")
-    fun uprightFullScreenIsAsItWas() {
-        open(area = 1f, fullScreen = true)
+    fun uprightFullScreenFliesUnderItsHeaderUnlessSetToTheTop() {
+        val vm = open(area = 1f, fullScreen = true)
+        assertLayer(top = 52f, height = 844f - 52f)
+        val back = compose.onNodeWithText("‹ 返回").getUnclippedBoundsInRoot()
+        assertTrue("clear of 返回 (#1864)", back.bottom <= layer().top)
+        compose.runMain { vm.updateSettings { it.copy(danmakuBehindHeader = true) } }
+        settle()
         assertLayer(top = 0f, height = 844f)
     }
 }

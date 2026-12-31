@@ -1145,12 +1145,13 @@ func (a *app) hgTrackGroupListCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 			ui.Row(c).FillWidth().Padding(12, 14).Gap(14).AlignItems(ui.Center).Children(func() {
 				openBtn := ui.ButtonBase(c.Key("track-grp-open:" + g.Key)).Row().Grow(1).Shrink(1).MinWidth(0).Gap(14).
 					AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(g.BaseTitle))
-				a.coverMenu(openBtn, h.img, ps.CoverURL, platformHongguo, ps.Title, ps.ID)
+				a.hgCardContextMenu(openBtn, nil, func() hgCardMenu { return a.hgTrackCardMenu(tab, g) })
 				openBtn.Children(func() {
 					ui.Box(c).Size(56, 76).Radius(8).Clip().Background(pal.well).Children(func() {
 						if bmp := h.img.getSized(ps.CoverURL, thumbEdge); bmp != nil {
 							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 						}
+						a.watchBar(c, hgWatchedFrac(primary.WatchEntry, 0), pal.accent)
 					})
 					ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -1160,6 +1161,7 @@ func (a *app) hgTrackGroupListCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 							ui.Row(c).Gap(8).Shrink(0).AlignItems(ui.Center).Children(func() {
 								hgReleaseTag(c, h.groupRelease(g))
 								hgUpdateBadge(c, primary)
+								h.producerLabel(c, ps.ID, 12)
 							})
 						})
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -1180,6 +1182,7 @@ func (a *app) hgTrackGroupListCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 							if onlyHere {
 								hgTag(c, "仅本机", pal.muted)
 							}
+							a.hgOnlineLabel(c, h, ps.ID, 12)
 						})
 						if when := ago(primary.UpdatedAt, time.Now()); when != "" {
 							ui.Text(c, tl(when)).FontSize(11.5).TextColor(pal.faint).SingleLine()
@@ -1187,7 +1190,7 @@ func (a *app) hgTrackGroupListCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 					})
 				})
 				if openBtn.Clicked() {
-					a.hgOpenTrackCard(tab, primary)
+					a.hgOpenDetail(ps)
 				}
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					if st := hgTrackGroupStatus(g); ui.Button(c.Key("track-grp-watch:"+ps.ID), tl(st.label())).Clicked() {
@@ -1224,7 +1227,7 @@ func (a *app) hgTrackSeasonSubRow(c *ui.Context, h *hgApp, tab int, m hgSeasonMe
 		AlignItems(ui.Center).Background(rowBg).Border(1, onOff(m.IsPrimary, pal.accent.Alpha(0.25), pal.hairline)).Children(func() {
 		openBtn := ui.ButtonBase(c.Key("track-sub-open:" + s.ID)).Row().Grow(1).Shrink(1).MinWidth(0).Gap(10).
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(hgFirstNonEmpty(s.Title, seasonBadge)))
-		a.coverMenu(openBtn, h.img, s.CoverURL, platformHongguo, s.Title, s.ID)
+		a.hgCardContextMenu(openBtn, nil, func() hgCardMenu { return a.hgTrackCardMenu(tab, hgSingleGroup(m)) })
 		openBtn.Children(func() {
 			ui.Box(c).Size(30, 40).Radius(5).Clip().Background(pal.bg).Children(func() {
 				if bmp := h.img.getSized(s.CoverURL, thumbEdge); bmp != nil {
@@ -1233,8 +1236,11 @@ func (a *app) hgTrackSeasonSubRow(c *ui.Context, h *hgApp, tab int, m hgSeasonMe
 			})
 			hgTag(c, seasonBadge, onOff(m.IsPrimary, pal.accent, pal.muted))
 			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Text(c, tl(hgFirstNonEmpty(s.Title, seasonBadge))).FontSize(13).FontWeight(boldWeight(600)).
-					TextColor(onOff(openBtn.Hovered(), pal.strong, pal.text)).SingleLine()
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, tl(hgFirstNonEmpty(s.Title, seasonBadge))).FontSize(13).FontWeight(boldWeight(600)).
+						TextColor(onOff(openBtn.Hovered(), pal.strong, pal.text)).SingleLine().Shrink(1).MinWidth(0)
+					h.producerLabel(c, e.SeriesID, 11.5)
+				})
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					if tab == 0 {
 						if badge, tone := hgFavSourceBadge(e, showSource); badge != "" {
@@ -1250,6 +1256,7 @@ func (a *app) hgTrackSeasonSubRow(c *ui.Context, h *hgApp, tab int, m hgSeasonMe
 					if onlyHere {
 						hgTag(c, "仅本机", pal.muted)
 					}
+					a.hgOnlineLabel(c, h, e.SeriesID, 11.5)
 				})
 			})
 		})
@@ -1303,7 +1310,7 @@ func (a *app) hgResGroupListCard(c *ui.Context, h *hgApp, g hgSeasonGroup[hgRese
 			ui.Row(c).FillWidth().Padding(12, 14).Gap(14).AlignItems(ui.Center).Children(func() {
 				openBtn := ui.ButtonBase(c.Key("res-grp-open:" + g.Key)).Row().Grow(1).Shrink(1).MinWidth(0).Gap(14).
 					AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(g.BaseTitle)).Disabled(!primary.Playable)
-				a.coverMenu(openBtn, h.img, ps.CoverURL, platformHongguo, ps.Title, ps.ID)
+				a.hgCardContextMenu(openBtn, nil, func() hgCardMenu { return a.hgResCardMenu(h, g) })
 				openBtn.Children(func() {
 					ui.Box(c).Size(56, 76).Radius(8).Clip().Background(pal.well).Children(func() {
 						if bmp := h.img.getSized(ps.CoverURL, thumbEdge); bmp != nil {
@@ -1377,7 +1384,7 @@ func (a *app) hgResSeasonSubRow(c *ui.Context, h *hgApp, m hgSeasonMember[hgRese
 		AlignItems(ui.Center).Background(rowBg).Border(1, onOff(m.IsPrimary, pal.accent.Alpha(0.25), pal.hairline)).Children(func() {
 		openBtn := ui.ButtonBase(c.Key("res-sub-open:" + s.ID)).Row().Grow(1).Shrink(1).MinWidth(0).Gap(10).
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(hgFirstNonEmpty(s.Title, seasonBadge))).Disabled(!it.Playable)
-		a.coverMenu(openBtn, h.img, s.CoverURL, platformHongguo, s.Title, s.ID)
+		a.hgCardContextMenu(openBtn, nil, func() hgCardMenu { return a.hgResCardMenu(h, hgSingleGroup(m)) })
 		openBtn.Children(func() {
 			ui.Box(c).Size(30, 40).Radius(5).Clip().Background(pal.bg).Children(func() {
 				if bmp := h.img.getSized(s.CoverURL, thumbEdge); bmp != nil {
@@ -1497,7 +1504,7 @@ func (a *app) hgTrackWaterfallCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 	card.Children(func() {
 		toggledSeason := false
 		coverBtn := ui.ButtonBase(c.Key("wf-open:" + g.Key)).Column().FillWidth().FocusRing(false).Label(tl(title))
-		a.coverMenu(coverBtn, h.img, ps.CoverURL, platformHongguo, title, ps.ID)
+		a.hgCardContextMenu(coverBtn, nil, func() hgCardMenu { return a.hgTrackCardMenu(tab, g) })
 		coverBtn.Children(func() {
 			ui.Box(c).FillWidth().AspectRatio(3.0 / 4.0).Clip().Background(pal.well).Children(func() {
 				if bmp := h.img.getSized(ps.CoverURL, coverEdge); bmp != nil {
@@ -1538,16 +1545,17 @@ func (a *app) hgTrackWaterfallCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.78), 180).Children(func() {
 					ui.Text(c, tl(pill)).FontSize(onOff(dense, float32(10), 11)).FontWeight(boldWeight(600)).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				})
+				a.watchBar(c, hgWatchedFrac(primary.WatchEntry, 0), pal.accent)
 			})
 		})
 		if coverBtn.Clicked() && !toggledSeason {
-			a.hgOpenTrackCard(tab, primary)
+			a.hgOpenDetail(ps)
 		}
 
 		pad := onOff(dense, float32(8), 10)
 		ui.Column(c).FillWidth().Padding(pad).Gap(onOff(dense, float32(5), 7)).Children(func() {
 			if hgWaterfallTitle(c, "wf-title:"+g.Key, title, dense, true) {
-				a.hgOpenTrackCard(tab, primary)
+				a.hgOpenDetail(ps)
 			}
 
 			when := ago(primary.UpdatedAt, now)
@@ -1565,6 +1573,9 @@ func (a *app) hgTrackWaterfallCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 					ui.Text(c, tl(when)).FontSize(10.5).TextColor(pal.faint).SingleLine()
 				}
 			})
+
+			h.producerLabel(c, ps.ID, 11)
+			a.hgOnlineLabel(c, h, ps.ID, 10.5)
 
 			ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 				watchKey := "wf-watch:" + ps.ID
@@ -1632,6 +1643,7 @@ func (a *app) hgTrackWaterfallSeasonItem(c *ui.Context, h *hgApp, tab int, m hgS
 		Border(1, onOff(m.IsPrimary, pal.accent.Alpha(0.28), pal.hairline)).Children(func() {
 		head := ui.ButtonBase(c.Key("wf-sub-open:" + s.ID)).Row().FillWidth().Gap(6).
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(hgFirstNonEmpty(s.Title, seasonBadge)))
+		a.hgCardContextMenu(head, nil, func() hgCardMenu { return a.hgTrackCardMenu(tab, hgSingleGroup(m)) })
 		head.Children(func() {
 			hgTag(c, seasonBadge, onOff(m.IsPrimary, pal.accent, pal.muted))
 			ui.Text(c, tl(hgFirstNonEmpty(s.Title, seasonBadge))).FontSize(11.5).FontWeight(boldWeight(600)).
@@ -1657,6 +1669,8 @@ func (a *app) hgTrackWaterfallSeasonItem(c *ui.Context, h *hgApp, tab int, m hgS
 			if onlyHere {
 				ui.Text(c, tl("仅本机")).FontSize(10.5).TextColor(pal.faint).SingleLine()
 			}
+			h.producerLabel(c, e.SeriesID, 10.5)
+			a.hgOnlineLabel(c, h, e.SeriesID, 10.5)
 		})
 		ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 			if st := hgSeasonStatus(e); hgCompactActionBtnLabeled(c, "track-watch:"+s.ID, st.label(), seasonBadge, true) {
@@ -1718,7 +1732,7 @@ func (a *app) hgResWaterfallCard(c *ui.Context, h *hgApp, g hgSeasonGroup[hgRese
 	card.Children(func() {
 		toggledSeason := false
 		coverBtn := ui.ButtonBase(c.Key("wf-res-open:" + g.Key)).Column().FillWidth().FocusRing(false).Label(tl(title)).Disabled(!primary.Playable)
-		a.coverMenu(coverBtn, h.img, ps.CoverURL, platformHongguo, title, ps.ID)
+		a.hgCardContextMenu(coverBtn, nil, func() hgCardMenu { return a.hgResCardMenu(h, g) })
 		coverBtn.Children(func() {
 			ui.Box(c).FillWidth().AspectRatio(3.0 / 4.0).Clip().Background(pal.well).Children(func() {
 				if bmp := h.img.getSized(ps.CoverURL, coverEdge); bmp != nil {
@@ -1831,6 +1845,7 @@ func (a *app) hgResWaterfallSeasonItem(c *ui.Context, h *hgApp, m hgSeasonMember
 		Border(1, onOff(m.IsPrimary, pal.accent.Alpha(0.28), pal.hairline)).Children(func() {
 		head := ui.ButtonBase(c.Key("wf-res-sub-open:" + s.ID)).Row().FillWidth().Gap(6).
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(hgFirstNonEmpty(s.Title, seasonBadge))).Disabled(!it.Playable)
+		a.hgCardContextMenu(head, nil, func() hgCardMenu { return a.hgResCardMenu(h, hgSingleGroup(m)) })
 		head.Children(func() {
 			hgTag(c, seasonBadge, onOff(it.Online, pal.accent, ui.Hex("#e08b36")))
 			ui.Text(c, tl(hgFirstNonEmpty(s.Title, seasonBadge))).FontSize(11.5).FontWeight(boldWeight(600)).

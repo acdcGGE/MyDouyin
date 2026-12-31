@@ -16,6 +16,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"douyin/internal/securestore"
 )
 
 // Some endpoints, as comment replies, answer only a request that carries the
@@ -58,7 +60,7 @@ func (c *Client) guardHeaders(path string, now time.Time) (http.Header, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(file)
+	raw, err := securestore.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errNoGuard
 	}
@@ -96,10 +98,12 @@ func (c *Client) pageGuard(path string) map[string]string {
 }
 
 // pageGuardJS sets guardHeaders to those of pageGuard, or to none in a page
-// that signs with keys of its own.
+// that signs with keys of its own, and signed to whether either signs.
 func pageGuardJS(h map[string]string) string {
 	b, _ := json.Marshal(h)
-	return "const guardHeaders = (() => { try { if (JSON.parse(JSON.parse(localStorage.getItem(\"security-sdk/s_sdk_sign_data_key/web_protect\")).data).ticket) return {}; } catch (e) {} return " + string(b) + " || {}; })();\n"
+	return "const pageKeys = (() => { try { return !!JSON.parse(JSON.parse(localStorage.getItem(\"security-sdk/s_sdk_sign_data_key/web_protect\")).data).ticket; } catch (e) { return false; } })();\n" +
+		"const guardHeaders = pageKeys ? {} : " + string(b) + " || {};\n" +
+		"const signed = pageKeys || Object.keys(guardHeaders).length > 0;\n"
 }
 
 func (g guard) sign(path string, now time.Time) (http.Header, error) {

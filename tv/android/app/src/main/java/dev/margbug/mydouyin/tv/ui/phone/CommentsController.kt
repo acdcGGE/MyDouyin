@@ -1,5 +1,6 @@
 package dev.margbug.mydouyin.tv.ui.phone
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -24,15 +25,13 @@ internal enum class CommentScope { SERIES, EPISODE }
 
 /**
  * What a comments surface talks about: [itemId] is the item's comment id, and for a Hongguo drama
- * [episodeId] (with its 1-based [episodeNumber]) opens the episode tab. [searchWord] fills the
- * optional 「大家都在搜」 bar.
+ * [episodeId] (with its 1-based [episodeNumber]) opens the episode tab.
  */
 internal data class CommentTarget(
     val mode: Mode,
     val itemId: String,
     val episodeId: String = "",
     val episodeNumber: Int = 0,
-    val searchWord: String = "",
     val seedCount: Long = 0,
 ) {
     val hasEpisodeTab: Boolean get() = mode == Mode.HONGGUO && episodeId.isNotBlank()
@@ -42,7 +41,7 @@ internal data class CommentTarget(
 }
 
 /** The comment target of the playing session; Hongguo opens on the episode, like the 红果 app. */
-internal fun commentTargetFor(session: PlaySession, searchWord: String = ""): CommentTarget {
+internal fun commentTargetFor(session: PlaySession): CommentTarget {
     if (session.source == Mode.HONGGUO) {
         val ep = session.episodes.firstOrNull { it.index == session.currentEpisodeIndex }
         return CommentTarget(
@@ -50,11 +49,10 @@ internal fun commentTargetFor(session: PlaySession, searchWord: String = ""): Co
             itemId = session.id,
             episodeId = ep?.id?.trim().orEmpty(),
             episodeNumber = session.currentEpisodeIndex + 1,
-            searchWord = searchWord,
             seedCount = session.actions.commentCount,
         )
     }
-    return CommentTarget(session.source, commentTargetId(session), searchWord = searchWord, seedCount = session.actions.commentCount)
+    return CommentTarget(session.source, commentTargetId(session), seedCount = session.actions.commentCount)
 }
 
 /** One tab's loaded thread: root comments plus the per-parent reply paging and collapse state. */
@@ -91,7 +89,7 @@ internal sealed interface CommentRow {
         override val key get() = "c:${comment.id}"
     }
 
-    data class Reply(val parentId: String, val reply: CommentReply, val index: Int) : CommentRow {
+    data class Reply(val parentId: String, val reply: CommentReply, val index: Int, val depth: Int = 0) : CommentRow {
         override val key get() = "r:$parentId:${reply.id.ifEmpty { index.toString() }}"
     }
 
@@ -105,13 +103,46 @@ internal sealed interface CommentRow {
     }
 }
 
+/** A reply and its nesting depth under a root comment's replies. */
+internal data class OrderedReply(val reply: CommentReply, val depth: Int)
+
+/**
+ * Douyin's reply endpoint returns a root's replies as one flat list, but each
+ * reply names the reply it answered in [CommentReply.replyToReplyId]. Arrange
+ * children after their parent so the chain reads in order; replies whose parent
+ * is not in the loaded pages, or on a malformed cycle, stay at the top level.
+ */
+internal fun orderReplyRows(replies: List<CommentReply>): List<OrderedReply> {
+    if (replies.isEmpty()) return emptyList()
+    val index = HashMap<String, Int>(replies.size)
+    for ((i, r) in replies.withIndex()) {
+        if (r.id.isNotEmpty() && r.id !in index) index[r.id] = i
+    }
+    val children = Array(replies.size) { mutableListOf<Int>() }
+    val roots = mutableListOf<Int>()
+    for ((i, r) in replies.withIndex()) {
+        val p = if (r.replyToReplyId.isNotEmpty() && r.replyToReplyId != r.id) index[r.replyToReplyId] else null
+        if (p == null) roots += i else children[p] += i
+    }
+    val out = ArrayList<OrderedReply>(replies.size)
+    val visited = BooleanArray(replies.size)
+    fun walk(i: Int, depth: Int) {
+        visited[i] = true
+        out += OrderedReply(replies[i], depth)
+        for (c in children[i]) if (!visited[c]) walk(c, depth + 1)
+    }
+    for (r in roots) if (!visited[r]) walk(r, 0)
+    for (i in replies.indices) if (!visited[i]) walk(i, 0)
+    return out
+}
+
 /** Flattens [comments] into list rows, replies indented under their root and hidden when collapsed. */
 internal fun commentRows(comments: List<Comment>, thread: CommentThread): List<CommentRow> = buildList {
     for (c in comments) {
         add(CommentRow.Root(c))
         val collapsed = c.id in thread.collapsed
-        val visible = if (collapsed) emptyList() else c.replies
-        visible.forEachIndexed { i, r -> add(CommentRow.Reply(c.id, r, i)) }
+        val visible = if (collapsed) emptyList() else orderReplyRows(c.replies)
+        visible.forEachIndexed { i, r -> add(CommentRow.Reply(c.id, r.reply, i, r.depth)) }
         val loading = c.id in thread.loadingReplies
         val total = maxOf(c.replyCount, c.replies.size.toLong())
         val serverMore = thread.replyHasMore[c.id] ?: (c.replyCount > c.replies.size)
@@ -177,6 +208,9 @@ internal fun deleteEmoteBackward(value: TextFieldValue): TextFieldValue {
     return TextFieldValue(value.text.removeRange(start, caret), TextRange(start))
 }
 
+/** Texts asked for in one request; the core's providers take about as many at once. */
+private const val TRANSLATE_BATCH = 24
+
 /** Sites the core can post comments to; the compose bar shows for them before the first page says. */
 internal val PostableCommentModes = setOf(Mode.DOUYIN, Mode.BILI, Mode.TIKTOK)
 
@@ -210,6 +244,8 @@ internal class CommentsController(
     private val scope: CoroutineScope,
     val target: CommentTarget,
     initialScope: CommentScope = if (target.hasEpisodeTab) CommentScope.EPISODE else CommentScope.SERIES,
+    /** 自动翻译, for the sites it covers. */
+    val autoTranslate: AutoTranslateSwitch? = null,
     private val onMessage: (String) -> Unit = {},
 ) {
     var activeScope by mutableStateOf(if (target.hasEpisodeTab) initialScope else CommentScope.SERIES)
@@ -220,6 +256,9 @@ internal class CommentsController(
         private set
     /** The first page's `canPost`; null until it arrives. */
     var serverCanPost by mutableStateOf<Boolean?>(null)
+        private set
+    /** What the site suggests searching beside these comments, 「大家都在搜」; it comes with the first page. */
+    var searchWord by mutableStateOf("")
         private set
     var replyTarget by mutableStateOf<ReplyTarget?>(null)
         private set
@@ -232,6 +271,9 @@ internal class CommentsController(
     /** By [CommentRow.key]. */
     var translations by mutableStateOf<Map<String, CommentTranslation>>(emptyMap())
         private set
+
+    /** Where the list is scrolled to: a sheet opened again on this controller resumes there (#1684). */
+    val listState = LazyListState()
 
     private val jobs = mutableMapOf<CommentScope, Job>()
 
@@ -302,7 +344,10 @@ internal class CommentsController(
                         collapsed = if (reset) defaultCollapsed.toSet() else t.collapsed + defaultCollapsed,
                     )
                 }
-                if (reset) serverCanPost = page.canPost
+                if (reset) {
+                    serverCanPost = page.canPost
+                    searchWord = page.searchWord
+                }
             }.onFailure { e ->
                 val message = e.message?.takeIf { it.isNotBlank() } ?: "评论加载失败"
                 update(scope) { it.copy(loading = false, loadedOnce = it.loadedOnce, error = message, verify = (e as? CoreException)?.detail?.verify) }
@@ -388,16 +433,41 @@ internal class CommentsController(
             translations += key to now.copy(shown = !now.shown)
             return
         }
-        translations += key to CommentTranslation.Loading
+        translate(mapOf(key to text))
+    }
+
+    /** Translates every foreign comment and reply on screen that has not been asked for yet. */
+    fun translateShown() {
+        val wanted = rows.mapNotNull { row ->
+            when (row) {
+                is CommentRow.Root -> if (row.comment.translatable) row.key to row.comment.text else null
+                is CommentRow.Reply -> if (row.reply.translatable) row.key to row.reply.text else null
+                is CommentRow.Controls -> null
+            }
+        }.filter { it.first !in translations }
+        wanted.chunked(TRANSLATE_BATCH).forEach { translate(it.toMap()) }
+    }
+
+    /** Shows or hides at once what [translateShown] brought, as 自动翻译 is turned on or off. */
+    fun toggleAutoTranslate() {
+        val auto = autoTranslate ?: return
+        auto.on = !auto.on
+        translations = translations.mapValues { (_, t) -> if (t is CommentTranslation.Ready) t.copy(shown = auto.on) else t }
+    }
+
+    private fun translate(texts: Map<String, String>) {
+        translations += texts.mapValues { CommentTranslation.Loading }
         scope.launch {
-            val done = try {
-                CommentTranslation.Ready(core.translateComment(target.mode, text), shown = true)
+            val chinese = try {
+                core.translateTexts(target.mode, texts.values.toList())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                CommentTranslation.Failed
+                emptyList()
             }
-            translations += key to done
+            translations += texts.keys.withIndex().associate { (i, key) ->
+                key to (chinese.getOrNull(i)?.ifEmpty { null }?.let { CommentTranslation.Ready(it, shown = true) } ?: CommentTranslation.Failed)
+            }
         }
     }
 
@@ -514,6 +584,7 @@ internal fun Comment.asReply() = CommentReply(
     id = id,
     avatar = avatar,
     replyTo = replyTo,
+    replyToReplyId = replyToReplyId,
     timeText = timeText,
     location = location,
     likeCount = likeCount,

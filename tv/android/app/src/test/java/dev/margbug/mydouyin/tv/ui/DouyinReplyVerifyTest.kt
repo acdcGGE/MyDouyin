@@ -77,6 +77,7 @@ class DouyinReplyVerifyTest {
     private val verifiedPosts = CopyOnWriteArrayList<String>()
     private val imports = CopyOnWriteArrayList<String>()
     private val passed = AtomicBoolean(false)
+    private var unsigned = false
 
     @Before
     fun setUp() {
@@ -90,6 +91,16 @@ class DouyinReplyVerifyTest {
                         passed.set(true)
                         MockResponse().addHeader("Connection", "close").setBody("""{"ok":true}""")
                     }
+                    url.encodedPath == "/api/v1/auth/tiktok/verified" -> {
+                        passed.set(true)
+                        MockResponse().addHeader("Connection", "close").setBody("""{"ok":true}""")
+                    }
+                    url.encodedPath == "/api/v1/modes/tiktok/feed" -> MockResponse().addHeader("Connection", "close").setBody(
+                        """{"hero":{"source":"tiktok","id":"user:MS4w_bob","title":"Bob"},""" +
+                            if (passed.get()) """"items":[{"source":"tiktok","id":"7","title":"clip"}]}"""
+                            else """"items":[],"itemsError":{"code":"need_verify","message":"TikTok 要求先完成验证","action":"retry",""" +
+                                """"verify":{"pageUrl":"https://www.tiktok.com/explore","probeUrl":"https://www.tiktok.com/api/post/item_list/?secUid=MS4w_bob"}}}""",
+                    )
                     url.encodedPath == "/api/v1/auth/douyin/import" -> {
                         imports.add(request.body.readUtf8())
                         passed.set(true)
@@ -102,7 +113,7 @@ class DouyinReplyVerifyTest {
                         } else {
                             MockResponse().addHeader("Connection", "close").setResponseCode(503).setBody(
                                 """{"error":{"code":"need_verify","message":"抖音要求先完成验证","action":"companion",""" +
-                                    """"verify":{"pageUrl":"https://www.douyin.com/user/self","probeUrl":"$PROBE"}}}""",
+                                    """"verify":{"pageUrl":"https://www.douyin.com/user/self","probeUrl":"$PROBE","unsigned":$unsigned}}}""",
                             )
                         }
                     }
@@ -138,6 +149,7 @@ class DouyinReplyVerifyTest {
             isAccessible = true
             invoke(vm, CoreUi.Ready)
         }
+        vm.listWebLogins()
         return vm
     }
 
@@ -150,8 +162,8 @@ class DouyinReplyVerifyTest {
         }
     }
 
-    /** Opens the video's comments, unfolds the first one's replies and taps the 去验证 they come back with. */
-    private fun openVerification(vm: AppViewModel) {
+    /** Opens the video's comments, unfolds the first one's replies and taps the [action] they come back with. */
+    private fun tapHeldBackReplies(vm: AppViewModel, action: String) {
         composeRule.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         val session = PlaySession(sessionId = "v1", source = Mode.DOUYIN, id = "v1", streamUrl = server.url("/video.mp4").toString())
         composeRule.runOnIdle {
@@ -163,8 +175,12 @@ class DouyinReplyVerifyTest {
 
         waitFor { runCatching { composeRule.onNodeWithText("展开 3 条回复").assertIsDisplayed() }.isSuccess }
         composeRule.onNodeWithText("展开 3 条回复").performTouchInput { click() }
-        waitFor { replyRequests.size == 1 && runCatching { composeRule.onNodeWithText("去验证").assertIsDisplayed() }.isSuccess }
-        composeRule.onNodeWithText("去验证").assertIsDisplayed().performTouchInput { click() }
+        waitFor { replyRequests.size == 1 && runCatching { composeRule.onNodeWithText(action).assertIsDisplayed() }.isSuccess }
+        composeRule.onNodeWithText(action).assertIsDisplayed().performTouchInput { click() }
+    }
+
+    private fun openVerification(vm: AppViewModel) {
+        tapHeldBackReplies(vm, "去验证")
         composeRule.runOnIdle {
             assertEquals(Mode.DOUYIN, vm.verification?.mode)
             assertEquals(PROBE, vm.verification?.challenge?.probeUrl)
@@ -184,6 +200,25 @@ class DouyinReplyVerifyTest {
         assertNull(vm.verification)
         composeRule.onNodeWithText("楼中楼").assertIsDisplayed()
         composeRule.onNodeWithText("去验证").assertDoesNotExist()
+    }
+
+    /** #1748: a TikTok creator's works held back are verified here and load by themselves, not on a paired computer. */
+    @Test
+    fun heldBackTikTokWorksVerifyHereAndLoadOncePassed() {
+        val vm = readyVm()
+        composeRule.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        composeRule.runOnIdle { vm.openCreator(Mode.TIKTOK, "MS4w_bob", name = "Bob") }
+        waitFor { runCatching { composeRule.onNodeWithText("去验证").assertIsDisplayed() }.isSuccess }
+        composeRule.onNodeWithText("连接桌面伴侣").assertDoesNotExist()
+        composeRule.onNodeWithText("去验证").performTouchInput { click() }
+        composeRule.runOnIdle {
+            assertEquals(Mode.TIKTOK, vm.verification?.mode)
+            vm.verificationPassed()
+        }
+        val works = { vm.feeds[vm.feedKey(Mode.TIKTOK, "author:MS4w_bob")]?.load?.valueOrNull?.items.orEmpty() }
+        waitFor { works().isNotEmpty() }
+        assertEquals(listOf("7"), works().map { it.id })
+        assertNull(vm.verification)
     }
 
     /**
@@ -223,6 +258,23 @@ class DouyinReplyVerifyTest {
         composeRule.onNodeWithText("楼中楼").assertExists()
         assertTrue(imports.single(), imports.single().contains("\"value\":\"phone\",\"localWeb\":true"))
         assertNull(vm.webLogin)
+    }
+
+    /** #1704: such a login has no captcha to pass, so the replies ask for a login at once, not for 去验证 on a page without one. */
+    @Test
+    fun repliesASyncedLoginCannotSignAskForALoginHere1704() {
+        unsigned = true
+        val vm = readyVm()
+        tapHeldBackReplies(vm, "本机重新登录")
+        composeRule.runOnIdle {
+            assertNull(vm.verification)
+            assertEquals(Mode.DOUYIN, vm.webLogin?.mode)
+        }
+
+        CookieManager.getInstance().setCookie("https://www.douyin.com/", "sessionid=tablet; Domain=.douyin.com; Path=/")
+        composeRule.runOnIdle { vm.finishWebLogin { readWebLogin(vm.webLogin!!, null, "") } }
+        waitFor { replyRequests.size == 2 && runCatching { composeRule.onNodeWithText("楼中楼").assertIsDisplayed() }.isSuccess }
+        composeRule.onNodeWithText("楼中楼").assertIsDisplayed()
     }
 
     /**
@@ -270,6 +322,11 @@ class DouyinReplyVerifyTest {
         assertFalse(verifyProbePassed(200, "", """{"status_code":0,"verify_data":{"type":"verify"}}"""))
         assertTrue(verifyProbePassed(200, "", """{"status_code":0,"verify_data":{}}"""))
         assertFalse(verifyProbePassed(200, "", """{"status_code":0,"search_nil_info":{"search_nil_type":"verify_check"}}"""))
+        // TikTok's lists (#1748).
+        assertTrue(verifyProbePassed(200, "", """{"statusCode":0,"itemList":[]}"""))
+        assertFalse(verifyProbePassed(200, "", """{"statusCode":10000}"""))
+        assertFalse(verifyProbePassed(200, "", """{"statusCode":0,"verify_event":"search"}"""))
+        assertFalse(verifyProbePassed(200, "", "{}"))
     }
 
     @Test

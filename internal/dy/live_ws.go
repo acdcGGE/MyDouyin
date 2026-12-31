@@ -23,12 +23,11 @@ import (
 )
 
 const (
-	defaultLiveWSURL         = "wss://webcast5-ws-web-lf.douyin.com/webcast/im/push/v2/"
-	defaultLiveHBInterval    = 10 * time.Second
-	livePushDecompressLimit  = 4 << 20
-	liveWSMaxReconnectTries  = 20
-	liveGuestUniqueIDBase    = int64(7319000000000000000)
-	liveGuestUniqueIDRange   = int64(1000000000)
+	defaultLiveWSURL        = "wss://webcast5-ws-web-lf.douyin.com/webcast/im/push/v2/"
+	defaultLiveHBInterval   = 10 * time.Second
+	livePushDecompressLimit = 4 << 20
+	liveGuestUniqueIDBase   = int64(7319000000000000000)
+	liveGuestUniqueIDRange  = int64(1000000000)
 )
 
 // LiveHeartbeatFrame returns the 4-byte Protobuf PushFrame payload_type="hb"
@@ -334,9 +333,6 @@ func (c *Client) LiveConnectWS(ctx context.Context, cfg LiveWSConfig, onMessages
 				return
 			}
 			for {
-				if retries >= liveWSMaxReconnectTries || wsCtx.Err() != nil {
-					return
-				}
 				attempt := retries
 				retries++
 				if err := sleepLiveWSBackoff(wsCtx, cfg.Backoff, attempt); err != nil {
